@@ -1,0 +1,3060 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>Video Subber</title>
+<style>
+/* ════════════════════════════════════════════════════
+   Video Subber V2 - Steve Jobs 重设计版
+   ════════════════════════════════════════════════════ */
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#f5f5f7;--card:#fff;--text:#1d1d1f;--sub:#86868b;
+  --blue:#0071e3;--red:#ff3b30;--green:#34c759;--yellow:#ff9500;
+  --border:#c7c7cc;--surface:#f0f0f0;
+  --drawer-sub:#626269;--drawer-open:#eef5ff;--warning-ink:#805100;
+  --r-sm:8px;--r-md:12px;--r-lg:16px;
+  transition:background-color .3s,color .3s;
+}
+@media(prefers-color-scheme:dark){
+  :root{
+    --bg:#1c1c1e;--card:#2c2c2e;--text:#f5f5f7;--sub:#98989d;
+    --border:#636366;--surface:#3a3a3c;
+    --drawer-sub:#b7b7bf;--drawer-open:#313d4c;--warning-ink:#ffbd65;
+  }
+}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;
+  background:var(--bg);color:var(--text);min-height:100vh;-webkit-font-smoothing:antialiased;
+}
+.app{position:relative;width:100%;max-width:920px;margin:0 auto;padding:24px 20px 60px}
+*,*::before,*::after{transition:background-color .3s,border-color .3s}
+
+/* ── Header ── */
+.app-header{text-align:center;margin-bottom:18px}
+.app-header h1{font-size:28px;font-weight:700;margin-bottom:4px}
+.app-header p{font-size:15px;color:var(--sub);font-weight:400}
+.settings-btn{position:fixed;top:22px;left:22px;width:40px;height:40px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--card);color:var(--text);font-size:18px;z-index:60;box-shadow:0 8px 22px rgba(0,0,0,.08)}
+.edge-handle{position:fixed;left:0;top:50%;width:28px;height:72px;border:1px solid var(--border);border-left:0;border-radius:0 var(--r-md) var(--r-md) 0;background:var(--card);color:var(--sub);font-size:22px;z-index:60;transform:translateY(-50%);box-shadow:0 8px 22px rgba(0,0,0,.08)}
+.edge-handle:hover,.settings-btn:hover{color:var(--blue);border-color:var(--blue)}
+.settings-scrim{display:none;position:fixed;inset:0;background:rgba(0,0,0,.24);z-index:70}
+.settings-scrim.open{display:block}
+.settings-drawer{position:fixed;left:0;top:0;bottom:0;width:min(420px,92vw);padding:20px;--sub:var(--drawer-sub);color-scheme:light dark;background:var(--bg);border-right:1px solid var(--border);box-shadow:28px 0 62px rgba(0,0,0,.16);backdrop-filter:blur(24px);z-index:80;transform:translateX(-102%);transition:transform .22s ease;overflow:auto}
+.settings-drawer.open{transform:translateX(0)}
+.settings-drawer input::placeholder{color:var(--sub);opacity:1}
+.settings-drawer-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:14px}
+.settings-drawer-head h2{font-size:18px;margin:0 0 4px}
+.settings-drawer-head p{font-size:12px;line-height:1.5;color:var(--sub);margin:0}
+.drawer-close{width:34px;height:34px;border:1px solid var(--border);border-radius:var(--r-sm);background:var(--card);color:var(--sub);font-size:18px}
+.drawer-lock-banner{display:none;margin:0 0 12px;padding:8px 12px;border:1px solid rgba(255,149,0,.32);border-radius:var(--r-sm);background:rgba(255,149,0,.08);color:var(--warning-ink);font-size:12px;line-height:1.5}
+.drawer-pref{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 12px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--r-sm);background:var(--card);font-size:12px;color:var(--sub)}
+.drawer-pref input{width:18px;height:18px}
+.nav-icon{width:38px;height:38px;display:grid;place-items:center;border-radius:var(--r-md);color:var(--sub);background:var(--surface);font-size:12px;font-weight:700}
+.chev{color:var(--sub);font-size:18px}
+/* ── 设置抽屉：手风琴（点击原地展开，一次只开一个） ── */
+.acc{margin-top:4px}
+.acc-item{border:1px solid var(--border);border-radius:var(--r-md);background:var(--card);margin-bottom:8px;overflow:hidden}
+.acc-item.open{border-color:rgba(0,113,227,.30);background:var(--drawer-open)}
+.acc-head{display:grid;grid-template-columns:38px 1fr auto;align-items:center;gap:10px;width:100%;min-height:60px;padding:10px;border:0;background:none;cursor:pointer;text-align:left;color:var(--text);font-family:inherit}
+.acc-head:hover{background:var(--surface)}
+.acc-title strong{display:block;margin-bottom:3px;font-size:13px}
+.acc-title span{display:block;color:var(--sub);font-size:11px}
+.acc-head .chev{transition:transform .2s}
+.acc-item.open .acc-head .chev{transform:rotate(90deg)}
+.acc-body{display:none;padding:2px 14px 14px}
+.acc-item.open .acc-body{display:block}
+.acc-desc{margin:0 0 12px;color:var(--sub);font-size:12px;line-height:1.55}
+.acc-body .btn-primary{margin-top:10px;height:40px;min-width:100%}
+/* 面板挂进手风琴后卸掉卡片外壳，不再是嵌套盒子 */
+.acc-body .settings-panel{background:none!important;padding:8px 0 0;margin:0;border-radius:0}
+.acc-body .settings-panel .card-label{font-size:12px;color:var(--sub);font-weight:600}
+.main-action-panel{display:flex;flex-direction:column;align-items:center;gap:12px;margin:10px 0 0}
+.app.drawer-open .main-action-panel,.app.drawer-open .main-model-summary{opacity:.28;filter:saturate(.55);pointer-events:none;transition:opacity .18s ease,filter .18s ease}
+.mode-row{display:flex;justify-content:center;gap:0}
+.mode-row button{min-width:92px;min-height:44px;border:1px solid var(--border);background:var(--card);color:var(--text);font-size:13px;cursor:pointer}
+.mode-row button:first-child{border-radius:var(--r-md) 0 0 var(--r-md)}
+.mode-row button:last-child{border-radius:0 var(--r-md) var(--r-md) 0;border-left:0}
+.mode-row button.active{background:var(--blue);border-color:var(--blue);color:#fff}
+.mode-hint{margin:0;color:var(--sub);font-size:12px;text-align:center;line-height:1.45}
+.main-model-summary{font-size:12px;color:var(--sub);text-align:center}
+.main-model-summary button{border:0;background:none;color:var(--blue);font-size:12px;cursor:pointer;padding:0 0 0 4px}
+.dropzone.pulse{animation:dzPulse .55s ease-in-out 2}
+@keyframes dzPulse{0%,100%{box-shadow:0 0 0 rgba(0,113,227,0);border-color:var(--border)}50%{box-shadow:0 0 0 5px rgba(0,113,227,.14);border-color:var(--blue)}}
+.info-modal-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.38);z-index:120;align-items:center;justify-content:center;padding:20px}
+.info-modal-overlay.active{display:flex}
+.info-modal{width:min(420px,92vw);background:var(--card);border:1px solid var(--border);border-radius:var(--r-md);padding:22px;box-shadow:0 20px 54px rgba(0,0,0,.18)}
+.info-modal h3{font-size:18px;margin:0 0 8px}
+.info-modal p{font-size:13px;line-height:1.7;color:var(--sub);margin:0 0 16px}
+.partial-export-note{display:block;margin-top:8px;font-size:12px;line-height:1.5;color:var(--sub)}
+.info-modal-actions{display:flex;gap:8px;flex-wrap:wrap}
+.info-modal-actions button{flex:1;min-width:120px;min-height:38px;border:1px solid var(--border);border-radius:var(--r-sm);background:var(--card);color:var(--text);font-size:13px}
+.info-modal-actions .primary{background:var(--blue);border-color:var(--blue);color:#fff}
+.info-modal-actions .danger{background:var(--red);border-color:var(--red);color:#fff}
+
+	/* ── C3: 检测三层表达（主界面轻量状态行 / 异常横幅） ── */
+	.env-status-line{display:none;margin:0 auto 14px;max-width:100%;align-items:center;justify-content:center;gap:14px 22px;flex-wrap:wrap;font-size:12px;color:var(--sub);line-height:1.5}
+	.env-status-line.show{display:flex}
+	.env-status-item{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.env-banner{display:none;margin-bottom:12px;padding:12px 16px;border-radius:var(--r-md);font-size:13px;line-height:1.6;background:var(--card);border:1px solid var(--border)}
+.env-banner.show{display:block}
+.env-banner.warn{background:rgba(255,149,0,.08);border-color:rgba(255,149,0,.35)}
+.env-banner.err{background:rgba(255,59,48,.08);border-color:rgba(255,59,48,.35)}
+.env-banner-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.env-banner-row .grow{flex:1;min-width:200px}
+.env-banner .btn-small{border:1px solid var(--blue);background:var(--blue);color:#fff;border-radius:var(--r-sm);padding:6px 14px;font-size:12px;cursor:pointer}
+.env-banner .btn-plain{border:1px solid var(--border);background:var(--card);color:var(--text);border-radius:var(--r-sm);padding:6px 14px;font-size:12px;cursor:pointer}
+.env-banner .progress-bar{height:5px;background:var(--surface);border-radius:3px;overflow:hidden;margin-top:8px}
+.env-banner .progress-fill{height:100%;width:0;background:var(--blue);border-radius:3px;transition:width .3s}
+.comp-row{display:flex;align-items:flex-start;gap:8px;padding:7px 0;font-size:12px;color:var(--sub);border-bottom:1px solid rgba(199,199,204,.35)}
+.comp-row:last-child{border-bottom:0}
+.comp-row b{color:var(--text);font-weight:600;display:block;font-size:12px}
+.comp-row .env-dot{margin-top:5px}
+
+/* ── C3: 两幕式主界面 ── */
+.app.scene-first .mode-row,.app.scene-first .mode-hint,.app.scene-first .main-model-summary{display:none}
+.app.scene-selected .dropzone,.app.scene-processing .dropzone,.app.scene-done .dropzone{display:none}
+.app.scene-selected .url-input-row,.app.scene-processing .url-input-row,.app.scene-done .url-input-row{display:none}
+#videoBox{display:none;border:2px solid var(--border);border-radius:var(--r-lg);padding:38px 20px;text-align:center;min-height:178px;flex-direction:column;align-items:center;justify-content:center;gap:6px}
+.app.scene-selected #videoBox,.app.scene-processing #videoBox,.app.scene-done #videoBox{display:flex}
+.app.scene-processing .main-action-panel,.app.scene-done .main-action-panel{display:none}
+.app.scene-processing .video-change,.app.scene-processing .video-replace-hint{display:none}
+.video-thumb{width:56px;height:56px;border-radius:var(--r-md);background:var(--surface);display:grid;place-items:center;color:var(--blue);font-size:20px}
+#videoBox .vb-name{font-size:15px;font-weight:600;max-width:90%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#videoBox .vb-sub{font-size:12px;color:var(--sub)}
+.video-change{border:1px solid var(--border);background:var(--card);color:var(--blue);border-radius:var(--r-sm);padding:5px 14px;font-size:12px;cursor:pointer;margin-top:4px}
+.video-replace-hint{font-size:11px;color:var(--sub)}
+
+/* ── C3: 任务卡里程碑圆点 ── */
+.milestones{display:flex;justify-content:space-between;margin:8px 2px 2px}
+.milestone{display:flex;flex-direction:column;align-items:center;gap:3px;flex:1}
+.milestone-dot{width:10px;height:10px;border-radius:50%;background:var(--card);border:2px solid var(--border)}
+.milestone.done .milestone-dot{background:var(--green);border-color:var(--green)}
+.milestone.active .milestone-dot{background:var(--blue);border-color:var(--blue);box-shadow:0 0 8px rgba(0,113,227,.45)}
+.milestone.failed .milestone-dot{background:var(--red);border-color:var(--red);box-shadow:0 0 8px rgba(255,59,48,.35)}
+.milestone span{font-size:10px;color:var(--sub)}
+.milestone.active span{color:var(--text);font-weight:600}
+.milestone.failed span{color:var(--red);font-weight:600}
+.job-error-action{margin-left:8px;border:1px solid var(--blue);background:var(--card);color:var(--blue);border-radius:var(--r-sm);padding:2px 10px;font-size:11px;cursor:pointer}
+.job-card-error.job-retry-status{color:var(--sub);background:var(--surface);border-color:var(--border)}
+
+/* ── Env Bar ── */
+.env-bar{display:flex;gap:10px;margin-bottom:20px;flex-wrap:wrap;justify-content:center}
+.env-item{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--sub);background:var(--card);border-radius:20px;padding:6px 14px;position:relative}
+.env-dot{width:7px;height:7px;border-radius:50%;flex-shrink:0}
+.env-dot.ok{background:var(--green)}.env-dot.warn{background:var(--yellow)}.env-dot.err{background:var(--red)}
+.env-guide-btn{font-size:11px;background:none;border:none;color:var(--blue);cursor:pointer;padding:0}
+.env-guide{display:none;position:absolute;top:100%;left:0;margin-top:4px;background:var(--card);border:1px solid var(--border);border-radius:var(--r-sm);padding:10px 14px;font-size:11px;line-height:1.7;z-index:10;min-width:260px;box-shadow:0 4px 12px rgba(0,0,0,.1)}
+.env-guide.open{display:block}
+.env-guide code{background:var(--bg);padding:2px 5px;border-radius:3px}
+
+/* ── Card ── */
+.card{background:var(--card);border-radius:var(--r-md);padding:18px 22px;margin-bottom:10px}
+.card-label{font-size:13px;font-weight:600;color:var(--text);margin-bottom:12px}
+
+/* ── Dropzone ── */
+.dropzone{border:2px dashed var(--border);border-radius:var(--r-lg);padding:44px 20px;text-align:center;cursor:pointer;transition:all .2s}
+.dropzone:hover,.dropzone.active{border-color:var(--blue);background:rgba(0,113,227,.04)}
+.dropzone .dz-icon svg{width:36px;height:36px;margin-bottom:8px;color:var(--sub)}
+.dropzone .dz-title{font-size:16px;font-weight:600}
+.dropzone .dz-hint{font-size:12px;color:var(--sub);margin-top:4px}
+.dropzone .dz-file{font-size:13px;color:var(--blue);font-weight:500;margin-top:6px;display:none}
+.local-path-row{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:12px;color:var(--sub)}
+.local-path-row input{flex:1;border:1px solid var(--border);border-radius:var(--r-sm);padding:6px 10px;font-size:12px;background:var(--card);color:var(--text)}
+.local-path-row input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 3px rgba(0,113,227,.12)}
+.local-path-guide{font-size:11px;color:var(--sub);margin-top:6px;cursor:pointer;user-select:none}
+.local-path-guide .expand{display:none;margin-top:4px;line-height:1.8;padding:8px 12px;background:var(--surface);border-radius:var(--r-sm)}
+.local-path-guide.open .expand{display:block}
+.url-input-row{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:12px;color:var(--sub)}
+.url-input-row input{flex:1;border:1px solid var(--border);border-radius:var(--r-sm);padding:6px 10px;font-size:12px;background:var(--card);color:var(--text)}
+.url-input-row input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 3px rgba(0,113,227,.12)}
+
+/* ── Row / Toggle ── */
+.row{display:flex;align-items:center;gap:10px;padding:3px 0;flex-wrap:wrap}
+.toggle{display:flex}
+.toggle button{border:1px solid var(--border);background:var(--card);padding:5px 14px;font-size:12px;cursor:pointer;color:var(--text);transition:all .15s}
+.toggle button:first-child{border-radius:var(--r-md) 0 0 var(--r-md)}
+.toggle button:last-child{border-radius:0 var(--r-md) var(--r-md) 0}
+.toggle button.active{background:var(--blue);color:#fff;border-color:var(--blue)}
+
+select,input[type=text],input[type=password]{min-height:36px;padding:8px 12px;border:1px solid var(--border);border-radius:var(--r-sm);font-size:12px;background:var(--card);color:var(--text);transition:border-color .15s}
+select{appearance:none;-webkit-appearance:none;padding-right:32px;background-image:linear-gradient(45deg,transparent 50%,var(--sub) 50%),linear-gradient(135deg,var(--sub) 50%,transparent 50%);background-position:calc(100% - 16px) 50%,calc(100% - 11px) 50%;background-size:5px 5px,5px 5px;background-repeat:no-repeat}
+.toggle button{min-height:36px;padding:8px 14px}
+select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 3px rgba(0,113,227,.12)}
+.burn-warn{font-size:11px;color:var(--red);margin-top:6px;padding:6px 10px;background:rgba(255,59,48,.06);border-radius:var(--r-sm)}
+
+/* ── Model Slider ── */
+.model-section{position:relative;padding:10px 0}
+.model-dots{display:flex;justify-content:space-between;padding:0 6px;margin-bottom:18px;position:relative}
+.model-dots::before{content:'';position:absolute;top:10px;left:var(--dot-line-left,8px);right:var(--dot-line-right,8px);height:2px;background:var(--border);border-radius:1px;z-index:0}
+.model-dot-wrap{display:flex;flex-direction:column;align-items:center;gap:5px;z-index:1;cursor:pointer}
+.model-dot-circle{width:20px;height:20px;border-radius:50%;background:var(--card);border:2px solid var(--border);transition:all .2s}
+.model-dot-circle.active{background:var(--blue);border-color:var(--blue);box-shadow:0 2px 12px rgba(0,113,227,.35);transform:scale(1.15)}
+.model-dot-circle.missing{border-color:var(--red);background:var(--card)}
+.model-dot-circle.downloading{border-color:var(--blue);background:rgba(0,113,227,.18)}
+.model-dot-circle.downloaded{background:var(--green);border-color:var(--green)}
+.model-dot-label{font-size:11px;color:var(--sub);text-align:center;white-space:nowrap}
+.model-dot-wrap.active .model-dot-label{color:var(--text);font-weight:600}
+.model-dot-wrap.missing .model-dot-label{color:var(--red)}
+.model-dot-scene{font-size:11px;color:var(--text);font-weight:500;text-align:center;line-height:1.3;max-width:100px}
+.model-dot-wrap.active .model-dot-scene{color:var(--blue);font-weight:600}
+.model-dot-hint{font-size:11px;color:var(--sub);margin-bottom:10px;display:none}
+.model-dot-hint.visible{display:block}
+.model-progress-area{margin-top:12px}
+.model-progress-row{display:flex;align-items:center;gap:8px;margin-top:6px;font-size:11px;animation:slideDown .2s ease-out}
+.model-progress-name{min-width:50px;color:var(--sub)}
+.model-progress-bar-wrap{flex:1;height:5px;background:var(--border);border-radius:3px;overflow:hidden}
+.model-progress-fill{height:100%;background:var(--blue);border-radius:3px;transition:width .3s}
+.model-progress-pct{min-width:34px;text-align:right;color:var(--sub)}
+.model-progress-note{color:var(--sub);white-space:nowrap}
+.model-progress-stop{border:1px solid var(--border);background:var(--card);color:var(--text);border-radius:var(--r-sm);padding:3px 8px;font-size:11px;cursor:pointer}
+.model-progress-stop:hover{border-color:var(--red);color:var(--red)}
+.model-progress-stop:disabled{opacity:.45;cursor:not-allowed}
+.model-delete-btn{margin-left:8px;border:1px solid var(--border);background:var(--card);color:var(--red);border-radius:var(--r-sm);padding:3px 8px;font-size:11px;cursor:pointer}
+.model-delete-btn:hover{border-color:var(--red);background:rgba(255,59,48,.06)}
+@keyframes slideDown{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}
+.model-current{text-align:center;font-size:13px;font-weight:600;margin-top:10px}
+.model-status-copy{display:block;font-size:11px;font-weight:400;color:var(--sub);margin-top:4px;line-height:1.4}
+
+/* ── 字幕标记说明 ── */
+.info-note{font-size:11px;color:var(--sub);margin-top:10px;line-height:1.6}
+	/* B6 翻译分区标题：层级拉开，不再用 12px 同色灰 card-label */
+	.trans-section-title{font-size:15px;font-weight:700;color:var(--text);margin-bottom:2px}
+	.trans-section-sub{font-size:12px;color:var(--sub);line-height:1.6;margin-bottom:10px}
+	.smart-trans-config{display:block;margin-top:10px;padding-top:10px;border-top:1px solid rgba(199,199,204,.45)}
+
+/* ── API Keys ── */
+.api-tip{font-size:12px;color:var(--sub);margin-bottom:10px}
+.api-row{display:flex;flex-direction:column;gap:8px;margin-bottom:8px}
+.api-line{display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start}
+.api-row select,.api-row input{font-size:12px;padding:6px 10px}
+.api-row input{flex:1;min-width:80px}
+.api-row .api-name-input{max-width:100px}
+.api-field{display:flex;flex-direction:column;gap:3px;flex:1;min-width:120px}
+.api-field-label{font-size:11px;color:var(--sub);line-height:1.2}
+.api-field-help{font-size:11px;color:var(--sub);line-height:1.35}
+.key-guide{margin-top:10px;padding:10px 12px;border-radius:var(--r-sm);background:var(--surface);font-size:12px;line-height:1.6}
+.key-guide-title{font-weight:600}
+.key-guide-sub{color:var(--sub)}
+.key-guide-steps{margin:6px 0 0;padding-left:18px}
+.key-guide-steps code{user-select:all;word-break:break-all}
+.key-guide-copy{margin-left:4px;font-size:11px}
+.api-row .api-field input,.api-row .api-field select{width:100%;flex:none;min-width:0}
+.api-key-field{min-width:220px}
+.api-custom-model-field{display:none}
+.api-custom-model-field.visible{display:flex}
+.api-model-name-field{flex:1}
+.api-endpoint-field{flex:1.5;min-width:180px}
+.api-name-field{flex:0 0 100px;min-width:100px}
+.api-row .api-name-field input{max-width:none}
+.api-action-field{align-self:flex-end;min-height:36px}
+.style-field{display:flex;flex-direction:column;gap:3px;flex:1;min-width:84px;font-size:11px;color:var(--sub)}
+.style-field select{width:100%}
+.api-key-list{list-style:none;font-size:12px}
+.api-key-list li{display:flex;align-items:center;gap:8px;padding:4px 0}
+.api-key-del{background:none;border:none;color:var(--red);cursor:pointer;font-size:15px;opacity:.6;transition:opacity .15s}
+.api-key-del:hover{opacity:1}
+.api-key-card{display:flex;align-items:center;gap:8px;padding:8px 12px;margin:4px 0;background:var(--surface);border-radius:var(--r-sm);cursor:pointer;transition:all .15s;list-style:none}
+.api-key-card:hover{background:color-mix(in srgb,var(--blue) 15%,var(--surface))}
+.api-key-card.editing{border:1px solid var(--blue);background:color-mix(in srgb,var(--blue) 10%,var(--surface));cursor:default}
+.api-key-card .card-name{flex:1;font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.api-cancel-btn{display:none;width:auto;margin:0;padding:6px 16px;font-size:12px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-sm);color:var(--text);cursor:pointer;transition:all .15s}
+.api-cancel-btn:hover{background:var(--border)}
+.api-key-wrap{position:relative;display:flex}
+.api-key-wrap input{padding-right:36px!important;width:100%}
+.key-eye{position:absolute;right:4px;top:50%;transform:translateY(-50%);background:none;border:none;cursor:pointer;padding:4px 6px;color:var(--sub);line-height:1;display:flex;align-items:center}
+.key-eye:hover{color:var(--text)}
+.api-custom-model{display:none;font-size:12px;padding:6px 10px;border:1px solid var(--blue);border-radius:var(--r-sm);background:var(--card);color:var(--text);width:100%}
+.api-custom-model.visible{display:inline-block}
+.model-hint{font-size:11px;color:var(--sub);margin-top:6px;line-height:1.5}
+/* D-1 C2：门口测试动画（第一版规格）。旋转交给 CSS，不用脚本逐帧重算；尊重「减弱动态效果」。 */
+@keyframes d1spin{to{transform:rotate(360deg)}}
+@keyframes d1pop{0%{transform:scale(1)}50%{transform:scale(1.25)}100%{transform:scale(1)}}
+@keyframes d1draw{to{stroke-dashoffset:0}}
+@keyframes d1shake{0%{transform:translateX(0)}15%{transform:translateX(-6px)}35%{transform:translateX(5px)}55%{transform:translateX(-3px)}72%{transform:translateX(2px)}87%{transform:translateX(-1px)}100%{transform:translateX(0)}}
+@keyframes d1bang{0%{opacity:0;transform:scale(.6)}55%{opacity:1;transform:scale(1.15)}100%{opacity:1;transform:scale(1)}}
+@keyframes d1fade{from{opacity:0}to{opacity:1}}
+@keyframes d1pulse{from{opacity:.35}to{opacity:1}}
+.d1-mk{display:inline-block;width:18px;height:18px;flex:none;vertical-align:-4px}
+.d1-mk svg{width:100%;height:100%;overflow:visible;display:block}
+.d1-spin{transform-origin:50% 50%;animation:d1spin .9s linear infinite}
+.d1-pop{animation:d1pop .35s ease-out}
+.d1-shake{animation:d1shake .42s ease-out}
+.d1-draw{stroke-dasharray:24;stroke-dashoffset:24;animation:d1draw .3s .15s ease-out forwards}
+.d1-bang{transform-origin:15px 15px;transform-box:view-box;animation:d1bang .32s ease-out both}
+.d1-fade{animation:d1fade .2s ease-out}
+.key-gate{display:flex;align-items:center;gap:6px;margin-top:6px;min-height:18px;font-size:12px}
+.key-gate-why{font-size:12px;margin-top:4px;line-height:1.5;min-height:0}
+.gate-panel{max-height:0;overflow:hidden;transition:max-height .25s ease-out;font-size:13px;line-height:1.6;color:#BA7517;text-align:center}
+.gate-panel.open{max-height:180px;margin-top:10px}
+.gate-panel .gate-actions{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:8px}
+.gate-panel button{height:30px;padding:0 14px;border-radius:var(--r-sm);border:1px solid var(--border);background:transparent;color:var(--text);font-size:13px;cursor:pointer}
+.gate-panel button.primary{background:var(--blue);border-color:var(--blue);color:#fff}
+@media (prefers-reduced-motion:reduce){.d1-pop,.d1-shake{animation:none}.d1-bang{animation:d1fade .2s ease-out both}.d1-spin{animation:d1pulse .8s ease-in-out infinite alternate}.gate-panel{transition:none}}
+
+/* ── Collapsible ── */
+.collapse-toggle{font-size:13px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:6px;background:none;border:none;color:var(--text);width:100%;padding:0}
+.collapse-toggle .chevron{transition:transform .2s;display:inline-block;font-size:10px}
+.collapse-toggle.open .chevron{transform:rotate(90deg)}
+.collapse-body{display:none;margin-top:12px}
+.collapse-body.open{display:block}
+
+/* ── Style Preview ── 按成片比例画（P473）：尺寸都写成“占画面宽度的比例”，数值由 updatePreview 按 SUB_FRAME 填入，小画面和放大画面共用一套 */
+.style-preview-box{position:relative;width:100%;aspect-ratio:16/9;margin-top:10px;border-radius:var(--r-sm);overflow:hidden;cursor:zoom-in;container-type:inline-size;background:linear-gradient(135deg,#5b6b7a,#2f3a44 60%,#1e252b);color:#fff}
+.style-preview-sub{position:absolute;left:calc(var(--sub-margin-x) * var(--sub-unit));right:calc(var(--sub-margin-x) * var(--sub-unit));bottom:calc(var(--sub-margin-v) * var(--sub-unit));text-align:center;line-height:var(--sub-line);font-size:calc(var(--sub-px) * var(--sub-unit));-webkit-text-stroke:calc(var(--sub-outline-w) * 2 * var(--sub-unit)) var(--sub-outline-c);paint-order:stroke fill;text-shadow:calc(var(--sub-shadow) * var(--sub-unit)) calc(var(--sub-shadow) * var(--sub-unit)) 0 rgba(0,0,0,.5)}
+.style-preview-box.top .style-preview-sub{bottom:auto;top:calc(var(--sub-margin-v) * var(--sub-unit))}
+.style-preview-hint{position:absolute;right:6px;top:6px;padding:1px 8px;border-radius:var(--r-sm);background:rgba(0,0,0,.45);color:#fff;font-size:11px;line-height:1.6;pointer-events:none}
+.style-preview-box.top .style-preview-hint{top:auto;bottom:6px}
+.preview-zoom{position:relative;width:min(682px,92vw);background:var(--card);border:1px solid var(--border);border-radius:var(--r-md);padding:20px;box-shadow:0 20px 54px rgba(0,0,0,.18)}
+.preview-zoom .style-preview-box{margin-top:0;cursor:default}
+.preview-zoom .style-preview-hint{display:none}
+.preview-zoom-close{position:absolute;right:4px;top:0;border:0;background:transparent;color:var(--sub);font-size:20px;cursor:pointer}
+.preview-zoom-note{font-size:12px;line-height:1.6;color:var(--sub);margin:8px 0 0}
+.style-actions{display:flex;align-items:center;justify-content:center;gap:10px;margin-top:10px}
+.style-confirm-btn{min-height:36px;padding:8px 18px;border:1px solid var(--blue);border-radius:var(--r-sm);background:var(--card);color:var(--blue);font-size:12px;cursor:pointer;transition:all .15s}
+.style-confirm-btn:hover{background:var(--blue);color:#fff}
+.style-confirmed-indicator{font-size:11px;color:var(--green);text-align:center;margin-top:4px;display:none}
+
+/* ── Buttons ── */
+.btn-primary{margin-top:16px;width:100%;padding:13px;border:none;border-radius:var(--r-sm);background:var(--blue);color:#fff;font-size:15px;font-weight:600;cursor:pointer;transition:all .15s}
+.btn-primary:disabled{opacity:.35;cursor:not-allowed}
+.btn-primary:not(:disabled):active{transform:scale(.98)}
+
+/* ── Progress ── */
+.progress-section{display:none;background:var(--card);border-radius:var(--r-md);padding:16px 20px;margin-top:12px}
+.progress-section.active{display:block}
+.progress-bar{height:5px;background:var(--surface);border-radius:3px;overflow:hidden;margin-top:8px}
+.progress-fill{height:100%;width:0;background:var(--blue);border-radius:3px;transition:width .3s}
+.progress-fill.working{animation:pulse 2s ease-in-out infinite}
+@keyframes fadein{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.5}}
+@keyframes flash{0%,100%{background:var(--card)}50%{background:var(--blue);box-shadow:0 0 12px rgba(0,113,227,.4)}}
+.job-card.flash-highlight{animation:flash .6s ease-in-out 2}
+.progress-step{font-size:13px;color:var(--sub);margin-top:6px}
+
+/* ── Results ── */
+.result-section{display:none;gap:10px;margin-top:12px}
+.result-section.active{display:flex}
+.result-section a{flex:1;text-align:center;padding:12px;border-radius:var(--r-sm);background:var(--card);border:1px solid var(--border);text-decoration:none;font-size:13px;font-weight:500;color:var(--text)}
+.result-section a:hover{border-color:var(--blue)}
+.failed-detail{margin-top:8px;font-size:12px;color:var(--sub)}
+.failed-detail summary{cursor:pointer;color:var(--red)}
+
+/* ── Error ── */
+.qm-warn{display:none;padding:8px 14px;border-radius:var(--r-sm);font-size:13px;margin-top:10px}
+.qm-warn.active{display:block}
+.qm-warn.yellow{background:rgba(255,204,0,.12);color:#b38600;border:1px solid rgba(255,204,0,.3)}
+.qm-warn.red{background:rgba(255,59,48,.10);color:#c00;border:1px solid rgba(255,59,48,.3)}
+
+.error-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:99;justify-content:center;align-items:center}
+.error-overlay.active{display:flex}
+.error-box{background:var(--card);border-radius:var(--r-md);padding:24px;max-width:400px;text-align:center}
+.error-box p{margin-bottom:12px;font-size:14px;color:var(--red)}
+.error-box button{padding:8px 24px;border:none;border-radius:var(--r-sm);background:var(--blue);color:#fff;cursor:pointer}
+
+.hidden{display:none!important}
+
+/* ── Locked controls ── */
+.disabled-ctl{pointer-events:none;opacity:.45}
+.disabled-ctl input,.disabled-ctl select,.disabled-ctl button{cursor:not-allowed}
+.locked-dz{pointer-events:none;opacity:.45}
+
+/* ── Job Cards ── */
+#jobCards{display:flex;flex-direction:column;gap:8px;margin-top:16px}
+.job-card{background:var(--card);border-radius:var(--r-md);padding:14px 18px}
+.job-card-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+.job-card-name{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:85%}
+.job-card-close{background:none;border:none;color:var(--sub);cursor:pointer;font-size:18px;width:30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;transition:all .15s}
+.job-card-close:hover{color:var(--red);background:rgba(255,59,48,.08)}
+.job-card .progress-bar{height:4px;background:var(--surface);border-radius:2px;overflow:hidden;margin:6px 0}
+.job-card .progress-fill{height:100%;width:0;background:var(--blue);border-radius:2px;transition:width .3s}
+.job-card .progress-fill.working{animation:pulse 2s ease-in-out infinite}
+.job-card-status-row{display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:10px;margin-top:6px}
+.job-card-step{font-size:11px;color:var(--sub)}
+.job-card-percent{font-size:12px;color:var(--text);font-weight:600;min-width:38px;text-align:right}
+.job-card-stop{border:1px solid var(--border);background:var(--card);color:var(--red);border-radius:var(--r-sm);padding:4px 10px;font-size:11px;cursor:pointer}
+.job-card-stop:hover{border-color:var(--red);background:rgba(255,59,48,.06)}
+.job-card-result{display:none;gap:8px;margin-top:8px}
+.job-card-result.show{display:flex}
+.job-card-result a{font-size:11px;color:var(--blue);text-decoration:none;padding:4px 10px;border:1px solid var(--border);border-radius:var(--r-sm)}
+.job-card-result a:hover{border-color:var(--blue)}
+.job-card-error{display:none;font-size:11px;color:var(--red);margin-top:4px}
+.job-card-error.show{display:block}
+.job-card-quality{display:none;font-size:11px;color:var(--warning-ink);background:rgba(255,149,0,.10);border:1px solid rgba(255,149,0,.26);border-radius:var(--r-sm);padding:6px 8px;margin-top:6px}
+.job-card-quality.show{display:block}
+.job-card-done .milestones{display:none}
+.job-card-done .job-card-stop{display:none}
+.job-card-done .job-card-close{display:none}
+.job-card-done.job-card-restored .job-card-close{display:flex}
+.job-card-done.job-card-name-warning .job-card-close{display:flex}
+.job-card-error-terminal .job-card-stop{display:none}
+.job-card-interrupted .job-card-stop{display:none}
+
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:0.01ms!important;animation-iteration-count:1!important;transition-duration:0.01ms!important}}
+</style>
+</head>
+<body>
+<div class="app scene-first">
+<button class="settings-btn" id="settingsBtn" type="button" title="设置">⚙</button>
+<button class="edge-handle" id="edgeHandle" type="button" title="打开设置">›</button>
+<div class="settings-scrim" id="settingsScrim"></div>
+<aside class="settings-drawer" id="settingsDrawer" aria-label="设置抽屉">
+  <div class="settings-drawer-head">
+    <div><h2>设置</h2><p>常用流程不需要打开这里。需要改模型、字幕样式、翻译方式时再进来。</p></div>
+    <button class="drawer-close" id="settingsClose" type="button">×</button>
+  </div>
+  <div class="drawer-lock-banner" id="drawerLockBanner">任务进行中，设置暂不可改</div>
+  <label class="drawer-pref"><span>鼠标移到左侧边缘时打开设置</span><input type="checkbox" id="edgeHoverToggle"></label>
+
+  <div class="acc" id="accDrawer">
+    <section class="acc-item" data-acc="voice">
+      <button class="acc-head" type="button" onclick="toggleAcc('voice')"><div class="nav-icon">识</div><div class="acc-title"><strong>语音识别模型</strong><span>识别模型、下载模型</span></div><div class="chev">›</div></button>
+      <div class="acc-body" id="accBodyVoice">
+        <p class="acc-desc">模型需要先下载。默认会准备“日常推荐”，不用改也能直接生成字幕。</p>
+        <div id="drawerModelMount"></div>
+      </div>
+    </section>
+    <section class="acc-item" data-acc="smart-translate">
+      <button class="acc-head" type="button" onclick="toggleAcc('smart-translate')"><div class="nav-icon">智</div><div class="acc-title"><strong>智能翻译</strong><span>API Key、逐段、上下文感知</span></div><div class="chev">›</div></button>
+      <div class="acc-body" id="accBodySmartTranslate"></div>
+    </section>
+    <section class="acc-item" data-acc="output">
+      <button class="acc-head" type="button" onclick="toggleAcc('output')"><div class="nav-icon">出</div><div class="acc-title"><strong>字幕与输出</strong><span>烧录、封装、样式、保存位置</span></div><div class="chev">›</div></button>
+      <div class="acc-body" id="accBodyOutput"></div>
+    </section>
+  </div>
+</aside>
+
+<!-- ═══════════════ Header ═══════════════ -->
+<header class="app-header">
+  <h1>Video Subber</h1>
+  <p>拖进去，等一会，就能看懂 <span style="font-size:10px;color:var(--sub);opacity:.5" id="versionTag"></span></p>
+</header>
+
+<!-- 检测三层表达：就绪时直接显示轻量组件状态；异常/准备/修复时显示横幅 -->
+<div class="env-status-line" id="envPill">
+  <span class="env-status-item" id="envStatevoice"><span class="env-dot ok"></span>语音识别</span>
+  <span class="env-status-item" id="envStateenhance"><span class="env-dot ok"></span>识别增强</span>
+  <span class="env-status-item" id="envStatesound"><span class="env-dot ok"></span>声音分类</span>
+  <span class="env-status-item" id="envStatevideo"><span class="env-dot ok"></span>视频处理</span>
+</div>
+<!-- 启动检测瞬间 / 未准备 / 下载准备中 才出现的横幅 -->
+<div class="env-banner show" id="envBanner"><div class="env-banner-row"><span class="grow" id="envBannerText">正在检测运行环境…</span></div></div>
+
+<!-- ═══════════════ Region 1: Upload ═══════════════ -->
+<div class="card main-input-card" id="mainInputCard">
+  <div class="dropzone" id="dz">
+    <div class="dz-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2v11z"/></svg></div>
+    <div class="dz-title">拖视频到这里，或点击选择</div>
+    <div class="dz-hint">MP4 · TS · MKV · AVI · MOV · WMV · FLV · WebM · 建议不超过 5GB</div>
+    <div class="dz-file" id="dzFile"></div>
+  </div>
+  <input type="file" id="fileInput" accept="video/*,audio/*,.ts,.TS,.mkv,.MKV,.avi,.AVI,.mov,.MOV,.wmv,.WMV,.flv,.FLV,.webm,.WEBM,.mp3,.MP3,.m4a,.M4A,.wav,.WAV,.flac,.FLAC,.aac,.AAC,.ogg,.OGG,.opus,.OPUS" class="hidden">
+
+  <!-- 第二幕：与拖拽区同位置的视频框（碗不动，饭进来） -->
+  <div id="videoBox">
+    <div class="video-thumb">▶</div>
+    <div class="vb-name" id="vbName"></div>
+    <div class="vb-sub" id="vbSub"></div>
+    <button type="button" class="video-change" id="videoChangeBtn">换一个</button>
+    <div class="video-replace-hint">也可以把新视频拖到这里直接替换</div>
+  </div>
+
+  <!-- V3.09: 本地路径框暂时关闭，Tauri 桌面版用真拖拽替代（拖入即读路径、免上传）。后端 local_path 逻辑保留备用。 -->
+  <div class="local-path-row" style="display:none">
+    <span style="flex-shrink:0;opacity:.7">或输入本地路径</span>
+    <input type="text" id="localPathInput" placeholder="/Users/andy/Movies/video.mp4 或 D:\Movies\video.mp4">
+  </div>
+  <div class="url-input-row">
+    <span style="flex-shrink:0;opacity:.7">或粘贴视频链接</span>
+    <input type="text" id="urlInput" placeholder="https://www.youtube.com/watch?v=... 或 https://www.bilibili.com/video/...">
+  </div>
+  <div class="local-path-guide" id="localPathGuide" style="display:none" onclick="this.classList.toggle('open')">
+    适用于 5GB 以上的大文件，无需上传，直接读取本地文件 · 如何获取路径？ ▸
+    <div class="expand">
+      <strong>Mac：</strong>选中文件 → <kbd>Cmd</kbd> + <kbd>Opt</kbd> + <kbd>C</kbd> → 在此处粘贴<br>
+      <strong>Windows：</strong><kbd>Shift</kbd> + 右键文件 →「复制为路径」→ 在此处粘贴
+    </div>
+  </div>
+</div>
+
+<div class="main-action-panel" id="mainActionPanel">
+  <div class="mode-row" id="mainTierToggle" aria-label="字幕生成模式">
+    <button class="active" data-v="standard">标准</button>
+    <button data-v="precise">精确</button>
+  </div>
+  <p class="mode-hint" id="modeHint">标准：默认推荐，速度和质量平衡。精确：更慢，字幕准确率更高。</p>
+  <div class="main-model-summary" id="mainModelSummary">识别模型：日常推荐 <button type="button" onclick="openSettingsDrawer('model')">更改</button></div>
+  <button class="btn-primary" id="startBtn">开始生成字幕</button>
+  <div class="gate-panel" id="gatePanel" aria-live="polite"></div>
+</div>
+
+<!-- ═══════════════ Region 2a: Subtitle Settings ═══════════════ -->
+<div class="card settings-panel" id="outputPanel">
+  <div class="card-label">字幕与输出</div>
+  <div class="row">
+    <span style="font-size:13px;min-width:80px">原视频字幕</span>
+    <div class="toggle" id="subToggle">
+      <button class="active" data-v="no">无字幕</button>
+      <button data-v="yes">有字幕</button>
+    </div>
+    <span style="font-size:11px;color:var(--sub);margin-left:4px">有字幕时新字幕显示在顶部，避免遮挡</span>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <span style="font-size:13px;min-width:80px">输出方式</span>
+    <select id="outputModeSelect">
+      <option value="burn">烧录字幕到视频</option>
+      <option value="mux">封装字幕到视频 (可开关)</option>
+      <option value="srt">仅生成 SRT 文件</option>
+    </select>
+  </div>
+  <div id="audioOnlyHint" style="display:none;font-size:12px;color:var(--sub);margin-top:4px">音频文件没有画面，只会生成字幕文件</div>
+  <div class="burn-warn" id="burnWarn">烧录后字幕将永久固定在视频画面上，无法更改或去除。</div>
+  <div class="info-note" id="muxHint" style="display:none">封装后可在播放器中开关字幕，视频画质不变，处理速度极快。</div>
+  <div class="row" style="font-size:12px;color:var(--sub);margin-top:4px">
+    <span style="min-width:80px">保存位置</span>
+    <span id="savePathDisplay">~/Downloads/Video-Subber</span>
+    <button id="savePathBtn" style="font-size:11px;background:none;border:none;color:var(--blue);cursor:pointer;padding:0">更改</button>
+  </div>
+</div>
+
+<!-- ═══════════════ Region 2b: Subtitle Style ═══════════════ -->
+<div class="card settings-panel" id="styleSubSection">
+  <div class="card-label">字幕样式</div>
+  <div class="row">
+    <label class="style-field"><span>字体</span><select id="styleFont"><option>PingFang SC</option><option>Noto Sans CJK SC</option><option>Heiti SC</option><option>Songti SC</option><option>Kaiti SC</option></select></label>
+    <label class="style-field"><span>字号</span><select id="styleSize"><option value="34">34px</option><option value="38">38px</option><option value="42">42px</option><option value="46">46px</option><option value="50">50px</option><option value="56">56px</option><option value="72" selected>72px</option></select></label>
+    <label class="style-field"><span>颜色</span><select id="styleColor"><option value="white" selected>白色</option><option value="yellow">黄色</option><option value="green">绿色</option><option value="cyan">青色</option></select></label>
+    <label class="style-field"><span>描边</span><select id="styleOutline"><option value="black" selected>黑色描边</option><option value="white">白色描边</option><option value="none">无描边</option></select></label>
+    <label class="style-field"><span>粗细</span><select id="styleOutlineWidth"><option value="1">描边 1px</option><option value="2" selected>描边 2px</option><option value="3">描边 3px</option><option value="4">描边 4px</option></select></label>
+  </div>
+  <div class="style-preview-box" id="stylePreview" title="点击放大"><div class="style-preview-sub">这是一段示例字幕<br>変身！必殺技全開！</div><span class="style-preview-hint">点击放大</span></div>
+  <div class="style-actions">
+    <button class="style-confirm-btn" id="styleConfirmBtn">确认样式</button>
+  </div>
+  <div class="style-confirmed-indicator" id="styleConfirmed" style="display:none">样式已确认</div>
+</div>
+
+<!-- ═══════════════ Region 3: Model Selection ═══════════════ -->
+<div class="card settings-panel" id="voiceModelPanel">
+  <div class="card-label">语音识别模型</div>
+  <div class="model-section" id="modelSection">
+    <div class="model-dot-hint" id="modelHintText">点击圆点即可下载对应模型，大小约 1.6GB~2.9GB。日常推荐适合大多数人使用。</div>
+    <div class="model-dots" id="modelDots"></div>
+    <div class="model-progress-area" id="modelProgressArea"></div>
+    <div class="model-current" id="modelCurrent"></div>
+  </div>
+</div>
+
+<!-- ═══════════════ Region 4: Translation ═══════════════ -->
+<!-- 智能翻译区（contextAware 从高级挪进这里） -->
+<div class="card settings-panel" id="smartTransSection">
+  <div class="trans-section-title">智能翻译</div>
+  <div class="trans-section-sub">用 Claude、GPT 这类大模型翻译，更懂上下文和专业词，需要你自己的 API Key。</div>
+  <div class="smart-trans-config" id="smartTransConfigBody">
+    <div class="row">
+      <span style="font-size:13px;min-width:70px">翻译方式</span>
+      <div class="toggle" id="ctxToggle">
+        <button class="active" data-v="false">逐段翻译</button>
+        <button data-v="true">上下文感知</button>
+      </div>
+    </div>
+    <div class="info-note">上下文感知：先阅读完整字幕理解语境（主题、人物、术语），再逐段翻译。更准确，但耗时更长。</div>
+    <div class="key-guide" id="keyGuide" hidden>
+      <div class="key-guide-title">还没有 Key？三步拿到 DeepSeek 的 Key</div>
+      <div class="key-guide-sub">软件免费，翻译用你自己的 Key，一部 30 分钟片约一毛钱。</div>
+      <ol class="key-guide-steps">
+        <li data-step="1">打开 DeepSeek 开放平台并登录：<code id="keyGuideUrl">https://platform.deepseek.com/api_keys</code> <button type="button" class="key-guide-copy" onclick="copyKeyGuideUrl(this)">复制网址</button></li>
+        <li data-step="2">点「创建 API Key」，复制生成的那一串 Key</li>
+        <li data-step="3">粘贴到下面的「API Key」框里，平台选 DeepSeek，软件会自动检测能不能用</li>
+      </ol>
+    </div><!-- /keyGuide -->
+    <div class="api-tip" id="apiTip">暂未配置 API Key</div>
+    <div class="api-row" id="apiRow">
+      <div class="api-line">
+        <div class="api-field api-key-field">
+          <label class="api-field-label" for="apiKeyInput">API Key</label>
+          <div class="api-key-wrap">
+            <input type="password" id="apiKeyInput" placeholder="粘贴 API Key">
+            <button type="button" id="apiKeyEye" class="key-eye" onclick="toggleKeyVisibility()" title="显示/隐藏">
+              <svg id="eyeOffIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+              <svg id="eyeOnIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="display:none"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+          <div class="key-gate" id="keyGate"><span class="d1-mk" id="keyGateMk"></span><span id="keyGateLab"></span></div>
+          <div class="key-gate-why" id="keyGateWhy"></div>
+          <div class="api-field-help">1. 先粘贴 API Key；2. 选择平台和模型后添加<br>使用前请确认账户余额充足</div>
+        </div>
+      </div>
+      <div class="api-line">
+        <div class="api-field api-platform-field">
+          <label class="api-field-label" for="apiPlatform">平台</label>
+          <select id="apiPlatform"></select>
+        </div>
+        <div class="api-field api-model-field" id="apiModelField" style="display:none">
+          <label class="api-field-label" for="apiModel">模型</label>
+          <select id="apiModel"></select>
+        </div>
+      </div>
+      <div class="api-line">
+        <div class="api-field api-custom-model-field" id="apiCustomModelField">
+          <label class="api-field-label" for="apiCustomModel">自定义模型</label>
+          <input type="text" id="apiCustomModel" class="api-custom-model" placeholder="输入模型名…">
+        </div>
+        <div class="api-field api-model-name-field" id="apiModelNameField" style="display:none;flex:1">
+          <label class="api-field-label" for="apiModelName">模型名</label>
+          <input type="text" id="apiModelName" placeholder="模型名（如 moonshot-v1-8k）" style="display:none">
+        </div>
+        <div class="api-field api-endpoint-field" id="apiEndpointField" style="display:none;flex:1.5">
+          <label class="api-field-label" for="apiEndpoint">平台地址</label>
+          <input type="text" id="apiEndpoint" placeholder="平台地址（如 https://apihub.agnes-ai.com/v1）" style="display:none">
+        </div>
+        <div class="api-field api-name-field">
+          <label class="api-field-label" for="apiName">命名</label>
+          <input type="text" class="api-name-input" id="apiName" placeholder="命名">
+        </div>
+        <button class="btn-primary api-action-field" id="apiAddBtn" style="width:auto;margin:0;padding:6px 16px;font-size:12px">添加</button>
+        <button class="api-cancel-btn api-action-field" id="apiCancelBtn">取消</button>
+      </div>
+    </div>
+    <div class="model-hint" id="modelHint" style="display:none"></div>
+    <ul class="api-key-list" id="apiKeyList"></ul>
+  </div>
+</div>
+
+
+<div id="jobCards"></div>
+
+<!-- E2：转录欠账说明。 -->
+<div class="qm-warn" id="shortfallWarn"></div>
+
+<div class="progress-section" id="progressSection" style="display:none">
+  <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+  <div class="progress-step" id="progressStep">准备中…</div>
+</div>
+<div class="result-section" id="resultSection" style="display:none"></div>
+<div class="failed-detail" id="failedDetail" style="display:none"></div>
+
+<div class="error-overlay" id="errorOverlay">
+  <div class="error-box"><p id="errorText"></p><button onclick="closeError()">知道了</button></div>
+</div>
+
+<div class="info-modal-overlay" id="infoModalOverlay">
+  <div class="info-modal">
+    <button type="button" aria-label="稍后再说" onclick="closeInfoModal()" style="float:right;border:0;background:transparent;color:var(--sub);font-size:18px;cursor:pointer">×</button>
+    <h3 id="infoModalTitle">提示</h3>
+    <p id="infoModalBody"></p>
+    <div class="info-modal-actions" id="infoModalActions"></div>
+  </div>
+</div>
+
+<!-- 样式预览放大层（P473）：只借用弹窗的遮罩样式，不共用 infoModalOverlay（那个给失败提示用，关掉时会弹出下一条） -->
+<div class="info-modal-overlay" id="previewZoomOverlay">
+  <div class="preview-zoom">
+    <button type="button" class="preview-zoom-close" aria-label="关闭放大预览">×</button>
+    <div id="previewZoomMount"></div>
+    <p class="preview-zoom-note">按成片比例显示：字号、边距、描边和烧进视频的一样，只是整个画面缩小了。</p>
+  </div>
+</div>
+
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+const DEFAULT_MODEL='large-v2';
+
+// ============ State ============
+const State={
+  videoFile:null,
+  localPath:null,
+  sourceUrl:null,
+  doneJobConfig:null,
+  availableBackends:{llm:[]},
+  settings:{
+    subtitles:"no",outputMode:"burn",model:DEFAULT_MODEL,
+    contextAware:false,apiKeys:[],savePath:"~/Downloads/Video-Subber",
+    transcriptionTier:"standard",
+    style:{font:"PingFang SC",size:72,color:"white",outlineColor:"black",bgColor:"transparent"}
+  }
+};
+const MODELS=["large-v3-turbo","large-v2","large-v3"];
+const MODEL_LABELS={"large-v3-turbo":"更快","large-v2":"日常推荐","large-v3":"高准确度"};
+const MODEL_INFO={"large-v3-turbo":"更快（速度优先，清晰音频）","large-v2":"日常推荐（默认下载，复杂背景更稳）","large-v3":"高准确度（更慢，音频清晰时字幕更准）"};
+const MODEL_SCENE={"large-v3-turbo":"速度最快","large-v2":"抗杂音","large-v3":"音频清晰时字幕更准"};
+let latestEnvStatus=null;
+
+function getSimulateParam(){
+  const s=new URLSearchParams(location.search).get('simulate');
+  return s?('?simulate='+encodeURIComponent(s)):'';
+}
+
+// ============ Env（检测三层表达：启动检测横幅 / 顶部就绪状态行 / 异常橙色横幅） ============
+let _backendReachable=true;
+let _envCheckedOnce=false;
+let _prepareBannerActive=false;
+function reloadEnv(){
+  const url='/api/env'+getSimulateParam();
+  return fetch(url,{cache:'no-store'}).then(r=>r.json()).then(d=>{_backendReachable=true;renderEnv(d)}).catch(()=>{renderBackendUnreachable()});
+}
+function renderBackendUnreachable(){
+  _backendReachable=false;
+  $('envPill').classList.remove('show');
+  const b=$('envBanner');
+  b.className='env-banner show err';
+  b.innerHTML='<div class="env-banner-row"><span class="grow">无法连接后端服务。请通过应用窗口打开界面，或确认后端已启动。</span></div>';
+}
+// B4: 每个组件只有一个名字，就绪态和缺失态用同一个名字。文案写成字面量，回归测试直接锁。
+const _COMP_COPY={
+  whisper:{ok:'语音识别已就绪',no_pkg:'语音识别组件未安装',no_model:'语音识别模型未下载',runtime:'语音识别运行环境不可用',bad:'语音识别不可用'},
+  qwen_asr:{ok:'识别增强已就绪',no_pkg:'识别增强组件未安装',no_model:'识别增强模型未下载',bad:'识别增强不可用'},
+  qwen_aligner:{ok:'时间轴对齐已就绪',no_pkg:'时间轴对齐组件未安装',no_model:'时间轴对齐模型未下载',bad:'时间轴对齐不可用'},
+  sensevoice:{ok:'声音分类已就绪',no_pkg:'声音分类组件未安装',no_model:'声音分类模型未下载',bad:'声音分类不可用'},
+};
+function _envComponents(d){
+  const ff=d.ffmpeg||{},wh=d.whisper||{},sv=d.sensevoice||{},qa=d.qwen_asr||{},fa=d.qwen_aligner||{};
+  const split=(o,copy)=>{
+    if(o.installed_pkg===false)return{dot:'err',text:copy.no_pkg,repairable:false,preparable:true};
+    if(o.model_ready===false)return{dot:'err',text:copy.no_model,repairable:true,preparable:true};
+    if(o.runtime_ready===false)return{dot:'err',text:copy.runtime||copy.bad,detail:o.runtime_error||'',repairable:false,preparable:false};
+    if(o.ready===false)return{dot:'err',text:copy.bad,repairable:false,preparable:true};
+    return{dot:'ok',text:copy.ok,repairable:false,preparable:false};
+  };
+  const asr=split(qa,_COMP_COPY.qwen_asr);
+  const align=split(fa,_COMP_COPY.qwen_aligner);
+  const enhanceOk=asr.dot==='ok'&&align.dot==='ok';
+  return [
+    {key:'voice',name:'语音识别',...split(wh,_COMP_COPY.whisper)},
+    {key:'enhance',name:'识别增强',dot:enhanceOk?'ok':'err',text:enhanceOk?'识别增强已就绪':[asr.text,align.text].filter(Boolean).join('；'),repairable:asr.repairable||align.repairable,preparable:asr.preparable||align.preparable},
+    {key:'sound',name:'声音分类',...split(sv,_COMP_COPY.sensevoice)},
+    {key:'video',name:'视频处理',dot:ff.installed?'ok':'err',text:ff.installed?'视频处理已就绪':'视频处理组件（FFmpeg）未安装',repairable:false,preparable:false}
+  ];
+}
+function renderEnvStatusLine(items){
+  const pill=$('envPill');
+  if(!pill)return;
+  pill.innerHTML=items.map(it=>`<span class="env-status-item" id="envState${it.key}"><span class="env-dot ${it.dot}"></span>${it.name}</span>`).join('');
+}
+function renderEnv(d){
+  latestEnvStatus=d;
+  const ff=d.ffmpeg||{};
+  const items=_envComponents(d);
+  const blocking=items.filter(it=>it.dot==='err');
+  const allReady=blocking.length===0;
+  renderEnvStatusLine(items);
+  $('envPill').classList.add('show');
+  if(!_prepareBannerActive){
+    const b=$('envBanner');
+    if(allReady){
+      b.classList.remove('show')
+    }else{
+      const missNames=blocking.map(it=>it.text||it.name).join('、');
+      const canPrepare=ff.installed!==false&&blocking.some(it=>it.preparable===true);
+      const repairable=blocking.some(it=>it.repairable===true);
+      b.className='env-banner show warn';
+      b.innerHTML='<div class="env-banner-row"><span class="grow"><strong>运行环境未准备好</strong>：'+missNames+'</span>'+
+        (canPrepare?'<button class="btn-small" onclick="startPrepareNow()">一键准备</button>':'')+
+        (repairable?'<button class="btn-small" onclick="repairFlow()" style="background:var(--card);color:var(--blue)">一键修复</button>':'')+
+        '</div>'+
+        (ff.installed===false?'<div style="font-size:12px;color:var(--sub);margin-top:6px">缺少视频处理组件（FFmpeg），需要手动安装：macOS 终端运行 <code>brew install ffmpeg-full</code>；Windows 到 ffmpeg.org 下载 full build。</div>':'');
+    }
+  }
+  _envCheckedOnce=true;
+  // Fix #9: disable burn when libass missing; disable burn+mux when ffmpeg missing
+  window._hasFfmpeg=ff.installed;
+  window._hasLibass=ff.installed&&ff.has_libass;
+  const bs=document.getElementById('outputModeSelect');
+  if(bs){
+    const burnOpt=bs.querySelector('option[value="burn"]');
+    const muxOpt=bs.querySelector('option[value="mux"]');
+    if(!window._hasFfmpeg){
+      if(burnOpt)burnOpt.disabled=true;
+      if(muxOpt)muxOpt.disabled=true;
+      if(bs.value==='burn'||bs.value==='mux'){bs.value='srt';bs.dispatchEvent(new Event('change'));}
+    }else if(!window._hasLibass){
+      if(burnOpt)burnOpt.disabled=true;
+      if(muxOpt)muxOpt.disabled=false;
+      if(bs.value==='burn'){bs.value='mux';bs.dispatchEvent(new Event('change'));}
+    }else{
+      if(burnOpt)burnOpt.disabled=false;
+      if(muxOpt)muxOpt.disabled=false;
+    }
+  }
+}
+reloadEnv();
+
+// ============ Backends ============
+function updateBackendLists(data){
+  State.availableBackends=data;
+  const sel=$('apiPlatform');sel.innerHTML='';
+  State._llmModels={};
+  State._llmModelSigs={};
+  data.llm.forEach(b=>{
+    const o=document.createElement('option');o.value=b.id;o.textContent=b.name;
+    sel.appendChild(o);
+  });
+  onPlatformChange();
+  $('apiTip').textContent=`可用平台: ${data.llm.map(b=>b.name).join(' / ')}。添加 API Key 即可启用智能翻译。`;
+  $('apiRow').style.display='flex';
+  syncContextAwareBtn();
+}
+
+function syncContextAwareBtn(){
+  const hasKeys=State.settings.apiKeys&&State.settings.apiKeys.length>0;
+  const ctxBtns=document.querySelectorAll('#ctxToggle button');
+  ctxBtns.forEach(b=>{if(b.dataset.v==='true'){b.disabled=!hasKeys;b.style.opacity=hasKeys?'1':'0.35'}});
+  if(!hasKeys&&State.settings.contextAware){State.settings.contextAware=false;ctxBtns.forEach(b=>b.classList.toggle('active',b.dataset.v==='false'))}
+}
+
+// ============ 两幕式场景管理 ============
+// scene-first: 只有拖拽区+链接框+开始按钮；scene-selected: 视频框+模式+模型摘要+开始；
+// scene-processing: 视频框+任务卡；scene-done: 视频框(换一个可见)+完成卡。
+function setScene(name){
+  const app=document.querySelector('.app');
+  ['scene-first','scene-selected','scene-processing','scene-done'].forEach(c=>app.classList.remove(c));
+  app.classList.add('scene-'+name);
+}
+function currentScene(){
+  const app=document.querySelector('.app');
+  return ['scene-first','scene-selected','scene-processing','scene-done'].find(c=>app.classList.contains(c))||'scene-first';
+}
+function showVideoBox(name,sub,jobId=null){
+  const n=$('vbName'),s=$('vbSub');
+  if(n)n.textContent=name||'';
+  if(s){s.videoChoice={jobId};s.textContent=sub||''}
+}
+
+// ============ Upload ============
+const dz=$('dz'),fi=$('fileInput'),df=$('dzFile'),sbtn=$('startBtn'),lpi=$('localPathInput'),uri=$('urlInput');
+dz.addEventListener('click',()=>{fi.value='';fi.click()});
+dz.addEventListener('dragover',e=>{e.preventDefault();dz.classList.add('active')});
+dz.addEventListener('dragleave',()=>dz.classList.remove('active'));
+dz.addEventListener('drop',e=>{e.preventDefault();dz.classList.remove('active');const f=e.dataTransfer?.files?.[0];if(f)selectFile(f)});
+fi.addEventListener('change',()=>{const f=fi.files[0];if(f)selectFile(f)});
+lpi.addEventListener('input',()=>{
+  $('vbSub').videoChoice={};
+  const p=lpi.value.trim();
+  // P462：这个入口**绕过 selectFile**，所以校验必须在这里再做一次。
+  // 三个文件入口共用 selectFile，唯独本地路径是自己一条路。
+  if(p&&['video','audio'].indexOf(fileKind(p))<0){
+    State.localPath=null;sbtn.disabled=true;refreshStartBtn();
+    rejectInput(p.split(/[\\/]/).pop(),fileKind(p));return
+  }
+  if(p){State.localPath=p;State.videoFile=null;State.sourceUrl=null;uri.value='';State.doneJobConfig=null;df.style.display='none';sbtn.disabled=false;refreshStartBtn()}
+  else{State.localPath=null;refreshStartBtn()}
+});
+uri.addEventListener('input',()=>{
+  $('vbSub').videoChoice={};
+  const u=uri.value.trim();
+  if(u){State.sourceUrl=u;State.videoFile=null;State.localPath=null;lpi.value='';State.doneJobConfig=null;df.style.display='none';sbtn.disabled=false;refreshStartBtn()}
+  else{State.sourceUrl=null;refreshStartBtn()}
+});
+// 链接是边输入边生效的，输入完（回车/失焦）才切到第二幕，避免打字时输入框消失
+uri.addEventListener('keydown',e=>{if(e.key==='Enter')uri.blur()});
+uri.addEventListener('change',()=>{
+  const u=uri.value.trim();
+  if(u&&/^https?:\/\//i.test(u)){
+    showVideoBox(u.split('/').pop().split('?')[0]||'在线视频','视频链接');
+    setScene('selected');
+  }
+});
+// P462：支持的输入格式。**只有一份清单**——accept 属性和这里都从它来，
+// 两份会漂移（加格式时必然漏改一处）。
+const VIDEO_EXTS=['mp4','ts','mkv','avi','mov','wmv','flv','webm','m4v','mpg','mpeg'];
+const AUDIO_EXTS=['mp3','m4a','wav','aac','flac','ogg','opus','wma','aiff'];
+const SUBTITLE_EXTS=['srt','ass','ssa','vtt'];
+function fileKind(name){
+  // **按扩展名判断，MIME 只做辅助**：.mkv / .ts 的 MIME 常常是空字符串，
+  // 只信 MIME 会把合法媒体拒之门外。
+  const ext=(String(name||'').split('.').pop()||'').toLowerCase();
+  if(VIDEO_EXTS.includes(ext))return 'video';
+  if(AUDIO_EXTS.includes(ext))return 'audio';
+  if(SUBTITLE_EXTS.includes(ext))return 'subtitle';
+  return 'unsupported';
+}
+function rejectInput(name,kind){
+  // 在花掉几十分钟算力**之前**就说清楚。
+  // 原来的行为是一路跑完转录和翻译，最后死在封装那步，
+  // 只留一句「我们没能识别出具体原因」。
+  if(kind==='subtitle'){
+    showToast('当前版本暂不支持字幕文件输入：'+name);
+  }else{
+    showToast('不支持这个格式：'+name+'。只支持视频、音频文件。');
+  }
+}
+function selectFile(f){
+  const kind=fileKind(f.name);
+  if(kind!=='video'&&kind!=='audio'){rejectInput(f.name,kind);return}
+  State.videoFile=f;State.localPath=null;lpi.value='';State.sourceUrl=null;uri.value='';State.doneJobConfig=null;
+  df.style.display='block';df.textContent=f.name+' ('+(f.size/1024/1024).toFixed(0)+'MB)';
+  // 文案跟着实际类型走。写死「视频文件」时，拖 mp3 会显示「45MB 视频文件」。
+  showVideoBox(f.name,(f.size/1024/1024).toFixed(0)+'MB '+(kind==='audio'?'音频文件':'视频文件'));
+  setScene('selected');
+  refreshStartBtn()
+}
+function normalizeJobOutputMode(config){
+  const c=config||{};
+  if(c.outputMode!==undefined&&c.outputMode!==null)return c.outputMode;
+  return (c.burn===undefined||Boolean(c.burn))?'burn':'srt';
+}
+// 第二幕：换一个 → 回第一幕；拖新视频到视频框直接替换
+$('videoChangeBtn').addEventListener('click',()=>{
+  State.videoFile=null;State.sourceUrl=null;State.localPath=null;State.doneJobConfig=null;
+  uri.value='';lpi.value='';df.style.display='none';showVideoBox('','');
+  setScene('first');refreshStartBtn();
+});
+const _vb=$('videoBox');
+_vb.addEventListener('dragover',e=>{e.preventDefault()});
+_vb.addEventListener('drop',e=>{e.preventDefault();const f=e.dataTransfer?.files?.[0];if(f&&!settingsLocked)selectFile(f)});
+// P570：关闭 Tauri 默认拖放接管后，阻止把文件或非输入区链接拖偏到空白处触发 WebView/浏览器导航跳走
+const _blockDragNav=e=>{
+  const dt=e.dataTransfer;if(!dt)return false;
+  const t=Array.from(dt.types||[]),el=e.target?.nodeType===1?e.target:e.target?.parentElement;
+  return t.includes('Files')||dt.files?.length>0||(t.includes('text/uri-list')&&!el?.closest?.('input,textarea'));
+};
+window.addEventListener('dragenter',e=>{if(!e.defaultPrevented&&_blockDragNav(e))e.preventDefault()});
+window.addEventListener('dragover',e=>{if(!e.defaultPrevented&&_blockDragNav(e))e.preventDefault()});
+window.addEventListener('drop',e=>{dz.classList.remove('active');if(!e.defaultPrevented&&_blockDragNav(e))e.preventDefault()});
+function _settingsMatchDone(){
+  const c=State.doneJobConfig;if(!c)return false;const s=State.settings;
+  if(String(s.subtitles)!==String(c.subtitles??'no'))return false;
+  if(String(normalizeJobOutputMode(s))!==String(normalizeJobOutputMode(c)))return false;
+  if(String(s.model)!==String(c.model??DEFAULT_MODEL))return false;
+  if(String(s.contextAware)!==String(c.contextAware??false))return false;
+  if(JSON.stringify(s.apiKeys||[])!==JSON.stringify(c.apiKeys||[]))return false;
+  if(JSON.stringify(s.style||{})!==JSON.stringify(c.style||{}))return false;
+  if(String(s.savePath||'')!==String(c.savePath||''))return false;
+  return true;
+}
+// 当前选中的输入是不是「只有声音」的文件。
+// **从文件名算，不存新状态**：加一个 State.inputKind 就要在 selectFile / lpi /
+// uri / 清空 / 重置五个地方同步，其中一处忘了改就是下一个 bug——
+// 这个项目反复栽在「同一件事存两份」这个形状上。
+// URL 下载前不知道里面是什么，**不许猜**：保持用户选择，后端拿到真文件再收敛。
+function inputIsAudioOnly(){
+  const name=State.videoFile?State.videoFile.name:(State.localPath||'');
+  return name?fileKind(name)==='audio':false;
+}
+// 界面**只承诺做得到的事**。拖 mp3 时后端必然降级成只出字幕（P462），
+// 界面若还写着「开始翻译并烧录」，就是当着用户的面说一句做不到的话。
+// 注意只改**显示**，不动 State.settings.outputMode——那是用户的设置，
+// 换回视频文件时要原样恢复。
+function effectiveOutputMode(){
+  return inputIsAudioOnly()?'srt':State.settings.outputMode;
+}
+// 输出方式相关的界面显隐**全部在这里**，别处只准调用它。
+// 外审第五轮②：这段显隐原本散在三处（下拉框 change、加载配置、这里），
+// 改按钮文案时只改到其中一处，于是拖 mp3 时按钮写着「生成字幕」，
+// 底下还挂着「烧录后字幕将永久固定在视频画面上」——自相矛盾。
+// **同一件事三份，改一处漏两处**（CLAUDE.md 第四问的第一种形状）。
+function syncOutputModeUI(){
+  const sel=$('outputModeSelect');if(!sel)return;
+  const audioOnly=inputIsAudioOnly();
+  const mode=effectiveOutputMode();
+  sel.value=mode;
+  sel.disabled=audioOnly;
+  const hint=$('audioOnlyHint');
+  if(hint)hint.style.display=audioOnly?'block':'none';
+  const burnWarn=$('burnWarn');
+  if(burnWarn)burnWarn.style.display=mode==='burn'?'block':'none';
+  const muxHint=$('muxHint');
+  if(muxHint)muxHint.style.display=mode==='mux'?'block':'none';
+  const styleSec=$('styleSubSection');
+  if(styleSec)styleSec.style.display=mode==='burn'?'block':'none';
+}
+function refreshStartBtn(){
+  sbtn.disabled=false;
+  syncMainModelSummary();
+  syncOutputModeUI();
+  if(!State.videoFile&&!State.localPath&&!State.sourceUrl){sbtn.textContent='开始生成字幕';return}
+  sbtn.disabled=false;
+  const _modeLabels={burn:'开始翻译并烧录',mux:'开始翻译并封装字幕',srt:'开始生成字幕'};
+  sbtn.textContent=_modeLabels[effectiveOutputMode()]||'开始生成字幕'
+}
+
+// ============ Save Path ============
+let _savePathChangedForResume=Boolean(localStorage.getItem('resumeSavePathChoice'));
+$('savePathBtn').addEventListener('click',()=>{
+  const display=$('savePathDisplay');
+  const current=State.settings.savePath||'~/Downloads/Video-Subber';
+  const input=document.createElement('input');
+  input.type='text';input.value=current;
+  input.style.cssText='margin-left:8px;padding:4px 8px;border:1px solid var(--blue);border-radius:var(--r-sm);font-size:12px;width:240px;background:var(--card);color:var(--text)';
+  input.addEventListener('blur',()=>{const v=input.value.trim();if(v&&v!==current&&!settingsLocked){State.settings.savePath=v;_savePathChangedForResume=true;localStorage.setItem('resumeSavePathChoice',v);$('savePathDisplay').textContent=v;saveConfig()}input.replaceWith(display);display.style.display=''});
+  input.addEventListener('keydown',e=>{if(e.key==='Enter')input.blur();if(e.key==='Escape'){input.value=current;input.blur()}});
+  display.style.display='none';display.parentNode.insertBefore(input,display.nextSibling);input.focus();input.select();
+});
+function updateSavePathDisplay(){$('savePathDisplay').textContent=State.settings.savePath||'~/Downloads/Video-Subber'}
+
+// ============ Subtitle ============
+$('subToggle').addEventListener('click',e=>{if(e.target.tagName!=='BUTTON')return;e.target.parentElement.querySelectorAll('button').forEach(b=>b.classList.remove('active'));e.target.classList.add('active');State.settings.subtitles=e.target.dataset.v;refreshStartBtn();updatePreview()});
+$('outputModeSelect').addEventListener('change',()=>{State.settings.outputMode=$('outputModeSelect').value;refreshStartBtn()});
+
+// ============ Model Slider ============
+let modelDownloads={}; // model_id → {downloading, progress}
+let pendingDeleteModel=null;
+let pendingDeleteTimer=null;
+
+async function fetchModelStatus(){
+  try{
+    const r=await fetch('/api/models/status',{cache:'no-store'});
+    if(!r.ok)return;
+    const data=await r.json();
+    _backendReachable=true;
+    modelDownloads=data;
+    // Dev simulate: ?nomodels=1 forces all models to appear as not downloaded
+    if((new URLSearchParams(location.search)).get('nomodels')==='1'){
+      Object.keys(modelDownloads).forEach(k=>{if(modelDownloads[k]&&typeof modelDownloads[k]==='object')modelDownloads[k].downloaded=false});
+    }
+    // 页面加载时准备/修复还在跑 → 恢复进度横幅
+    const p=data.prepare;
+    if(p&&(p.running||(p.repair&&p.repair.repairing))&&!_prepareBannerActive){pollPrepareUntilDone(null,(p.repair&&p.repair.repairing)?'repair':'prepare')}
+    buildModelSlider();
+    renderModelProgress();
+  }catch(e){}
+}
+function formatModelStatusText(md){
+  if(!_backendReachable)return '无法连接后端，状态未知';
+  if(!md||(!md.downloaded&&!md.downloading&&!md.stopping))return '未下载，点击圆点下载';
+  if(md.stopping)return '正在停止下载，已下载的临时文件会保留';
+  if(md.downloading)return md.speed_text?`正在下载，${md.speed_text}`:'正在下载，等待网络';
+  if(md.managed)return '已下载，可在本应用内删除';
+  return '可使用，但来自共享缓存，不能在这里删除';
+}
+function buildModelSlider(){
+  if(!MODELS.includes(State.settings.model))State.settings.model=DEFAULT_MODEL;
+  const dots=$('modelDots');dots.innerHTML='';
+  const hint=$('modelHintText');
+  const hasMissing=MODELS.some(m=>!modelDownloads[m]||(!modelDownloads[m].downloaded&&!modelDownloads[m].downloading));
+  hint.classList.toggle('visible',hasMissing);
+
+  MODELS.forEach(m=>{
+    const md=modelDownloads[m]||{downloaded:false,downloading:false,progress:0};
+    const active=m===State.settings.model;
+    const wrap=document.createElement('div');
+    let cls='model-dot-wrap';
+    if(active)cls+=' active';
+    if(!md.downloaded&&!md.downloading)cls+=' missing';
+
+    let circleCls='model-dot-circle';
+    if(active&&md.downloaded)circleCls+=' active downloaded';
+    else if(active&&!md.downloaded)circleCls+=' active missing';
+    else if(md.downloaded)circleCls+=' downloaded';
+    else if(md.downloading)circleCls+=' downloading';
+    else circleCls+=' missing';
+
+    wrap.className=cls;
+    wrap.innerHTML=`<div class="${circleCls}"></div><span class="model-dot-label">${MODEL_LABELS[m]||m}</span><span class="model-dot-scene">${MODEL_SCENE[m]||''}</span>`;
+    wrap.addEventListener('click',()=>onModelDotClick(m));
+    dots.appendChild(wrap);
+  });
+  const currentMd=modelDownloads[State.settings.model]||{};
+  const deleteLabel=pendingDeleteModel===State.settings.model?'确认删除':'删除模型';
+  $('modelCurrent').innerHTML=`当前：${MODEL_INFO[State.settings.model]}`+
+    (currentMd.downloaded&&currentMd.managed?`<button class="model-delete-btn" onclick="deleteModel('${State.settings.model}')">${deleteLabel}</button>`:'');
+  const status=document.createElement('span');
+  status.className='model-status-copy';
+  status.textContent=formatModelStatusText(currentMd);
+  $('modelCurrent').appendChild(status);
+  syncMainModelSummary();
+  alignModelLine();
+}
+// 连线两端正好收在首尾圆圈中心，不向外伸出（首尾 wrap 宽度由文字决定，故用 JS 实测）
+function alignModelLine(){
+  const dots=$('modelDots');if(!dots)return;
+  const wraps=dots.querySelectorAll('.model-dot-wrap');
+  if(wraps.length<2){dots.style.removeProperty('--dot-line-left');dots.style.removeProperty('--dot-line-right');return}
+  const dr=dots.getBoundingClientRect();if(!dr.width)return;
+  const fc=wraps[0].querySelector('.model-dot-circle').getBoundingClientRect();
+  const lc=wraps[wraps.length-1].querySelector('.model-dot-circle').getBoundingClientRect();
+  dots.style.setProperty('--dot-line-left',(fc.left+fc.width/2-dr.left)+'px');
+  dots.style.setProperty('--dot-line-right',(dr.right-(lc.left+lc.width/2))+'px');
+}
+window.addEventListener('resize',alignModelLine);
+function updateModelProgressRow(modelId){
+  const area=$('modelProgressArea');
+  const md=modelDownloads[modelId]||{};
+  let row=$('mp-'+modelId);
+  if(!row){
+    row=document.createElement('div');
+    row.className='model-progress-row';
+    row.id='mp-'+modelId;
+    row.innerHTML=`<span class="model-progress-name"></span>
+      <div class="model-progress-bar-wrap"><div class="model-progress-fill"></div></div>
+      <span class="model-progress-pct"></span>
+      <span class="model-progress-note"></span>
+      <button class="model-progress-stop" onclick="stopModelDownload('${modelId}')">停止</button>`;
+    area.appendChild(row);
+  }
+  const p=md.progress||0;
+  const sz=md.size||'';
+  row.querySelector('.model-progress-name').textContent=`${MODEL_LABELS[modelId]||modelId}${sz?' '+sz:''}`;
+  row.querySelector('.model-progress-fill').style.width=p+'%';
+  row.querySelector('.model-progress-pct').textContent=p+'%';
+  row.querySelector('.model-progress-note').textContent=md.stopping?'正在停止…':(md.speed_text||'等待网络');
+  const stop=row.querySelector('.model-progress-stop');
+  stop.disabled=!!md.stopping;
+  stop.textContent=md.stopping?'停止中':'停止';
+}
+function renderModelProgress(){
+  const area=$('modelProgressArea');
+  const active=MODELS.filter(m=>modelDownloads[m]&&(modelDownloads[m].downloading||modelDownloads[m].stopping));
+  active.forEach(updateModelProgressRow);
+  area.querySelectorAll('.model-progress-row').forEach(row=>{
+    const modelId=row.id.replace(/^mp-/,'');
+    if(!active.includes(modelId))row.remove();
+  });
+}
+async function onModelDotClick(modelId){
+  const md=modelDownloads[modelId]||{downloaded:false,downloading:false};
+  if(md.downloaded){State.settings.model=modelId;buildModelSlider();refreshStartBtn();return}
+  if(md.downloading)return;
+  // Start download
+  try{
+    const r=await fetch('/api/models/download/'+modelId,{method:'POST'});
+    if(!r.ok)return;
+    modelDownloads[modelId]={downloading:true,progress:0};
+    buildModelSlider();renderModelProgress();
+    pollModelProgress(modelId);
+  }catch(e){}
+}
+async function stopModelDownload(modelId){
+  const md=modelDownloads[modelId]||{};
+  modelDownloads[modelId]={...md,downloading:true,stopping:true,speed_text:'正在停止…'};
+  renderModelProgress();
+  try{
+    await fetch('/api/models/download/'+modelId,{method:'DELETE'});
+  }catch(e){}
+  modelDownloads[modelId]={...modelDownloads[modelId],downloading:false,stopping:false,speed_text:'已停止'};
+  buildModelSlider();renderModelProgress();
+  fetchModelStatus();
+}
+async function deleteModel(modelId){
+  const md=modelDownloads[modelId]||{};
+  if(!md.managed){showToast('只能删除本应用管理的模型文件');fetchModelStatus();return}
+  if(pendingDeleteModel!==modelId){
+    pendingDeleteModel=modelId;
+    if(pendingDeleteTimer)clearTimeout(pendingDeleteTimer);
+    pendingDeleteTimer=setTimeout(()=>{if(pendingDeleteModel===modelId){pendingDeleteModel=null;buildModelSlider()}},5000);
+    buildModelSlider();
+    showToast(`再点一次确认删除「${modelId}」`);
+    return;
+  }
+  pendingDeleteModel=null;
+  if(pendingDeleteTimer){clearTimeout(pendingDeleteTimer);pendingDeleteTimer=null}
+  try{
+    const r=await fetch('/api/models/'+modelId,{method:'DELETE'});
+    const data=await r.json().catch(()=>({}));
+    if(!r.ok||data.error){
+      if((data.error||'').includes('占用'))showModelOccupiedModal();
+      else showToast(data.error||'删除模型失败');
+      return
+    }
+    const fallback=MODELS.find(m=>m!==modelId&&modelDownloads[m]&&modelDownloads[m].downloaded)||DEFAULT_MODEL;
+    State.settings.model=fallback;
+    showToast(data.deleted?'模型已删除':'模型文件不存在');
+    fetchModelStatus();refreshStartBtn();
+  }catch(e){showToast('删除模型失败')}
+}
+function pollModelProgress(modelId){
+  const check=async()=>{
+    try{
+      const r=await fetch('/api/models/status',{cache:'no-store'});
+      if(!r.ok)return;
+      const data=await r.json();
+      modelDownloads=data;
+      buildModelSlider();renderModelProgress();
+      const md=data[modelId];
+      if(md&&md.downloading)setTimeout(check,500);
+      else if(md&&md.downloaded){State.settings.model=modelId;buildModelSlider();refreshStartBtn()}
+      else if(md&&md.error)showToast('下载失败：'+md.error)
+    }catch(e){setTimeout(check,1000)}
+  };
+  setTimeout(check,300);
+}
+
+$('ctxToggle').addEventListener('click',e=>{if(e.target.tagName!=='BUTTON')return;e.target.parentElement.querySelectorAll('button').forEach(b=>b.classList.remove('active'));e.target.classList.add('active');State.settings.contextAware=e.target.dataset.v==='true';saveConfig();refreshStartBtn()});
+$('mainTierToggle').addEventListener('click',e=>{if(e.target.tagName!=='BUTTON')return;e.target.parentElement.querySelectorAll('button').forEach(b=>b.classList.remove('active'));e.target.classList.add('active');State.settings.transcriptionTier=e.target.dataset.v;saveConfig();refreshStartBtn()});
+
+// ============ Platform / Model select ============
+function setApiInlineFieldVisible(id,visible){
+  const field=$(id+'Field');
+  if(field)field.style.display=visible?'':'none';
+  $(id).style.display=visible?'':'none';
+}
+function setApiCustomModelVisible(visible){
+  const field=$('apiCustomModelField');
+  if(field)field.classList.toggle('visible',visible);
+  $('apiCustomModel').classList.toggle('visible',visible);
+}
+
+function _isCustomPlaceholder(){
+  // custom-default 是后端给 custom 的占位符，绝不能当真实模型存进 entry.model
+  return $('apiPlatform').value==='custom'&&$('apiModel').value==='custom-default';
+}
+function editingPlatformDefault(){
+  const saved=State.settings.apiKeys[_editingKeyIdx];
+  return !!(saved&&saved.platform===$('apiPlatform').value&&!saved.model);
+}
+function modelAccountMatches(platform,key,endpoint){
+  const sig=State._llmModelSigs&&State._llmModelSigs[platform];
+  return !!(sig&&sig.key===key&&sig.endpoint===endpoint);
+}
+function modelAccountChanged(){
+  const platform=$('apiPlatform').value;
+  const endpoint=platform==='custom'?$('apiEndpoint').value.trim():'';
+  return !modelAccountMatches(platform,$('apiKeyInput').value.trim(),endpoint);
+}
+function clearModelList(platform){
+  if(State._llmModels)delete State._llmModels[platform];
+  if(State._llmModelSigs)delete State._llmModelSigs[platform];
+}
+
+function _readModelFromForm(){
+  // 统一读用户填的模型：custom 平台无模型列表时用手填的 apiModelName；
+  // apiModel 选「其他模型…」用 apiCustomModel；否则用 apiModel 下拉值。
+  // 可见性判字段自身 inline style（字段在设置抽屉手风琴里，祖先折叠时读计算样式会误判）。
+  if($('apiModelNameField').style.display!=='none'||_isCustomPlaceholder()||modelAccountChanged()) return $('apiModelName').value.trim();
+  if($('apiModel').value==='__custom__') return $('apiCustomModel').value.trim();
+  return $('apiModel').value;
+}
+
+function onPlatformChange(){
+  const platform=$('apiPlatform').value;
+  const modelSel=$('apiModel');
+  const modelHint=$('modelHint');
+
+  setApiInlineFieldVisible('apiModel',false);
+  setApiCustomModelVisible(false);
+  setApiInlineFieldVisible('apiEndpoint',false);
+  setApiInlineFieldVisible('apiModelName',false);
+  if(modelHint)modelHint.style.display='none';
+  modelSel.innerHTML='';  // 每次切平台清掉旧模型选项（含「其他模型…」__custom__），避免切到无模型列表平台时残留误显自定义模型框（P344）
+
+  if(!platform)return;
+
+  if(platform==='custom') setApiInlineFieldVisible('apiEndpoint',true);
+
+  let models=(State._llmModels&&State._llmModels[platform])||[];
+  if(platform==='custom')models=models.filter(m=>m&&m.id!=='custom-default');
+  if(modelAccountChanged())models=[];
+  if(models.length===0){
+    setApiInlineFieldVisible('apiModelName',true);
+    return;
+  }
+
+  models.forEach(m=>{const o=document.createElement('option');o.value=m.id;o.textContent=m.name;modelSel.appendChild(o)});
+  if(editingPlatformDefault()){
+    const def=document.createElement('option');def.value='';def.textContent='沿用平台默认型号';
+    modelSel.appendChild(def);modelSel.value='';
+  }else if(platform==='custom')modelSel.value=_pickBestModel(models).id;
+  const sep=document.createElement('option');sep.disabled=true;sep.textContent='──────────';modelSel.appendChild(sep);
+  const customOpt=document.createElement('option');customOpt.value='__custom__';customOpt.textContent='其他模型…';modelSel.appendChild(customOpt);
+
+  setApiInlineFieldVisible('apiModel',true);
+  if(modelHint){modelHint.style.display='';modelHint.textContent='这些型号来自当前账户。也可以选「其他模型…」手动填写。'}
+}
+
+function onModelChange(){
+  const modelSel=$('apiModel');
+  const customModel=$('apiCustomModel');
+  const modelHint=$('modelHint');
+  const platform=$('apiPlatform').value;
+  if(modelSel.value==='__custom__'){
+    setApiCustomModelVisible(true);customModel.focus();
+    if(modelHint){modelHint.style.display='';modelHint.textContent='请照平台提供的型号填写，保留大小写和标点。'}
+  }else{
+    setApiCustomModelVisible(false);
+    if(modelHint){modelHint.textContent='这些型号来自当前账户。也可以选「其他模型…」手动填写。'}
+  }
+}
+
+// ============ API Keys ============
+let _editingKeyIdx=-1;
+function _restoreEditModel(value){
+  if(value===undefined){
+    const saved=State.settings.apiKeys[_editingKeyIdx];
+    value=saved&&saved.platform===$('apiPlatform').value?saved.model:'';
+  }
+  if(!value)return;
+  if($('apiModelNameField').style.display!=='none'){$('apiModelName').value=value;return}
+  const sel=$('apiModel');
+  if(Array.from(sel.options).some(o=>o.value===value)){
+    sel.value=value;
+  }else{
+    sel.value='__custom__';
+    $('apiCustomModel').value=value;
+    setApiCustomModelVisible(true);
+  }
+}
+function _pickBestModel(models){
+  // 挑最好的：免费的优先，版本号大的优先，名字长的优先
+  let best=models[0];
+  for(let i=1;i<models.length;i++){
+    const m=models[i],mid=m.id.toLowerCase();
+    const bid=best.id.toLowerCase();
+    const mFree=mid.includes('免费')||(m.name||'').includes('免费');
+    const bFree=bid.includes('免费')||(best.name||'').includes('免费');
+    if(mFree&&!bFree){best=m;continue}
+    if(bFree&&!mFree)continue;
+    // 2.x > 1.x, 更新 > 更旧
+    const mHas2=mid.includes('2.'),bHas2=bid.includes('2.');
+    if(mHas2&&!bHas2){best=m;continue}
+    if(bHas2&&!mHas2)continue;
+    if(mid.length>bid.length)best=m;
+  }
+  return best;
+}
+
+// ── D-1 C6 / A8：拉模型失败要说原因，提示不许卡在「正在识别…」 ──
+let _modelReqSeq=0;
+function modelFetchHint(platform,error){
+  if(/(?:http_|\b)401\b/.test(String(error||'')))return 'Key 不对或已过期，可以手动填写模型名';
+  if(/(?:http_|\b)403\b/.test(String(error||'')))return '没有权限读取此账户的型号名单，可以手动填写模型名';
+  return '没查到可用模型，请手动填写模型名';
+}
+function _clearLoadingHint(reqId){
+  // 回复已过期：只有这是最新一次请求时，才收起它留下的「正在识别…」——更新的请求自己会写提示。
+  if(reqId!==_modelReqSeq)return;
+  const hint=$('modelHint');
+  if(hint&&/^正在/.test(hint.textContent))hint.style.display='none';
+}
+
+// ── D-1 C1 / C2：门口测试（设置里填 Key / 换平台 / 换模型时自动测；点「开始」时先测再锁设置） ──
+const GATE_G='#1D9E75',GATE_A='#BA7517';
+function gateReasonText(kind){
+  return ({connection:'连不上，可能没开代理',timeout:'连不上，可能没开代理',auth:'Key 不对或已过期',
+    insufficient_balance:'余额不足，请先充值',rate_limit:'平台太忙，请稍后重新检测',
+    service_error:'平台服务器出错，请稍后重新检测',request_rejected:'平台拒绝了请求，请检查模型名',
+    model_retired:'已保存的型号已停用，请到设置里重新选择',no_key:'请先填写 API Key',unknown:'检测失败，详细原因已写入日志'})[kind]||'检测失败，请稍后重新检测';
+}
+function gateMark(el,state){
+  if(!el)return;
+  const tok=(el._gateTok||0)+1;el._gateTok=tok;
+  el.className='d1-mk';
+  if(state==='spin'){
+    el.innerHTML='<svg viewBox="0 0 30 30" class="d1-spin"><circle cx="15" cy="15" r="11" fill="none" stroke="'+GATE_G+'" stroke-width="2.5" stroke-dasharray="52 70" stroke-linecap="round"/></svg>';
+    return;
+  }
+  if(state==='ok'){
+    el.innerHTML='<svg viewBox="0 0 30 30"><circle cx="15" cy="15" r="11" fill="none" stroke="'+GATE_G+'" stroke-width="2.5"/><path class="d1-draw" d="M9 14.5l3.5 3.5 6.5-7" fill="none" stroke="'+GATE_G+'" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    void el.offsetWidth;el.className='d1-mk d1-pop';
+    return;
+  }
+  if(state==='fail'){
+    el.innerHTML='<svg viewBox="0 0 30 30"><circle cx="15" cy="15" r="11" fill="none" stroke="'+GATE_A+'" stroke-width="2.5"/></svg>';
+    void el.offsetWidth;el.className='d1-mk d1-shake';
+    setTimeout(()=>{
+      const svg=el.querySelector('svg');
+      if(el._gateTok===tok&&svg)svg.insertAdjacentHTML('beforeend','<g class="d1-bang"><path d="M15 9V15.5" fill="none" stroke="'+GATE_A+'" stroke-width="2.5" stroke-linecap="round"/><circle cx="15" cy="20.4" r="1.55" fill="'+GATE_A+'"/></g>');
+    },430);
+    return;
+  }
+  el.innerHTML='';
+}
+async function testKeys(apiKeys){
+  try{
+    const r=await fetch('/api/llm-test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({apiKeys})});
+    if(!r.ok)return {ok:false,translate_only:false,kind:'unknown'};
+    return await r.json();
+  }catch(e){return {ok:false,translate_only:false,kind:'unknown'}}
+}
+async function testGate(){
+  // P512：门口检测不带 Key——后台读本机设置文件，和紧接着的运行用同一份。
+  try{
+    const r=await fetch('/api/llm-gate',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    if(!r.ok)return {ok:false,translate_only:false,kind:'unknown'};
+    return await r.json();
+  }catch(e){return {ok:false,translate_only:false,kind:'unknown'}}
+}
+function _gateMinShown(started){
+  // 至少显示 0.6 秒，免得一闪而过看不清。
+  const left=600-(Date.now()-started);
+  return left>0?new Promise(r=>setTimeout(r,left)):Promise.resolve();
+}
+let _keyGateTok=0,_keyGateTimer=null;
+function keyGateEntry(){
+  const platform=$('apiPlatform').value,key=$('apiKeyInput').value.trim();
+  if(!platform||!key)return null;
+  const entry={platform,key};
+  const model=_readModelFromForm();if(model)entry.model=model;
+  if(platform==='custom')entry.api_endpoint=$('apiEndpoint').value.trim();
+  return entry;
+}
+function clearKeyGate(){
+  _keyGateTok++;clearTimeout(_keyGateTimer);
+  gateMark($('keyGateMk'),'');
+  if($('keyGateLab'))$('keyGateLab').textContent='';
+  if($('keyGateWhy'))$('keyGateWhy').textContent='';
+}
+function scheduleKeyGate(){clearTimeout(_keyGateTimer);_keyGateTimer=setTimeout(runKeyGate,600)}
+async function runKeyGate(){
+  const mk=$('keyGateMk'),lab=$('keyGateLab'),why=$('keyGateWhy');
+  if(!mk)return;
+  const tok=++_keyGateTok,entry=keyGateEntry();
+  lab.textContent='';why.textContent='';
+  if(!entry){gateMark(mk,'');return}
+  gateMark(mk,'spin');
+  setTimeout(()=>{if(tok===_keyGateTok&&mk.querySelector('.d1-spin')){lab.className='';lab.style.color='var(--sub)';lab.textContent='正在检测…'}},400);
+  const started=Date.now();
+  const res=await testKeys([entry]);
+  await _gateMinShown(started);
+  if(tok!==_keyGateTok)return;
+  lab.textContent='';
+  if(res.ok){
+    gateMark(mk,'ok');
+    setTimeout(()=>{
+      if(tok!==_keyGateTok)return;
+      lab.style.color=GATE_G;lab.className='d1-fade';lab.textContent='可以使用';
+      setTimeout(()=>{if(tok===_keyGateTok)lab.textContent=''},2000);
+    },350);
+    return;
+  }
+  gateMark(mk,'fail');
+  setTimeout(()=>{
+    if(tok!==_keyGateTok)return;
+    why.className='key-gate-why d1-fade';why.textContent='';
+    const reason=document.createElement('span');reason.style.color=GATE_A;
+    reason.textContent=res.translate_only?'这个平台目前只能用于翻译，AI 断句和润色暂不支持':gateReasonText(res.kind);
+    why.appendChild(reason);
+    if(!res.translate_only){
+      why.appendChild(document.createTextNode(' · '));
+      if(res.kind==='auth'){
+        why.appendChild(document.createTextNode('重新粘贴一次'));
+        try{$('apiKeyInput').select()}catch(e){}
+      }else{
+        const again=document.createElement('span');again.style.color='var(--blue)';again.style.cursor='pointer';
+        again.textContent='重新检测';again.onclick=runKeyGate;why.appendChild(again);
+      }
+    }
+  },430);
+}
+function closeGatePanel(panel){panel=panel||$('gatePanel');if(panel){panel.classList.remove('open');panel.textContent=''}}
+function openGatePanel(message,actions,panel){
+  panel=panel||$('gatePanel');if(!panel)return;
+  panel.textContent='';
+  const text=document.createElement('div');text.textContent=message;panel.appendChild(text);
+  const row=document.createElement('div');row.className='gate-actions';
+  for(const action of actions){
+    const button=document.createElement('button');button.type='button';button.textContent=action.text;
+    if(action.primary)button.className='primary';
+    button.onclick=action.onclick;row.appendChild(button);
+  }
+  panel.appendChild(row);
+  void panel.offsetWidth;panel.classList.add('open');
+}
+function askTranslateOnly(platform,panel){
+  return new Promise(resolve=>{
+    openGatePanel(`${platform||'这个平台'} 目前只能用于翻译，AI 断句和润色暂不支持`,[
+      {text:'继续（只用 AI 翻译）',primary:true,onclick:()=>{closeGatePanel(panel);resolve({aiTranslateOnly:true})}},
+      {text:'换平台',onclick:()=>{closeGatePanel(panel);openSettingsDrawer('api');resolve(null)}},
+    ],panel);
+  });
+}
+function openKeyGuide(){
+  // D-6 P503：没 Key 的人只有这一条路。还没填 Key 时平台预选 DeepSeek（引导里推荐的那家），
+  // 触发 change 让模型列表跟上；粘贴 Key 后由 scheduleKeyGate 自动检测（与平时同一条路）。
+  const guide=$('keyGuide');if(!guide)return;
+  guide.hidden=false;
+  const platform=$('apiPlatform');
+  if(platform&&!$('apiKeyInput').value.trim()&&platform.value!=='deepseek'){
+    platform.value='deepseek';platform.dispatchEvent(new Event('change'));
+  }
+  try{guide.scrollIntoView({block:'nearest'})}catch(e){}
+}
+function copyKeyGuideUrl(button){
+  // 桌面壳不能替用户打开外部网址（src-tauri 无此能力），只给复制。
+  const url=$('keyGuideUrl').textContent;
+  const done=()=>{button.textContent='已复制';setTimeout(()=>{button.textContent='复制网址'},1500)};
+  try{navigator.clipboard.writeText(url).then(done,()=>{})}catch(e){}
+}
+function gatePanelFor(btn){
+  // 处理中 / 已完成画面里「开始」下面的面板是隐藏的：卡片按钮的提示放进按钮所在的卡片区域。
+  if(!btn||btn===sbtn||!btn.parentNode)return $('gatePanel');
+  const holder=btn.parentNode;
+  let panel=(holder.children?Array.from(holder.children):[]).find(c=>c.className==='gate-panel');
+  if(!panel){panel=document.createElement('div');panel.className='gate-panel';holder.appendChild(panel)}
+  return panel;
+}
+async function startGate(button,onChoice){
+  // 返回本次任务要额外带上的设置（{} 或 {aiTranslateOnly:true}）；null = 不开始、不锁设置。
+  // 转圈的是被点的那个按钮（开始 / 卡片上的继续、重试）。P512：Key 由后台从设置文件读。
+  const btn=button||sbtn;
+  const panel=gatePanelFor(btn);
+  closeGatePanel(panel);
+  const label=btn.textContent;
+  btn.style.width=btn.offsetWidth+'px';btn.disabled=true;
+  btn.innerHTML='<span class="d1-mk" id="startGateMk"></span> 正在检测连接';
+  gateMark($('startGateMk'),'spin');
+  const started=Date.now();
+  const res=await testGate();
+  await _gateMinShown(started);
+  if(res.ok){
+    gateMark($('startGateMk'),'ok');
+    await new Promise(r=>setTimeout(r,300));
+    btn.style.width='';btn.textContent=label;
+    return {};
+  }
+  btn.style.width='';btn.textContent=label;btn.disabled=false;if(btn===sbtn)refreshStartBtn();
+  if(res.translate_only){
+    onChoice?.();
+    return await askTranslateOnly(res.platform,panel);
+  }
+  if(res.kind==='no_key'){
+    // D-6 P503：翻译只用付费 AI，没 Key 不开始，只给「去拿 Key」一条路。
+    openGatePanel('翻译要用你自己的 API Key。软件免费，一部 30 分钟片约一毛钱。',[{text:'去拿 Key',primary:true,onclick:()=>{closeGatePanel(panel);if($('infoModalOverlay').classList.contains('active'))closeInfoModal();openSettingsDrawer('api');openKeyGuide()}}],panel);
+    return null;
+  }
+  btn.classList.remove('d1-shake');void btn.offsetWidth;btn.classList.add('d1-shake');
+  openGatePanel(gateReasonText(res.kind),[{text:'去设置',onclick:()=>{closeGatePanel(panel);if($('infoModalOverlay').classList.contains('active'))closeInfoModal();openSettingsDrawer('api')}}],panel);
+  return null;
+}
+
+async function fetchAndFillModels(){
+  const platform=$('apiPlatform').value;
+  const key=$('apiKeyInput').value.trim();
+  const endpoint=platform==='custom'?$('apiEndpoint').value.trim():'';
+  const hint=$('modelHint');
+  const reqId=++_modelReqSeq;
+  if(!platform||!key||(platform==='custom'&&!endpoint))return;
+  State._llmModels=State._llmModels||{};
+  State._llmModelSigs=State._llmModelSigs||{};
+  if(!modelAccountMatches(platform,key,endpoint)){
+    const typed=$('apiModelNameField').style.display!=='none'?$('apiModelName').value.trim():'';
+    clearModelList(platform);
+    onPlatformChange();
+    _restoreEditModel(typed);
+  }
+  const _isStale=()=>reqId!==_modelReqSeq||$('apiPlatform').value!==platform||
+    $('apiKeyInput').value.trim()!==key||(platform==='custom'&&$('apiEndpoint').value.trim()!==endpoint);
+  if(hint){hint.style.display='';hint.textContent=_editingKeyIdx<0?'正在识别可用模型…':'正在刷新模型列表…'}
+  const body={platform,key,model:_readModelFromForm()};
+  if(platform==='custom')body.endpoint=endpoint;
+  let data;
+  try{
+    const r=await fetch('/api/llm-models',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    if(r.ok)data=await r.json();
+  }catch(e){}
+  if(_isStale()){_clearLoadingHint(reqId);return}
+  const draft=_readModelFromForm();
+  const models=(data&&Array.isArray(data.models)?data.models:[]).filter(m=>m&&m.id&&(platform!=='custom'||m.id!=='custom-default'));
+  if(models.length){
+    State._llmModelSigs[platform]={key,endpoint};
+    State._llmModels[platform]=models;
+  }else{
+    clearModelList(platform);
+  }
+  onPlatformChange();
+  _restoreEditModel(draft);
+  if(hint){
+    const retired=draft&&draft===body.model&&data&&data.selected_status==='retired';
+    hint.style.display='';
+    hint.style.color=models.length&&!retired?'':'var(--warn,#b8860b)';
+    if(retired)hint.textContent='已保存的型号已停用，请重新选择';
+    else if(!models.length)hint.textContent=modelFetchHint(platform,data&&data.error);
+    else if(draft&&!models.some(m=>m.id===draft))hint.textContent='此型号未列在当前账户名单中，可保留手填值或重选';
+    else hint.textContent='已识别 '+models.length+' 个可用模型';
+  }
+}
+function clearChangedModelAccount(){
+  ++_modelReqSeq;
+  if($('apiModelNameField').style.display==='none'){
+    $('apiModelName').value=$('apiModel').value==='__custom__'?$('apiCustomModel').value:'';
+  }
+  onPlatformChange();
+}
+$('apiPlatform').addEventListener('change',()=>{
+  $('apiModelName').value='';$('apiCustomModel').value='';
+  clearChangedModelAccount();fetchAndFillModels();
+});
+['apiKeyInput','apiEndpoint'].forEach(id=>$(id).addEventListener('input',clearChangedModelAccount));
+$('apiModel').addEventListener('change',onModelChange);
+$('apiKeyInput').addEventListener('blur',fetchAndFillModels);
+// D-1 C1：填 Key / 换平台 / 换模型 → 停止输入约 0.6 秒后自动测；打开软件时不测。
+['apiKeyInput','apiPlatform','apiModel','apiCustomModel','apiModelName','apiEndpoint'].forEach(id=>{
+  const el=$(id);if(el){el.addEventListener('input',scheduleKeyGate);el.addEventListener('change',scheduleKeyGate)}
+});
+$('apiEndpoint').addEventListener('blur',fetchAndFillModels);
+
+$('apiAddBtn').addEventListener('click',()=>{
+  const platform=$('apiPlatform').value;
+  const name=$('apiName').value.trim();
+  const key=$('apiKeyInput').value.trim();
+  if(!platform||!key)return;
+  // P553：自定义平台没填地址，后台会静默跳过它，最后误报「还没有填写 API Key」。
+  if(platform==='custom'&&!$('apiEndpoint').value.trim()){showToast('请填写平台地址');return}
+
+  const entry={platform,name,key};
+
+  if(platform==='custom'){
+    entry.api_endpoint=$('apiEndpoint').value.trim();
+  }
+  const modelVal=_readModelFromForm();
+  const needModel=$('apiModelNameField').style.display!=='none'||$('apiModel').value==='__custom__'||_isCustomPlaceholder()||modelAccountChanged();
+  if(platform==='custom'&&modelVal==='custom-default'){showToast('请输入实际模型名称');return}
+  if(needModel&&!modelVal&&(!editingPlatformDefault()||$('apiModel').value==='__custom__')){showToast('请输入模型名称');return}
+  if(modelVal)entry.model=modelVal;
+  if($('apiModel').value==='__custom__'){$('apiCustomModel').value='';setApiCustomModelVisible(false)}
+
+  if(_editingKeyIdx>=0){
+    State.settings.apiKeys[_editingKeyIdx]=entry;
+  }else{
+    State.settings.apiKeys.push(entry);
+  }
+  cancelEdit();
+  buildKeyList();saveConfig();refreshStartBtn();syncContextAwareBtn();
+});
+
+$('apiCancelBtn').addEventListener('click', cancelEdit);
+
+['apiPlatform','apiModel','apiCustomModel','apiModelName','apiEndpoint','apiName','apiKeyInput'].forEach(id=>{
+  $(id).addEventListener('input',_checkFormDirty);
+  $(id).addEventListener('change',_checkFormDirty);
+});
+function buildKeyList(){
+  $('apiKeyList').innerHTML=State.settings.apiKeys.map((k,i)=>{
+    const isEditing=(_editingKeyIdx===i);
+    const name=document.createElement('span');name.textContent=k.name||k.model||k.platform;
+    const displayName=name.innerHTML;
+      return `<li class="api-key-card${isEditing?' editing':''}" onclick="editKey(${i})"><span class="card-name">${displayName}</span><button class="api-key-del" onclick="event.stopPropagation();deleteKey(${i})">✕</button></li>`;
+  }).join('');
+}
+function deleteKey(i){
+  // 收口点④：pointer-events:none 拦不住脚本直接调 deleteKey，写配置入口内部再兜一层。
+  if(settingsLocked)return;
+  if(_editingKeyIdx===i) cancelEdit();
+  else if(_editingKeyIdx>i) _editingKeyIdx--;
+  State.settings.apiKeys.splice(i,1);
+  buildKeyList();saveConfig();refreshStartBtn();syncContextAwareBtn();
+}
+function maskKey(k){return k.length>8?'···'+k.slice(-4):'···'}
+
+function toggleKeyVisibility(){
+  const inp=$('apiKeyInput');
+  const show=inp.type==='password';
+  inp.type=show?'text':'password';
+  $('eyeOffIcon').style.display=show?'none':'';
+  $('eyeOnIcon').style.display=show?'':'none';
+}
+
+function _getFormEntry(){
+  const platform=$('apiPlatform').value;
+  const result={
+    platform:platform,
+    key:$('apiKeyInput').value.trim(),
+    name:$('apiName').value.trim()
+  };
+  if(platform==='custom'){
+    result.api_endpoint=$('apiEndpoint').value.trim();
+  }
+  result.model=_readModelFromForm();
+  return result;
+}
+
+function _checkFormDirty(){
+  if(_editingKeyIdx<0) return;
+  const stored=State.settings.apiKeys[_editingKeyIdx];
+  if(!stored){$('apiAddBtn').disabled=false;return}
+  const current=_getFormEntry();
+  const same=(current.platform===stored.platform
+    && current.key===stored.key
+    && current.name===(stored.name||'')
+    && (current.model||'')===(stored.model||'')
+    && (current.api_endpoint||'')===(stored.api_endpoint||''));
+  $('apiAddBtn').disabled=same;
+}
+
+function editKey(i){
+  const k=State.settings.apiKeys[i];
+  if(!k) return;
+  _editingKeyIdx=i;
+  $('apiModelName').value='';$('apiCustomModel').value='';
+
+  $('apiPlatform').value=k.platform;
+  $('apiKeyInput').value=k.key||'';
+  $('apiName').value=k.name||'';
+
+  if(k.platform==='custom'){
+    $('apiEndpoint').value=k.api_endpoint||'';
+  }
+  // N2：先把 key/endpoint 填好再重画，onPlatformChange 才能用正确表单值判断显示下拉还是手填框
+  onPlatformChange();
+  // P2：用 _restoreEditModel 统一回填——手填框可见时回填 apiModelName，下拉可见时立刻选回 k.model，
+  // 不用等 fetch 返回，避免慢网窗口下拉停在默认 best model 被误存。
+  _restoreEditModel();
+  fetchAndFillModels();
+
+  $('apiAddBtn').textContent='保存修改';
+  $('apiAddBtn').disabled=true;
+  $('apiCancelBtn').style.display='inline-block';
+
+  buildKeyList();
+  $('apiRow').scrollIntoView({behavior:'smooth',block:'nearest'});
+}
+
+function cancelEdit(){
+  _editingKeyIdx=-1;
+  ++_modelReqSeq;
+  clearKeyGate();
+
+  $('apiKeyInput').value='';$('apiKeyInput').type='password';
+  $('apiName').value='';
+  $('apiCustomModel').value='';setApiCustomModelVisible(false);
+  setApiInlineFieldVisible('apiModel',false);
+  $('apiModelName').value='';setApiInlineFieldVisible('apiModelName',false);
+  $('apiEndpoint').value='';setApiInlineFieldVisible('apiEndpoint',false);
+
+  $('apiAddBtn').textContent='添加';
+  $('apiAddBtn').disabled=false;
+  $('apiCancelBtn').style.display='none';
+
+  buildKeyList();
+}
+
+// ============ Style Preview ============
+// 字幕引擎的字号 × 系数 ≈ 1080p 成片里每个汉字的宽度（纯黑画面烧 12 个字实测，72 号，P473）。
+// 系数随字体不同；思源黑体本机没装，引擎退回苹方，这里按苹方近似。字体下拉框每一项都要有（测试锁住）。
+const SUB_FONT_FACTOR={"PingFang SC":0.708,"Noto Sans CJK SC":0.708,"Heiti SC":0.988,"Songti SC":0.990,"Kaiti SC":0.994};
+// 成片口径：画面宽 1920、左右边距 96、上下边距 46、阴影 2——与 subtitle_style.py 写进字幕文件的相同（测试锁住）。
+const SUB_FRAME={width:1920,marginX:96,marginV:46,shadow:2};
+function _readStyleFromDOM(){
+  return {font:$('styleFont').value,size:parseInt($('styleSize').value),color:$('styleColor').value,outlineColor:$('styleOutline').value,outlineWidth:parseInt($('styleOutlineWidth').value)||2,bgColor:'transparent'};
+}
+function updatePreview(){
+  const p=$('stylePreview');
+  const s=_readStyleFromDOM();
+  const cmap={white:'#fff',yellow:'#ff0',green:'#0f0',cyan:'#0ff'};
+  p.style.fontFamily=s.font;
+  p.style.color=cmap[s.color]||'#fff';
+  p.style.setProperty('--sub-unit',`calc(100cqw / ${SUB_FRAME.width})`);
+  const k=SUB_FONT_FACTOR[s.font]||SUB_FONT_FACTOR['PingFang SC'];
+  p.style.setProperty('--sub-px',String(s.size*k));
+  p.style.setProperty('--sub-line',String(1/k));   // 字幕引擎的行距等于字号本身，换算成网页行高是 1 ÷ 系数
+  p.style.setProperty('--sub-margin-x',String(SUB_FRAME.marginX));
+  p.style.setProperty('--sub-margin-v',String(SUB_FRAME.marginV));
+  p.style.setProperty('--sub-shadow',String(SUB_FRAME.shadow));
+  // 描边和成片同一规则（subtitle_style.py，P478）：白色描边画白边，无描边宽度 0，其余黑边
+  p.style.setProperty('--sub-outline-c',s.outlineColor==='white'?'#fff':'#000');
+  p.style.setProperty('--sub-outline-w',String(s.outlineColor==='none'?0:s.outlineWidth));
+  // 原视频有字幕时，成片把中文放在画面顶部
+  p.classList.toggle('top',State.settings.subtitles==='yes');
+}
+function openPreviewZoom(){
+  const frame=$('stylePreview').cloneNode(true);
+  frame.removeAttribute('id');frame.removeAttribute('title');
+  $('previewZoomMount').replaceChildren(frame);
+  $('previewZoomOverlay').classList.add('active');
+}
+function closePreviewZoom(){
+  $('previewZoomOverlay').classList.remove('active');
+  $('previewZoomMount').replaceChildren();
+}
+function bindStylePreview(){
+  ['styleFont','styleSize','styleColor','styleOutline','styleOutlineWidth'].forEach(id=>$(id).addEventListener('change',()=>{$('styleConfirmed').style.display='none';updatePreview()}));
+  $('stylePreview').addEventListener('click',openPreviewZoom);
+  $('previewZoomOverlay').addEventListener('click',e=>{if(e.target===e.currentTarget||e.target.closest('.preview-zoom-close'))closePreviewZoom()});
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('previewZoomOverlay').classList.contains('active'))closePreviewZoom()});
+}
+bindStylePreview();
+$('styleConfirmBtn').addEventListener('click',()=>{
+  State.settings.style=_readStyleFromDOM();
+  $('styleConfirmed').style.display='block';
+  saveConfig();refreshStartBtn();
+  showToast('样式已确认');
+});
+
+// ============ Config Persistence ============
+let _configSavePromise=Promise.resolve(true);
+function saveConfig(){
+  const cfg={model:State.settings.model,contextAware:State.settings.contextAware,apiKeys:State.settings.apiKeys,style:State.settings.style,outputMode:State.settings.outputMode,subtitles:State.settings.subtitles,savePath:State.settings.savePath,transcriptionTier:State.settings.transcriptionTier};
+  // localStorage: strip key values, save metadata only
+  const safeCfg={...cfg,apiKeys:(cfg.apiKeys||[]).map(k=>({platform:k.platform,name:k.name,model:k.model,api_endpoint:k.api_endpoint}))};
+  localStorage.setItem('video-subber-config',JSON.stringify(safeCfg));
+  const run=async()=>{for(let attempt=0;attempt<2;attempt++){try{const r=await fetch('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)});if(r.ok)return true}catch(e){}if(attempt===0)await new Promise(resolve=>setTimeout(resolve,1000))}return false};
+  _configSavePromise=_configSavePromise.then(run,run);
+  return _configSavePromise;
+}
+function loadConfig(){
+  const raw=localStorage.getItem('video-subber-config');
+  if(raw){try{const c=JSON.parse(raw);if(c.burn!==undefined&&c.outputMode===undefined){c.outputMode=c.burn?'burn':'srt'}delete c.apiKeys;delete c.speakerDetect;Object.assign(State.settings,c)}catch(e){}}
+  fetch('/api/config').then(r=>r.json()).then(c=>{
+    // 服务器出错时返回的不是设置（没有 model），不能拿来覆盖本地设置。
+    if(c&&typeof c==='object'&&'model' in c)Object.assign(State.settings,c);
+    syncUI();updateSavePathDisplay();
+  }).catch(()=>{syncUI();updateSavePathDisplay()});
+}
+
+// ============ Job ============
+function mergeableJobSettings(config){const blocked=new Set(['source_url','source_dir','video_filename','video_path','force','local_path','apiKeys']);return Object.fromEntries(Object.entries(config||{}).filter(([key])=>!blocked.has(key)))}
+async function readJobResponse(response){
+  if(response.status===404)return {kind:'missing'};
+  if(!response.ok)return {kind:'temporary'};
+  try{return {kind:'ok',job:await response.json()}}catch(e){return {kind:'temporary'}}
+}
+function hasNameWarning(summary){
+  return !!summary&&(summary.name_mismatch===true||summary.reference_missing===true||summary.name_data_damaged===true);
+}
+function taskStateView(state,details={}){
+  const result=(state&&state.result)||{},quality=result.quality||{},actions=(state&&state.actions)||{},counts=(state&&state.progress)||{};
+  return {status:state&&state.status,stage:state&&state.phase,progress:state&&state.percent,
+    message:state&&state.display_message,detail:state&&state.activity,
+    output_ready:Boolean(result.output_ready),can_show_output_folder:Boolean(result.can_show_output_folder),
+    resume_action:actions.resume_action,can_resume:Boolean(actions.can_resume),can_retry:Boolean(actions.can_retry),
+    translation_summary:quality.translation_summary,sound_reference:quality.sound_reference,
+    transcription_shortfall:quality.transcription_shortfall,export_layout_notice:quality.export_layout_notice===true,
+    segment_count:counts.total,success_count:counts.succeeded,failed_count:counts.failed,
+    ...(details||{})};
+}
+function applyTaskDetails(jid,state,details){
+  const job=activeJobs[jid];if(!job||!state)return;
+  if(details&&details.config)job.config={...details.config};
+  const view=taskStateView(state,details);
+  if(state.status==='partial'){
+    const choice=$('vbSub')?.videoChoice;
+    handlePartialState(jid,view,!choice||choice.jobId===jid);
+  }
+}
+function fetchTaskDetails(jid,state){
+  const job=activeJobs[jid];
+  return fetch('/api/jobs/'+jid).then(readJobResponse).then(result=>{
+    if(!job||activeJobs[jid]!==job||job.lastState!==state)return;
+    if(result.kind!=='ok'||!result.job||!result.job.state)return;
+    const latest=result.job.state;
+    if(state&&latest.revision!==state.revision)return;
+    applyTaskDetails(jid,latest,result.job.details||{});
+  }).catch(()=>{});
+}
+function showMissingJobCard(jid,filename){
+  if(!$('card-'+jid))addJobCard(jid,filename||'恢复任务');
+  renderCardError(jid,{message:'后台已找不到该任务，请重新提交。'});
+  markRestoredCard(jid,'error');
+  const job=activeJobs[jid];if(job){if(job.ws)try{job.ws.close()}catch(e){};clearTimeout(job.pollTimer)}
+  delete activeJobs[jid];removeActiveJobId(jid);checkAllDone('error');
+}
+function reconnectJobs(){
+  const raw=localStorage.getItem('activeJobs');
+  if(!raw)return;
+  let ids=[];try{ids=JSON.parse(raw)}catch(e){return}
+  if(!ids.length)return;
+  let firstReconnect=true;
+  const reconnectOne=jid=>{
+    fetch('/api/jobs/'+jid).then(readJobResponse).then(result=>{
+      // 等待开机查询时，用户可能已经从提交入口接管、完成或关闭了这张卡。
+      if(document.getElementById('card-'+jid)||!readActiveJobIds().includes(jid))return;
+      // 自审④：重开软件时后台已没有这个任务（如没下载完的链接半成品，启动时已删）→ 悄悄划掉编号，不弹卡
+      if(result.kind==='missing'){removeActiveJobId(jid);return}
+      if(result.kind==='temporary'){setTimeout(()=>reconnectOne(jid),2000);return}
+      const payload=result.job,state=payload.state,details=payload.details||{},view=taskStateView(state,details);
+      if(!state){setTimeout(()=>reconnectOne(jid),2000);return}
+      const nameWarning=state.status==='done'&&hasNameWarning(view.translation_summary);
+      const mayShow=!$('vbSub')?.videoChoice;
+      if(firstReconnect&&mayShow&&details.config&&!nameWarning){State.settings={...State.settings,...mergeableJobSettings(details.config)};syncUI();firstReconnect=false}
+      const filename=details.video_filename||'恢复中…';
+      if(state.status==='running'||state.status==='queued'){addJobCard(jid,filename);activeJobs[jid].config={...(details.config||{})};if(!settingsLocked){lockUI(mayShow);settingsLocked=true}
+        if(mayShow){showVideoBox(filename,'处理中',jid);setScene('processing')}
+        applyTaskState(jid,state);connectCard(jid)}
+      else if(state.status==='done'){addJobCard(jid,filename);activeJobs[jid].config={...(details.config||{})};markRestoredCard(jid,'done');renderCardDone(jid,view);showTranscriptionShortfall(view,true,jid);if(nameWarning||view.export_layout_notice){addActiveJobIds([jid]);delete activeJobs[jid]}else removeActiveJobId(jid)}
+      else if(state.status==='partial'){if(isPartialIgnored(jid,view)&&!view.export_layout_notice){removeActiveJobId(jid);return}addJobCard(jid,filename);markRestoredCard(jid,'partial');handlePartialState(jid,view,mayShow||$('vbSub')?.videoChoice?.jobId===jid)}
+      else if(state.status==='error'){addJobCard(jid,filename);markRestoredCard(jid,'error');renderCardError(jid,view);showTranscriptionShortfall(view,true,jid);if(!state.actions.resume_action)removeActiveJobId(jid)}
+      else if(state.status==='model_missing'){showRecoveryModelMissingModal({config:details.config||{}},filename);removeActiveJobId(jid)}
+      else if(state.status==='interrupted'){if(!['accept','save'].includes((state.actions||{}).resume_action)&&!isOriginalModelReady(details.config||{})){showRecoveryModelMissingModal({config:details.config||{}},filename);removeActiveJobId(jid);return}addJobCard(jid,filename);markRestoredCard(jid,'interrupted');renderInterruptedCard(jid,(state.actions||{}).resume_action);delete activeJobs[jid]}
+      else{removeActiveJobId(jid)}
+    }).catch(()=>{setTimeout(()=>reconnectOne(jid),2000)});
+  };
+  ids.forEach(reconnectOne);
+}
+function showToast(msg){
+  const t=document.createElement('div');t.textContent=msg;
+  t.style.cssText='position:fixed;bottom:20px;right:20px;background:#333;color:#fff;padding:10px 20px;border-radius:var(--r-sm);z-index:9999;animation:fadein .3s';
+  document.body.appendChild(t);setTimeout(()=>t.remove(),2000);
+}
+
+function fetchWithTimeout(url,options={},timeoutMs=6000){
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),timeoutMs);
+  return fetch(url,{...options,signal:controller.signal}).finally(()=>clearTimeout(timer));
+}
+
+function setInfoModal(title,body,actions){
+  $('infoModalTitle').textContent=title;
+  $('infoModalBody').textContent=body;
+  const box=$('infoModalActions');box.innerHTML='';
+	  actions.forEach(a=>{
+	    const b=document.createElement('button');
+	    b.textContent=a.label;
+	    if(a.primary)b.classList.add('primary');
+	    if(a.danger)b.classList.add('danger');
+	    b.addEventListener('click',()=>{if(a.close!==false)closeInfoModal();if(a.onClick)a.onClick()});
+	    box.appendChild(b);
+	  });
+  $('infoModalOverlay').classList.add('active');
+}
+function closeInfoModal(){$('infoModalOverlay').classList.remove('active');if(_partialPromptCurrent)_partialPromptCurrent=null;showNextPartialPrompt()}
+function showModelOccupiedModal(){
+  setInfoModal('模型文件正在被占用','暂时删不了这个模型。请关闭正在处理的任务，或重启 App 后再试。',[
+    {label:'知道了',primary:true}
+  ]);
+}
+function openPrepareModal(){
+  setInfoModal('需要先准备运行环境','第一次使用需要下载语音识别模型、识别增强组件和声音分类模型。准备的同时，你可以先把视频拖进来。',[
+    {label:'一键准备',primary:true,onClick:startPrepareNow},
+    {label:'取消'}
+  ]);
+}
+function openRuntimeBlockedModal(){
+  setInfoModal('语音识别运行环境不可用','语音识别模型已经下载，但当前启动方式无法访问 Metal/运行环境，无法开始转录。请用普通桌面或 Tauri 环境重新启动后再试。',[
+    {label:'知道了',primary:true}
+  ]);
+}
+function openRepairModal(target,onReady){
+  setInfoModal('模型出了问题','有模型缺失或损坏，需要先修复。只会重新下载出问题的部分，修复完成后重试即可。',[
+    {label:'修复并开始',primary:true,onClick:()=>repairFlow(target,onReady)},
+    {label:'取消'}
+  ]);
+}
+async function startPrepareNow(){
+  showToast('正在一键准备环境…');
+  try{await fetch('/api/prepare',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:State.settings.model})});pollPrepareUntilDone(null,'prepare')}catch(e){showToast('一键准备启动失败')}
+}
+// B2: 一键修复入口。target 缺省时后端自己定位坏项；多个坏项时给候选让用户选。
+async function repairFlow(target,onReady){
+  try{
+    const body={model:State.settings.model};
+    if(target)body.target=target;
+    const r=await fetch('/api/repair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const d=await r.json();
+    if(d.error){showToast(d.error);return}
+    if(d.status==='already_ready'){showToast('未发现缺失或损坏的模型');reloadEnv();return}
+    if(d.status==='ambiguous'){showRepairCandidates(d.candidates||[],onReady);return}
+    showToast('正在一键修复…');
+    pollPrepareUntilDone(onReady,'repair');
+  }catch(e){showToast('一键修复启动失败')}
+}
+function showRepairCandidates(candidates,onReady){
+  const acts=candidates.map(c=>({
+    label:`${c.display_name}（约 ${(c.download_size_bytes/1024/1024/1024).toFixed(1)}GB）`,
+    onClick:()=>repairFlow(c.model_key,onReady)
+  }));
+  acts.push({label:'取消'});
+  setInfoModal('需要修复的组件不止一个','请选择要修复的组件，只会重新下载它。',acts);
+}
+// B2: 准备/修复进度横幅，当前项、x/4、百分比、网速、总进度、停止。
+// 修复进度在 p.repair 子对象里（后端 _repair_state），不在顶层，顶层字段只在
+// 一键准备（_prepare.running）时有值，修复时全空。两条路径分开读。
+function renderPrepareBanner(p){
+  const b=$('envBanner');
+  const rep=p&&p.repair&&p.repair.repairing?p.repair:null;
+  if(!p||(!p.running&&!rep)){_prepareBannerActive=false;return}
+  _prepareBannerActive=true;
+  b.className='env-banner show warn';
+  if(rep){
+    const m=(p.models&&rep.target&&p.models[rep.target])||{};
+    const item=m.display_name||'出问题的模型';
+    const pct=rep.progress||0;
+    const speed=rep.speed_text?` · ${rep.speed_text}`:'';
+    b.innerHTML=`<div class="env-banner-row"><span class="grow"><strong>正在修复模型</strong> ${item} ${pct}%${speed}</span></div>`+
+      `<div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div>`;
+    return;
+  }
+  const item=p.current_item?`${p.current_item}（${p.item_index}/${p.total}）`:'';
+  const speed=p.speed_text?` · ${p.speed_text}`:'';
+  b.innerHTML=`<div class="env-banner-row"><span class="grow"><strong>正在准备运行环境</strong> ${item} ${p.percent||0}%${speed} · 总进度 ${p.overall_percent||0}%</span>`+
+    '<button class="btn-plain" onclick="stopPrepareNow()">停止</button>'+
+    `</div><div class="progress-bar"><div class="progress-fill" style="width:${p.overall_percent||0}%"></div></div>`;
+}
+async function stopPrepareNow(){
+  try{await fetch('/api/prepare/stop',{method:'POST'})}catch(e){}
+  showToast('已停止准备，已下载部分已保留');
+}
+function pollPrepareUntilDone(onReady,source){
+  const check=async()=>{
+    try{
+      const r=await fetch('/api/models/status',{cache:'no-store'});
+      const d=await r.json();
+      const p=d.prepare||{};
+      renderPrepareBanner(p);
+      if(p.running||(p.repair&&p.repair.repairing)){setTimeout(check,1000);return}
+      _prepareBannerActive=false;
+      // 收口点③：只有修复发起的轮询才读 p.repair.error，否则一键准备结束时会把
+      // 上一轮修复的残留 error 误弹成"修复失败"。
+      if(source==='repair'&&p.repair&&p.repair.error)showToast('修复失败：'+p.repair.error);
+      await reloadEnv();fetchModelStatus();if(onReady)onReady();
+    }catch(e){setTimeout(check,1200)}
+  };
+  setTimeout(check,500);
+}
+// 手风琴：点击某模块原地展开，其它自动收起（一次只开一个）
+function toggleAcc(name,forceOpen){
+  const items=document.querySelectorAll('#accDrawer .acc-item');
+  const target=document.querySelector('#accDrawer .acc-item[data-acc="'+name+'"]');
+  if(!target)return;
+  const willOpen=forceOpen||!target.classList.contains('open');
+  items.forEach(it=>it.classList.remove('open'));
+  if(willOpen)target.classList.add('open');
+}
+function openSettingsDrawer(section){
+  document.querySelector('.app').classList.add('drawer-open');
+  $('settingsDrawer').classList.add('open');$('settingsScrim').classList.add('open');
+  if(section==='model'){toggleAcc('voice',true)}
+  if(section==='api'){toggleAcc('smart-translate',true)}
+}
+function closeSettingsDrawer(){document.querySelector('.app').classList.remove('drawer-open');$('settingsDrawer').classList.remove('open');$('settingsScrim').classList.remove('open')}
+function mountSettingsDrawer(){
+  // 语音识别模型控件挂进 voice 模块
+  const modelMount=$('drawerModelMount');
+  const modelSection=$('modelSection');
+  if(modelMount&&modelSection)modelMount.appendChild(modelSection);
+  const oldModelPanel=$('voiceModelPanel');
+  if(oldModelPanel)oldModelPanel.remove();
+  // 其余设置面板分发到对应手风琴模块（一处一份，不再堆进「更多设置」）
+  const place=(bodyId,panelIds)=>{const body=$(bodyId);if(!body)return;panelIds.forEach(pid=>{const p=$(pid);if(p)body.appendChild(p)})};
+  place('accBodySmartTranslate',['smartTransSection']);
+  place('accBodyOutput',['outputPanel','styleSubSection']);
+  ['settingsBtn','edgeHandle'].forEach(id=>{const el=$(id);if(el)el.addEventListener('click',()=>openSettingsDrawer())});
+  $('settingsClose').addEventListener('click',closeSettingsDrawer);
+  $('settingsScrim').addEventListener('click',closeSettingsDrawer);
+  $('edgeHandle').addEventListener('mouseenter',()=>{if($('edgeHoverToggle').checked)openSettingsDrawer()});
+}
+function syncMainModelSummary(){
+  const el=$('mainModelSummary');if(!el)return;
+  el.innerHTML=`识别模型：${MODEL_LABELS[State.settings.model]||'日常推荐'} <button type="button" onclick="openSettingsDrawer('model')">更改</button>`;
+}
+function flashDropzone(){
+  dz.classList.remove('pulse');void dz.offsetWidth;dz.classList.add('pulse');
+}
+function envRuntimeBlocked(){
+  if(!latestEnvStatus)return false;
+  const wh=latestEnvStatus.whisper||{};
+  return wh.installed_pkg!==false&&wh.model_ready!==false&&wh.runtime_ready===false;
+}
+function envNeedsPrepare(){
+  if(!latestEnvStatus)return false;
+  const d=latestEnvStatus;
+  if(d.ffmpeg&&d.ffmpeg.installed===false)return true;
+  const wh=d.whisper||{};
+  if(wh.installed_pkg===false||wh.model_ready===false)return true;
+  if(wh.runtime_ready===false)return false;
+  if(wh.installed===false)return true;
+  return ['sensevoice','qwen_asr','qwen_aligner'].some(k=>{
+    const item=d[k]||{};
+    return item.installed_pkg===false||item.model_ready===false||item.ready===false;
+  });
+}
+function isOriginalModelReady(config){
+  const model=(config&&config.model)||DEFAULT_MODEL;
+  const md=modelDownloads[model];
+  // B5: 模型状态还没拉回来时不要误报「模型不存在」，前端检查只是提前提示，
+  // 后端 _handle_existing_job 才是权威判定，未知时放行。
+  if(!md)return true;
+  return !!md.downloaded;
+}
+function showRecoveryModelMissingModal(job,filename){
+  const original=(job.config&&job.config.model)||DEFAULT_MODEL;
+  setInfoModal('之前使用的模型已经不存在','这个任务之前使用的语音识别模型已经被删除或损坏。请重新下载原模型后重新跑，或换一个当前可用模型重新跑。',[
+    {label:'重新下载原模型',primary:true,onClick:()=>{State.settings.model=original;saveConfig();buildModelSlider();startPrepareNow()}},
+    {label:'换模型重新跑',onClick:()=>{State.doneJobConfig={...(job.config||{})};showToast('已切换为当前模型，请重新提交任务')}},
+    {label:'取消'}
+  ]);
+}
+
+function handleFoundJob(d,filename,showCurrent=true){
+  if(d&&d.state){
+    const state=d.state,details=d.details||{};
+    d={...taskStateView(state,details),found:d.found,job_id:state.job_id,
+      config:details.config||{},video_filename:state.video_filename||details.video_filename||filename};
+  }
+  let card=document.getElementById('card-'+d.job_id);
+  if(d.status==='model_missing'||((d.status==='interrupted'||d.status==='error')&&!['accept','save'].includes(d.resume_action)&&!isOriginalModelReady(d.config||{}))){
+    if(!showCurrent)return;
+    showRecoveryModelMissingModal(d,filename);
+    checkAllDone();sbtn.disabled=false;refreshStartBtn();
+    return;
+  }
+  if(showCurrent&&['done','partial','interrupted','error'].includes(d.status)){
+    showVideoBox(d.video_filename||filename,$('step-'+d.job_id)?.textContent||'',d.job_id);
+  }
+  if(d.status==='done'){
+    const nameWarning=hasNameWarning(d.translation_summary);
+    if(!card){addJobCard(d.job_id,d.video_filename||filename);renderCardDone(d.job_id,d);showTranscriptionShortfall(d,true,d.job_id)}
+    else{
+      if(nameWarning||!card.classList.contains('job-card-done'))renderCardDone(d.job_id,d);
+      if(showCurrent){card.scrollIntoView({behavior:'smooth'});card.classList.add('flash-highlight');setTimeout(()=>card.classList.remove('flash-highlight'),1000)}
+    }
+    if(nameWarning||d.export_layout_notice){addActiveJobIds([d.job_id]);delete activeJobs[d.job_id]}
+    if(!showCurrent)return;
+    State.doneJobConfig={...d.config};checkAllDone();
+    const _same=_settingsMatchDone();
+    showToast(_same?'该视频已完成，修改设置后可重跑':'检测到设置已变更，可直接重跑');
+    refreshStartBtn();return
+  }
+  if(d.status==='partial'){clearPartialIgnore(d.job_id);if(!card)addJobCard(d.job_id,d.video_filename||filename,d.config);handlePartialState(d.job_id,d,showCurrent);return}
+  if(d.status==='interrupted'){
+    // D-1 补修 C2：只显示原中断卡（带一键继续），不接回、不开跑。
+    if(!card)addJobCard(d.job_id,d.video_filename||filename,d.config);
+    renderInterruptedCard(d.job_id,d.resume_action);delete activeJobs[d.job_id];
+    if(showCurrent){checkAllDone();refreshStartBtn()}return
+  }
+  if(d.status==='error'){
+    if(!card)addJobCard(d.job_id,d.video_filename||filename,d.config);
+    renderCardError(d.job_id,{...d,message:d.error||d.message});
+    if(!d.output_ready&&!d.resume_action)removeActiveJobId(d.job_id);
+    if(showCurrent){checkAllDone();refreshStartBtn()}return
+  }
+  if(!card){if(showCurrent){State.settings={...State.settings,...mergeableJobSettings(d.config)};syncUI();showToast('已检测到后台任务，正在恢复…')}addJobCard(d.job_id,d.video_filename||filename,d.config);connectCard(d.job_id)}
+  else{
+    const fill=$('fill-'+d.job_id);const step=$('step-'+d.job_id);
+    if(step){step.textContent='正在恢复处理…';step.style.color=''}
+    if(fill){fill.style.width='0%';fill.style.background=''}
+    if(!activeJobs[d.job_id]){activeJobs[d.job_id]={ws:null,pollTimer:null,filename:card.querySelector('.job-card-name').textContent,config:{...d.config}}}
+connectCard(d.job_id)
+    if(showCurrent){card.scrollIntoView({behavior:'smooth'});showToast('已恢复任务，正在继续处理…')}
+  }
+  saveActiveJobs();
+  if(!showCurrent)return;
+  State.doneJobConfig=null;lockUI();settingsLocked=true;sbtn.disabled=true;sbtn.textContent='任务进行中';State.videoFile=null;State.sourceUrl=null;State.localPath=null;uri.value='';lpi.value='';df.style.display='none';
+  showVideoBox(filename,'处理中',d.job_id);setScene('processing')
+}
+
+async function startJob(){
+  if(envRuntimeBlocked()){
+    openRuntimeBlockedModal();
+    return;
+  }
+  if(envNeedsPrepare()){
+    openPrepareModal();
+    if(!State.videoFile&&!State.localPath&&!State.sourceUrl)showToast('准备环境后，请先拖入视频，或粘贴视频链接');
+    return;
+  }
+  if(!State.videoFile&&!State.localPath&&!State.sourceUrl){
+    showToast('请先拖入视频，或粘贴视频链接');
+    flashDropzone();
+    return;
+  }
+
+  // D-1 C1：付费模式先测连接，测通了才锁设置、才开始；测不通不开始、不锁设置。
+  // 用户在「只能翻译」提示里选了继续 → 本次任务设置带上 aiTranslateOnly（只这一份）。
+  // D-1 补修 A1：点下「开始」那一刻固定本轮设置；检测和三种提交只用这一份。
+  const {localPath,sourceUrl,videoFile:file}=State;
+  const box=$('vbSub');
+  const choice=box.videoChoice={jobId:box.videoChoice?.jobId};
+  const runSettings=JSON.parse(JSON.stringify(State.settings));
+  delete runSettings.apiKeys;  // P512：Key 由后台从设置文件读
+  const gateCfg=await startGate(sbtn);
+  if(!gateCfg||box.videoChoice!==choice){
+    if(!gateCfg&&box.videoChoice===choice&&choice.unlockAfterCancel)checkAllDone()
+    delete choice.unlockAfterCancel;return
+  }
+  const cfg={...runSettings,...gateCfg};
+  const submitted=(d,name)=>{
+    const current=box.videoChoice===choice;
+    if(d.found){handleFoundJob(d,name,current)}
+    else{
+      addJobCard(d.id,name,cfg);connectCard(d.id);saveActiveJobs();
+      if(current){
+        State.doneJobConfig=null;
+        showVideoBox(name,'处理中',d.id);setScene('processing');
+        sbtn.textContent='选择视频文件开始';sbtn.disabled=false;
+      }
+    }
+    if(!current||d.found)return;
+    if(localPath){State.localPath=null;lpi.value=''}
+    else if(sourceUrl){State.sourceUrl=null;uri.value=''}
+    else{State.videoFile=null;df.style.display='none'}
+  };
+
+  // ── 本地路径模式 ──
+  if(localPath){
+    sbtn.disabled=true;sbtn.textContent='读取本地文件中…';
+    if(!settingsLocked){lockUI();settingsLocked=true}
+    try{
+      // P494：地址放请求外层（后台在外层读）；最终桌面版拖进来的地址也走这里
+      const r=await fetch('/api/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({local_path:localPath,config:JSON.stringify(cfg)})});
+      if(!r.ok){const err=await r.json().catch(()=>({error:'读取失败'}));showToast(err.error||'读取失败');sbtn.disabled=false;refreshStartBtn();checkAllDone();return}
+      submitted(await r.json(),localPath.split('/').pop()||'本地视频');
+    }catch(e){showToast('读取本地文件失败，请检查路径是否正确');sbtn.disabled=false;refreshStartBtn();checkAllDone()}
+    return;
+  }
+
+  // ── URL 直传模式（P174：B站/YouTube 链接直传） ──
+  if(sourceUrl){
+    sbtn.disabled=true;sbtn.textContent='正在提交链接…';
+    if(!settingsLocked){lockUI();settingsLocked=true}
+    const urlFname=sourceUrl.split('/').pop().split('?')[0]||'在线视频';
+    try{
+      const r=await fetch('/api/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:sourceUrl,config:JSON.stringify(cfg)})});
+      if(!r.ok){const err=await r.json().catch(()=>({error:'提交链接失败'}));showToast(err.error||'提交链接失败');sbtn.disabled=false;refreshStartBtn();checkAllDone();return}
+      submitted(await r.json(),urlFname);
+    }catch(e){showToast('提交链接失败，请检查网络连接');sbtn.disabled=false;refreshStartBtn();checkAllDone()}
+    return;
+  }
+
+  // ── 文件上传模式（XMLHttpRequest for progress） ──
+  sbtn.disabled=true;sbtn.textContent='上传中… 0%';
+  if(!settingsLocked){lockUI();settingsLocked=true}
+  const fd=new FormData();fd.append('file',file);fd.append('config',JSON.stringify(cfg));
+  const xhr=new XMLHttpRequest();
+  xhr.open('POST','/api/jobs');
+  xhr.upload.addEventListener('progress',e=>{if(e.lengthComputable&&box.videoChoice===choice){const pct=Math.round(e.loaded/e.total*100);sbtn.textContent=`上传中… ${pct}%`}});
+  xhr.addEventListener('load',()=>{
+    try{
+      if(xhr.status>=400){const err=JSON.parse(xhr.responseText||'{}');showToast(err.error||'上传失败，请重试');sbtn.disabled=false;refreshStartBtn();checkAllDone();return}
+      submitted(JSON.parse(xhr.responseText),file.name);
+    }catch(e){showToast('上传失败，请重试');sbtn.disabled=false;refreshStartBtn();checkAllDone()}
+  });
+  xhr.addEventListener('error',()=>{showToast('上传失败，请重试');sbtn.disabled=false;refreshStartBtn();checkAllDone()});
+  xhr.send(fd);
+}
+sbtn.addEventListener('click',startJob);
+
+function resetAllJobs(){Object.keys(activeJobs).forEach(jid=>cancelCard(jid));settingsLocked=false;unlockUI();refreshStartBtn()}
+function lockUI(disableStart=true){
+  // 运行中锁反转（默认全锁 + 豁免）：抽屉内所有可改设置都在 .acc-body 里，直接锁每个
+  // .acc-body 容器（disabled-ctl = pointer-events:none + 变灰）；豁免 .acc-head（运行中
+  // 可展开查看，不可改）和抽屉关闭。比手写 id 白名单更稳，新增控件只要在 acc-body 里
+  // 就自动被锁，不会漏。收口点③：mainTierToggle 在主界面不在 .acc-body，任务刚提交、
+  // 画面还没切到 scene-processing 时仍可见可点 → 抽屉外额外锁这一个小名单。
+  document.querySelectorAll('#accDrawer .acc-body').forEach(el=>el.classList.add('disabled-ctl'));
+  ['mainTierToggle'].forEach(id=>{const el=document.getElementById(id);if(el)el.classList.add('disabled-ctl')});
+  const drawerBanner=document.getElementById('drawerLockBanner');if(drawerBanner)drawerBanner.style.display='block';
+  if(disableStart)sbtn.disabled=true;
+  const existing=document.getElementById('lockBanner');
+  if(!existing){
+    const banner=document.createElement('div');
+    banner.id='lockBanner';
+    banner.style.cssText='text-align:center;font-size:12px;color:var(--sub);margin-top:8px;padding:6px;background:var(--surface);border-radius:var(--r-sm)';
+    banner.textContent='任务进行中，设置暂不可修改';
+    sbtn.parentNode.insertBefore(banner,sbtn.nextSibling);
+  }
+}
+function unlockUI(){
+  document.querySelectorAll('.disabled-ctl').forEach(el=>el.classList.remove('disabled-ctl'));
+  document.querySelectorAll('.locked-dz').forEach(el=>el.classList.remove('locked-dz'));
+  const drawerBanner=document.getElementById('drawerLockBanner');if(drawerBanner)drawerBanner.style.display='none';
+  const banner=document.getElementById('lockBanner');if(banner)banner.remove();
+}
+// syncUI was a 19-line function doing four jobs. Split into three single-purpose
+// helpers, each wrapped in try/catch so one failure does not block the others.
+// Splitting alone is not enough - they run sequentially, so a throw in the first
+// would still skip the rest without the try/catch. (V2.07)
+function renderSettingsToDOM(){
+  document.querySelectorAll('#subToggle button').forEach(b=>{b.classList.toggle('active',b.dataset.v===State.settings.subtitles)});
+  const bs=document.getElementById('outputModeSelect');bs.value=State.settings.outputMode||'burn';bs.dispatchEvent(new Event('change'));
+  document.querySelectorAll('#ctxToggle button').forEach(b=>{b.classList.toggle('active',b.dataset.v===String(State.settings.contextAware))});
+  document.querySelectorAll('#mainTierToggle button').forEach(b=>{b.classList.toggle('active',b.dataset.v===String(State.settings.transcriptionTier||'standard'))});
+  syncMainModelSummary();
+  document.getElementById('styleConfirmed').style.display='none';
+  if(State.settings.style){
+    const s=State.settings.style;
+    const sf=document.getElementById('styleFont');if(sf&&s.font)sf.value=s.font;
+    const ss=document.getElementById('styleSize');if(ss&&s.size)ss.value=s.size;
+    const sc=document.getElementById('styleColor');if(sc&&s.color)sc.value=s.color;
+    const so=document.getElementById('styleOutline');if(so&&s.outlineColor)so.value=s.outlineColor;
+    const sw=document.getElementById('styleOutlineWidth');if(sw&&s.outlineWidth)sw.value=s.outlineWidth;
+    updatePreview();
+  }
+}
+
+function rebuildDynamicWidgets(){
+  buildModelSlider();
+  buildKeyList();
+}
+
+function syncUI(){
+  try{ renderSettingsToDOM(); }catch(e){}
+  try{ rebuildDynamicWidgets(); }catch(e){}
+  try{ syncContextAwareBtn(); }catch(e){}
+}
+
+// ── Multi-job ──
+const activeJobs={};
+let settingsLocked=false;
+function formatJobProgressText(stage,message,detail){
+  const raw=message||'';
+  let text=raw;
+  if(stage==='download')text=raw||'正在下载视频';
+  else if(stage==='extract')text=raw||'正在分析视频';
+  else if(stage==='transcribe'){
+    if(raw.includes('字幕润色'))text=raw.replace('字幕润色中','正在检查转录结果');
+    else if(raw.includes('正在启动语音识别'))text='正在准备语音识别模型，请稍等';
+    else text=raw||'正在识别语音';
+  }
+  else if(stage==='translate')text=raw||'正在翻译字幕';
+  else if(stage==='subtitle')text=raw||'正在生成字幕文件';
+  else if(stage==='burn')text=raw==='完成'?raw:(raw&&raw.includes('封装')?raw:'正在封装视频');
+  else text=raw||stage||'处理中…';
+  return detail?`${text} (${detail})`:text;
+}
+function formatJobErrorText(message){
+  const raw=message||'处理失败';
+  const low=raw.toLowerCase();
+  if(hasUserAdvice(raw))return raw;
+  if(low.includes('network')||low.includes('connection')||low.includes('timeout')||raw.includes('网络'))return `${raw}。请检查网络后重试。`;
+  if(low.includes('space')||raw.includes('磁盘'))return `${raw}。请清理磁盘空间后重试。`;
+  if(raw.includes('模型未下载'))return `${raw}。请先下载模型，再重新提交任务。`;
+  if(raw.includes('链接')||raw.includes('yt-dlp'))return `${raw}。请检查视频链接是否能正常访问。`;
+  return `${raw}。请查看日志或重新提交任务。`;
+}
+function hasUserAdvice(raw){
+  return ['请检查','请清理','请先','请查看','请关闭','请稍等','请切换','请重新','请提供','请确认','请尝试'].some(k=>raw.includes(k));
+}
+const _MILESTONES=['准备视频','识别语音','检查字幕','翻译','生成文件'];
+function addJobCard(jid,filename,config=State.settings){
+  if(activeJobs[jid])return;
+  const safeName=String(filename??'');
+  const card=document.createElement('div');card.className='job-card';card.id='card-'+jid;
+  card.innerHTML=
+    `<div class="job-card-header"><span class="job-card-name"></span><button class="job-card-close" onclick="cancelCard('${jid}')">×</button></div>`+
+    `<div class="progress-bar"><div class="progress-fill" id="fill-${jid}"></div></div>`+
+    `<div class="milestones" id="ms-${jid}">`+
+      _MILESTONES.map(m=>`<div class="milestone"><div class="milestone-dot"></div><span>${m}</span></div>`).join('')+
+    `</div>`+
+    `<div class="job-card-status-row"><div class="job-card-step" id="step-${jid}">排队中…</div><div class="job-card-percent" id="pct-${jid}">0%</div><button class="job-card-stop" id="stop-${jid}" onclick="cancelCard('${jid}')">停止任务</button></div>`+
+    `<div class="job-card-quality" id="quality-${jid}"></div>`+
+    `<div class="job-card-result" id="result-${jid}"></div>`+
+    `<div class="job-card-error" id="err-${jid}"></div>`;
+  const nameEl=card.querySelector?.('.job-card-name');
+  if(nameEl)nameEl.textContent=safeName;
+  $('jobCards').appendChild(card);
+  activeJobs[jid]={ws:null,pollTimer:null,filename:safeName,config:{...config}};
+}
+function normalizeJobPercent(percent){
+  const n=Number(percent);
+  if(!Number.isFinite(n))return 0;
+  return Math.max(0,Math.min(100,Math.round(n)));
+}
+function applyWorkflowProgress(jid,workflowProgress,runId){
+  if(workflowProgress==null||workflowProgress==='')return;
+  const value=Number(workflowProgress);
+  if(!Number.isFinite(value)||value<0||value>100)return;
+  const job=activeJobs[jid];if(!job)return;
+  if(runId!=null&&runId!==job.lastRunId){job.lastRunId=runId;job.lastWorkflowProgress=undefined}
+  const pct=value;
+  if(job.lastWorkflowProgress!==undefined&&pct<job.lastWorkflowProgress)return;
+  job.lastWorkflowProgress=pct;
+  const fill=$('fill-'+jid),pctEl=$('pct-'+jid);
+  if(fill)fill.style.width=pct+'%';
+  if(pctEl)pctEl.textContent=pct+'%';
+}
+function setJobProgress(jid,percent,stage,message,detail){
+  const runId=arguments[5];
+  const pct=normalizeJobPercent(percent);
+  const fill=$('fill-'+jid);const step=$('step-'+jid);const pctEl=$('pct-'+jid);
+  applyWorkflowProgress(jid,percent,runId);
+  if(fill){fill.style.background='';fill.classList.add('working')}
+  if(step){step.textContent=formatJobProgressText(stage,message,detail);step.style.color=''}
+  updateMilestones(jid,stage,message);
+  if(stage==='transcribe'&&pct>=10&&pct<35){if(fill)fill.classList.add('working')}else{if(fill)fill.classList.remove('working')}
+}
+// 进度条下的里程碑圆点：走到哪个亮哪个，完成的变绿
+function updateMilestones(jid,stage,message){
+  const box=$('ms-'+jid);if(!box)return;
+  let idx=({download:0,extract:0,transcribe:1,translate:3,subtitle:4,burn:4})[stage];
+  if(idx===undefined)return;
+  if(stage==='transcribe'&&message&&(message.includes('检查')||message.includes('润色')))idx=2;
+  box.querySelectorAll('.milestone').forEach((el,i)=>{
+    el.classList.remove('failed');
+    el.classList.toggle('done',i<idx);
+    el.classList.toggle('active',i===idx);
+  });
+}
+function finishMilestones(jid){
+  const box=$('ms-'+jid);if(!box)return;
+  box.querySelectorAll('.milestone').forEach(el=>{el.classList.add('done');el.classList.remove('active')});
+}
+function hideMilestones(jid){const box=$('ms-'+jid);if(box)box.style.display='none'}
+// 错误提示里出现「一键准备/一键修复」时给可点的按钮，别让文案指路却没有路
+function renderErrorActions(errEl,text){
+  if(!errEl||!text)return;
+  errEl.querySelectorAll('.job-error-action').forEach(b=>b.remove());
+  if(text.includes('一键准备')){
+    const b=document.createElement('button');b.className='job-error-action';b.textContent='一键准备';
+    b.addEventListener('click',()=>openPrepareModal());errEl.appendChild(b);
+  }
+  if(text.includes('一键修复')){
+    const b=document.createElement('button');b.className='job-error-action';b.textContent='一键修复';
+    b.addEventListener('click',()=>openRepairModal());errEl.appendChild(b);
+  }
+}
+function terminalJobReason(message){
+  return String(message||'').includes('中断')?'interrupted':'error';
+}
+function terminalVideoSubtitle(message){
+  return terminalJobReason(message)==='interrupted'?'任务已中断':'处理失败';
+}
+function errorStageText(stage,failureKind){
+  const stageLabel={download:'下载视频',extract:'分析视频',transcribe:'识别语音',translate:'翻译字幕',subtitle:'生成字幕文件',burn:'生成带字幕的视频'}[stage]||'处理任务';
+  if(['output_mux_failed','output_mux_timeout','output_burn_failed','output_burn_timeout','output_identity_unknown','ffmpeg_not_installed'].includes(failureKind))return '生成带字幕的视频失败';
+  return stageLabel+'失败';
+}
+function failMilestones(jid,stage){
+  const box=$('ms-'+jid);if(!box)return;
+  const index={download:0,extract:0,transcribe:1,translate:3,subtitle:4,burn:4}[stage];
+  if(index===undefined)return;
+  box.querySelectorAll('.milestone').forEach((element,i)=>{
+    element.classList.toggle('done',i<index);
+    element.classList.toggle('failed',i===index);
+    element.classList.remove('active');
+  });
+}
+// B2：成品已经交付到用户目录，应用内不再提供下载，只提供「在文件夹中显示」。
+// 显示与否只看后端的 can_show_output_folder，前端不推导、不保存任何路径。
+async function revealJobOutput(jid,button){
+  if(button&&button.disabled)return;
+  if(button)button.disabled=true;
+  try{
+    const response=await fetch('/api/jobs/'+jid+'/output/reveal',{method:'POST',headers:{'X-Video-Subber-Action':'reveal-output'}});
+    const result=await response.json().catch(()=>({}));
+    if(!response.ok){showToast(result.error||'无法打开成品所在文件夹，请稍后重试');return}
+  }catch(error){
+    showToast('无法打开成品所在文件夹，请稍后重试');
+  }finally{
+    if(button)button.disabled=false;
+  }
+}
+function renderOutputFolder(jid,msg){
+  const result=$('result-'+jid);if(!result)return;
+  result.innerHTML='';result.children=[];
+  if(!msg.can_show_output_folder){result.classList.remove('show');return}
+  result.classList.add('show');
+  const button=document.createElement('button');
+  button.className='job-error-action';button.textContent='在文件夹中显示';
+  button.onclick=()=>revealJobOutput(jid,button);
+  result.appendChild(button);
+}
+function aiUnusedText(notes){
+  if(!Array.isArray(notes)||!notes.length)return '';
+  const STEP={breaks:'AI 断句',refine:'AI 润色',breaks_and_refine:'AI 断句和润色'};
+  const WHY={format:'AI 回复格式有误',validation:'识别结果校验未通过',model_capacity:'型号输入容量太小'};
+  const parts=notes.filter(note=>note&&STEP[note.step]).map(note=>
+    note.reason==='platform_unsupported'?STEP[note.step]:`${STEP[note.step]}（${WHY[note.reason]||'原因未知'}）`);
+  return parts.length?'本次未使用 '+parts.join('、'):'';
+}
+function renderTranslationSummary(jid,msg){
+  const target=$('quality-'+jid);if(!target)return;
+  const summary=msg&&msg.translation_summary;
+  const lines=[];let nameWarning=false;
+  // E2：转录欠账排在最前——它是用户唯一的行动线索（「已处理到 20:00，模型加载失败」）。
+  // **必须写进任务卡**：全局提示栏只有一条，后面再跑一个任务就可能把它清掉；
+  // 而这一行跟着卡片走，卡片在它就在。全局栏醒目提示 + 卡内持久记录，两处都要。
+  const shortfall=msg&&msg.transcription_shortfall;
+  if(shortfall&&shortfall.message&&shortfall.message!==msg.message)lines.push(shortfall.message);
+  if(msg&&msg.export_layout_notice)lines.push('仅按逐句记录保存，原逐屏排版及部分显示时长无法还原');
+  // 没有翻译记录就**不写这一行**——用户不需要知道我们不知道什么。
+  // 注意：只跳过翻译档位这一段，不能提前 return——这个函数后面还渲染
+  //    声音参考，掐掉它等于静默交付。
+  if(summary){
+    const apiSuccess=summary.api_success_count,apiTotal=summary.api_total_count;
+    const countsValid=typeof apiSuccess==='number'&&typeof apiTotal==='number'&&Number.isFinite(apiSuccess)&&Number.isFinite(apiTotal)&&apiSuccess>=0&&apiTotal>=0;
+    // 升级前的旧任务可能记着已删的档位，不认识的档位不写这一行，免得说错。
+    if(summary.requested_tier==='api_context')lines.push('API 上下文专业翻译');
+    else if(summary.requested_tier==='api_segment')lines.push('API 逐段翻译');
+    if(countsValid)lines.push(`本轮 API 成功 ${apiSuccess}/${apiTotal}`);
+    // D-1 A5：付费模式格式修不好的句子保留原文。
+    const kept=Number(summary.kept_original_count);
+    if(Number.isFinite(kept)&&kept>0)lines.push(`有 ${kept} 句未能翻译，保留了原文`);
+    // D-1 C12：哪一步没用上 AI——从任务结果里那一份记录现算，不另存文案。
+    const unused=aiUnusedText(summary.ai_unused);
+    if(unused)lines.push(unused);
+    if(summary.name_mismatch===true){lines.push('名字写法可能不一致，请检查字幕');nameWarning=true}
+    if(summary.reference_missing===true){lines.push('全片参考不可用，请检查字幕中的名称');nameWarning=true}
+    if(summary.name_data_damaged===true){lines.push('名称资料不可用，请检查字幕中的名称');nameWarning=true}
+  }
+  const sound=msg&&msg.sound_reference;
+  if(sound&&sound.status==='unavailable'&&sound.message)lines.push(sound.message);
+  // D-3：存疑句数、排版毛病（显示偏短 / 7 秒截断 / 未能拆分）不写给用户——
+  //    是程序内部的怀疑和我们自己的毛病（P498、P530）。
+  // 没有一行可写就收起框，不留一个空的橙色框（D-3 收尾审查）。
+  target.textContent=lines.join(' · ');
+  if(lines.length)target.classList.add('show');else target.classList.remove('show');
+  return nameWarning;
+}
+function renderCardError(jid,msg){
+  const fill=$('fill-'+jid),pct=$('pct-'+jid),step=$('step-'+jid),card=$('card-'+jid),err=$('err-'+jid);
+  const box=$('vbSub');
+  if(box?.videoChoice?.jobId===jid)box.textContent=terminalVideoSubtitle(msg.message);
+  if(fill){fill.style.width='100%';fill.style.background='var(--red)';fill.classList.remove('working')}
+  if(pct)pct.textContent='100%';
+  if(step){step.textContent=errorStageText(msg.stage,msg.failure_kind);step.style.color='var(--red)'}
+  if(card)card.classList.add('job-card-error-terminal');
+  failMilestones(jid,msg.stage);
+  const errorMessage=msg.message||'处理失败，请稍后重试。';
+  if(err){err.textContent=msg.failure_kind?errorMessage:formatJobErrorText(errorMessage);err.classList.add('show');renderErrorActions(err,err.textContent);if(typeof document!=='undefined'&&err.appendChild){
+    // A8：上一轮动作没启动起来时给一条应用内的出路，复用 /resume 继续同一动作。
+    if(msg.resume_action==='retry'||msg.resume_action==='accept'||msg.resume_action==='save'){
+      const resume=document.createElement('button');resume.className='job-error-action';
+      resume.textContent=msg.resume_action==='retry'?'继续重试剩余字幕':'继续生成字幕文件';
+      resume.onclick=()=>resumeInterruptedJob(jid,resume,{exportOnly:msg.resume_action==='accept'||msg.resume_action==='save',recheck:msg.resume_action==='retry'});err.appendChild(resume)
+    }else{
+      // D-1 补修 C2（用户 2026-10-02 定）：重拖出错任务只显示原卡片，所以一般出错也要给一个能点的出口；
+      // 与中断卡「一键继续」同一条路（先门口检测，接着用已有的中间结果）。
+      const restart=document.createElement('button');restart.className='job-error-action';
+      restart.textContent='重新开始';restart.onclick=()=>resumeInterruptedJob(jid,restart);err.appendChild(restart)
+    }
+    const logButton=document.createElement('button');logButton.className='job-error-action';logButton.textContent='打开日志文件';logButton.onclick=()=>openJobLog(jid,logButton);err.appendChild(logButton)}}
+  renderOutputFolder(jid,msg);
+  if(typeof renderTranslationSummary==='function')renderTranslationSummary(jid,msg);
+}
+async function openJobLog(jid,button){
+  if(button&&button.disabled)return;
+  if(button)button.disabled=true;
+  try{
+    const response=await fetch('/api/jobs/'+jid+'/log/open',{method:'POST',headers:{'X-Video-Subber-Action':'open-job-log'}});
+    const result=await response.json().catch(()=>({}));
+    if(!response.ok){showToast(result.error||'无法打开任务日志，请稍后重试');return}
+    showToast('日志文件已打开');
+  }catch(error){
+    showToast('无法打开任务日志，请稍后重试');
+  }finally{
+    if(button)button.disabled=false;
+  }
+}
+function renderInterruptedCard(jid,resumeAction){
+  // P517：任务已经停了，不显示「停止任务」；× 先确认再删。重新接上运行时由 connectCard 摘掉。
+  const card=$('card-'+jid);if(card)card.classList.add('job-card-interrupted');
+  const step=$('step-'+jid),fill=$('fill-'+jid),pct=$('pct-'+jid),err=$('err-'+jid);
+  if(step){step.textContent='任务已中断';step.style.color='var(--yellow)'}
+  const box=$('vbSub');
+  if(step&&box?.videoChoice?.jobId===jid)box.textContent=step.textContent;
+  if(fill){fill.style.width='0%';fill.style.background='var(--yellow)';fill.classList.remove('working')}
+  if(pct)pct.textContent='—';
+  if(err){err.innerHTML='';err.classList.add('show');const text=document.createElement('div');text.textContent=['accept','save'].includes(resumeAction)?'可以继续保存已有字幕。':'可以直接使用原视频和已有缓存继续处理。';err.appendChild(text);const button=document.createElement('button');button.className='job-error-action';button.textContent='一键继续';button.onclick=()=>resumeInterruptedJob(jid,button,{exportOnly:resumeAction==='accept'||resumeAction==='save',recheck:resumeAction==='retry'});err.appendChild(button)}
+}
+async function resumeInterruptedJob(jid,button,opts={}){
+  if(button)button.disabled=true;
+  const box=$('vbSub');
+  const previous=box.videoChoice;
+  const prior=previous?.resumePending;
+  const op=prior?.cancel==='pending'&&prior.resume==='none'?prior:{cancel:'none',resume:'none'};
+  op.resume='pending';
+  const choice=box.videoChoice={jobId:previous?.jobId,resumePending:op};
+  try{
+  const finishFound=result=>{
+    const overlap=op.cancel!=='none';
+    const showCurrent=box.videoChoice===choice;
+    const inputBusy=sbtn.disabled&&!!(State.videoFile||State.sourceUrl||State.localPath);
+    handleFoundJob(result,activeJobs[jid]?.filename||'恢复任务',showCurrent);
+    if(overlap&&showCurrent)op.resultChoice=box.videoChoice;
+    if(showCurrent){
+      if(findRunningJob()){if(overlap&&settingsLocked)sbtn.disabled=true}
+      else if(!inputBusy)setScene('done');
+    }
+  };
+  // 旧卡片可能还写着补翻：先让后台核对本轮材料，再决定是否检查账号。
+  if(opts.recheck){
+    try{
+      const response=await fetch('/api/jobs/'+jid+'?require_fresh=true');
+      const current=await response.json();
+      if(!response.ok)throw new Error(current.error||'无法确认任务状态，请稍后重试');
+      if(response.ok&&current.state&&['done','partial'].includes(current.state.status)){
+        const card=document.getElementById('card-'+jid);if(card)card.classList.remove('job-card-interrupted');
+        finishFound(current);return true;
+      }
+      if(response.ok&&['save','accept'].includes(current.state?.actions?.resume_action))opts={...opts,exportOnly:true};
+    }catch(error){if(button)button.disabled=false;showToast(error.message||'无法确认任务状态，请稍后重试');return false}
+  }
+  // D-1 补修 A2：继续前也做门口检测（P512：Key 由后台从设置文件读）；
+  // 「继续生成字幕文件」不调用 AI（D2），不检测、不带 Key。
+  let body={};
+  if(opts.exportOnly&&typeof _savePathChangedForResume!=='undefined'&&_savePathChangedForResume&&State.settings.savePath===localStorage.getItem('resumeSavePathChoice'))body.savePath=State.settings.savePath;
+  if(!opts.exportOnly){
+    const gateCfg=await startGate(button);
+    if(!gateCfg){if(button)button.disabled=false;return false}
+    if(gateCfg.aiTranslateOnly)body.aiTranslateOnly=true;
+  }
+  try{
+    const response=await fetch('/api/jobs/'+jid+'/resume',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const result=await response.json().catch(()=>({}));
+    if(response.ok&&result.state&&['done','partial'].includes(result.state.status)){
+      const card=document.getElementById('card-'+jid);if(card)card.classList.remove('job-card-interrupted');
+      finishFound(result);return true;
+    }
+    if(!response.ok||result.status!=='running')throw new Error(result.error||'任务暂时无法继续');
+    if(!activeJobs[jid]){const nameEl=(document.getElementById('card-'+jid)||{querySelector:()=>null}).querySelector('.job-card-name');activeJobs[jid]={ws:null,pollTimer:null,filename:nameEl?nameEl.textContent:'恢复任务',config:{}}}
+    activeJobs[jid].config={...(result.config||activeJobs[jid].config||{})};
+    const step=$('step-'+jid),fill=$('fill-'+jid),err=$('err-'+jid);
+    if(step){step.textContent='正在继续处理…';step.style.color=''}
+    if(fill){fill.style.background='';fill.classList.add('working')}
+    if(err)err.classList.remove('show');
+    saveActiveJobs();
+    const current=box.videoChoice===choice;
+    if(current){showVideoBox(activeJobs[jid].filename||'恢复任务','处理中',jid);if(op.cancel!=='none')op.resultChoice=box.videoChoice;setScene('processing')}
+    connectCard(jid);return true;
+  }catch(error){
+    if(button)button.disabled=false;
+    showToast(error.message||'任务暂时无法继续');
+    return false;
+  }
+  }finally{
+    op.resume='finished';
+    if(op.cancel==='success')resetAfterUserCancel(choice.jobId,choice,op);
+    if(op.cancel!=='pending'&&choice.resumePending===op)delete choice.resumePending;
+  }
+}
+const _partialPromptQueue=[];
+const _partialPromptKeys=new Set();
+let _partialPromptCurrent=null;
+function partialIgnores(){try{return JSON.parse(localStorage.getItem('partialJobIgnores')||'{}')}catch(e){return {}}}
+function writePartialIgnore(jid,msg,reason){const all=partialIgnores();all[jid]={job_id:jid,dismissed_retry_count:msg.retry_count||0,reason,last_prompted_retry_count:Number(localStorage.getItem('partialPrompt:'+jid)||-1)};localStorage.setItem('partialJobIgnores',JSON.stringify(all))}
+function clearPartialIgnore(jid){const all=partialIgnores();delete all[jid];localStorage.setItem('partialJobIgnores',JSON.stringify(all))}
+function resetPartialPromptTicket(jid,retryCount){localStorage.removeItem('partialPrompt:'+jid);_partialPromptKeys.delete(jid+':'+(retryCount||0))}
+function isPartialIgnored(jid,msg){const item=partialIgnores()[jid];return !!(item&&item.dismissed_retry_count===(msg.retry_count||0))}
+function partialReason(kind){const unclear='请检查 Key、余额和网络后重试';return ({auth:'API Key 无效，请检查或更换 Key 后重试',insufficient_balance:'账户余额不足，请充值后重试',mixed:'存在多种失败原因，请按下方建议处理',unknown:unclear})[kind]||unclear}
+function partialCopy(msg){
+  const total=msg.segment_count||0,failed=msg.failed_count||0,recovered=msg.recovered_count||0,noProgress=msg.consecutive_no_progress||0,reason=partialReason(msg.primary_failure_kind);
+  if(msg.retry_status==='completed'){
+    const gained=Number(msg.retry_new_success_count)||0,currentSuccess=Number(msg.success_count)||Math.max(0,total-failed),previousSuccess=Math.max(0,currentSuccess-gained),previousFailed=Number(msg.retry_initial_failed_count)||failed+gained;
+    return {title:`最新结果：成功 ${currentSuccess} 句，仍失败 ${failed} 句`,body:`上一轮：成功 ${previousSuccess} 句，失败 ${previousFailed} 句。本轮已解决 ${gained} 句（可能保留原文）。最新：成功 ${currentSuccess} 句，仍失败 ${failed} 句。原因：${reason}。`};
+  }
+  if(noProgress>=2)return {title:'重试没有效果',body:`已重试 2 次，这 ${failed} 句仍未翻出来，原因：${reason}。建议直接导出；解决问题后可回任务卡再试。`};
+  if(noProgress===1)return {title:'这次一句都没补回来',body:`仍是这 ${failed} 句没翻出来，原因：${reason}。可以稍等再试，或直接导出。`};
+  if(recovered>0)return {title:`补回了 ${recovered} 句，还差 ${failed} 句`,body:`剩下 ${failed} 句仍未成功，原因：${reason}。`};
+  return {title:`还差 ${failed} 句没翻完`,body:`全片 ${total} 句，已翻好 ${total-failed} 句。剩下 ${failed} 句没成功，原因：${reason}。`};
+}
+async function requestPartialAction(jid,action,button){
+  if(button)button.disabled=true;
+  const job=activeJobs[jid],actionState=job?.partialState;
+  // P512：重试先检测账号；导出只用已有结果。
+  const body={action};
+  if(action==='accept'&&typeof _savePathChangedForResume!=='undefined'&&_savePathChangedForResume&&State.settings.savePath===localStorage.getItem('resumeSavePathChoice'))body.savePath=State.settings.savePath;
+  const setPending=pending=>{
+    if(!job||activeJobs[jid]!==job)return;
+    job.partialActionPending=pending;
+    if(!pending)checkAllDone();
+  };
+  setPending(true);
+  let started=false;
+  try{
+    if(action==='retry'){
+      const gateCfg=await startGate(button,()=>setPending(false));
+      if(!gateCfg)return false;
+      setPending(true);
+      if(gateCfg.aiTranslateOnly)body.aiTranslateOnly=true;
+    }
+    const r=await fetch('/api/jobs/'+jid+'/partial-action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok)throw new Error(d.error||'操作失败');
+    started=true;
+    if(d.config&&activeJobs[jid])activeJobs[jid].config={...d.config};
+    if(action==='retry'){
+      clearPartialIgnore(jid);
+      if(actionState)resetPartialPromptTicket(jid,actionState.retry_count);
+      renderRetryProgress(jid,{retry_initial_failed_count:Number(actionState&&actionState.failed_count)||0,retry_processed_count:0,retry_new_success_count:0,retry_status:'running'});
+    }
+    if(action==='accept'&&actionState){writePartialIgnore(jid,actionState,'user_accepted');removeActiveJobId(jid)}
+    if(activeJobs[jid]&&!activeJobs[jid].ws)connectCard(jid);
+    if(_partialPromptCurrent&&_partialPromptCurrent.jid===jid){_partialPromptCurrent=null;$('infoModalOverlay').classList.remove('active');showNextPartialPrompt()}
+    return true;
+  }catch(e){
+    showToast(e.message||'操作失败');
+    return false;
+  }finally{
+    if(!started){
+      if(button)button.disabled=false;
+      setPending(false);
+    }
+  }
+}
+function renderRetryProgress(jid,msg){
+  const job=activeJobs[jid];if(job){job.partialActionPending=true;job.retryState={...(job.retryState||{}),...msg}}
+  const initial=Number(msg.retry_initial_failed_count)||0,processed=Number(msg.retry_processed_count)||0,newSuccess=Number(msg.retry_new_success_count)||0,valid=initial>=0&&processed>=0&&newSuccess>=0&&newSuccess<=processed&&processed<=initial,stillFailed=processed-newSuccess,remaining=initial-processed;
+  const step=$('step-'+jid),fill=$('fill-'+jid),pct=$('pct-'+jid),err=$('err-'+jid),stop=$('stop-'+jid);
+  // G8/A14：数字只能有一个作者。message 里已经带了完整的五个数字（后端算的），
+  // 这时候再拼一行自己的，两组数字迟早当着用户面对不上。没有 message 时
+  // （刚点下「重试」那一瞬间）才回退到本地拼的那行。
+  const live=typeof msg.message==='string'&&msg.message.trim()?msg.message.trim():'';
+  if(step){step.textContent=live||'正在重试';step.style.color=''}
+  if(fill){fill.style.width='0%';fill.style.background='';fill.classList.add('working')}
+  if(pct)pct.textContent='—';
+  if(stop)stop.style.display='';
+  if(err&&live){err.innerHTML='';err.classList.remove('show','job-retry-status')}
+  else if(err){err.innerHTML='';err.classList.add('show','job-retry-status');const text=document.createElement('div');if(valid)text.textContent=`本轮待处理 ${initial} · 已处理 ${processed} · 本轮已解决 ${newSuccess}（可能保留原文） · 仍失败 ${stillFailed} · 剩余 ${remaining}`;else{text.textContent='任务统计状态异常，请查看日志';console.error('retry statistics invalid',{retry_initial_failed_count:initial,retry_processed_count:processed,retry_new_success_count:newSuccess})}err.appendChild(text)}
+}
+function renderPartialCard(jid,msg){
+  if(msg.retry_status==='running'){renderRetryProgress(jid,msg);return}
+  const copy=partialCopy(msg),step=$('step-'+jid),err=$('err-'+jid),card=$('card-'+jid),fill=$('fill-'+jid),pct=$('pct-'+jid),stop=$('stop-'+jid);
+  const hasTerminalCounts=msg.success_count!==undefined&&msg.failed_count!==undefined&&msg.segment_count!==undefined,terminalCountsValid=!hasTerminalCounts||Number(msg.success_count)+Number(msg.failed_count)===Number(msg.segment_count);
+  if(step)step.textContent=msg.output_ready?'已按你的选择导出，仍有 '+msg.failed_count+' 句未翻译':copy.title;
+  const box=$('vbSub');
+  if(step&&box?.videoChoice?.jobId===jid)box.textContent=step.textContent;
+  if(fill){fill.style.width='0%';fill.classList.remove('working')};if(pct)pct.textContent='—';if(stop)stop.style.display='none';if(card){card.classList.remove('job-card-error-terminal');card.classList.remove('job-card-interrupted');card.classList.add('job-card-partial')}
+  if(err){err.classList.remove('job-retry-status');err.classList.add('show');err.innerHTML='';const text=document.createElement('div');text.textContent=terminalCountsValid?copy.body:'任务统计状态异常，请查看日志';if(!terminalCountsValid)console.error('terminal statistics invalid',msg);err.appendChild(text);if(terminalCountsValid&&(msg.failed_count||0)>0){const retry=document.createElement('button');retry.className='job-error-action';retry.textContent='再次重试剩余字幕';retry.onclick=()=>requestPartialAction(jid,'retry',retry);err.appendChild(retry);const accept=document.createElement('button');accept.className='job-error-action';accept.textContent='保留未翻译字幕并生成文件';accept.onclick=()=>requestPartialAction(jid,'accept',accept);err.appendChild(accept)}}
+  renderOutputFolder(jid,msg);
+  if(typeof renderTranslationSummary==='function')renderTranslationSummary(jid,msg);
+}
+async function openPartialOptions(jid){
+  if(_partialPromptCurrent&&_partialPromptCurrent.jid===jid&&$('infoModalOverlay').classList.contains('active'))return;
+  let msg=activeJobs[jid]&&activeJobs[jid].partialState;
+  if(!msg){
+    try{
+      const response=await fetch('/api/jobs/'+jid);
+      if(!response.ok)throw new Error('无法读取任务状态');
+      const payload=await response.json(),state=payload.state,details=payload.details||{},current=taskStateView(state,details);
+      if(!state||state.status!=='partial')throw new Error('这个任务已经不需要处理');
+      if(!activeJobs[jid])activeJobs[jid]={ws:null,pollTimer:null,filename:details.video_filename||'任务',config:details.config||{}};
+      activeJobs[jid].partialState=current;
+      activeJobs[jid].restoredStatus='partial';
+      msg=current;
+    }catch(e){showToast(e.message||'无法读取任务状态');return}
+  }
+  clearPartialIgnore(jid);
+  resetPartialPromptTicket(jid,msg.retry_count);
+  enqueuePartialPrompt(jid,msg);
+}
+function enqueuePartialPrompt(jid,msg){const key=jid+':'+(msg.retry_count||0);if(_partialPromptKeys.has(key))return;_partialPromptKeys.add(key);_partialPromptQueue.push({jid,msg,key});showNextPartialPrompt()}
+function showNextPartialPrompt(){
+  if(_partialPromptCurrent||$('infoModalOverlay').classList.contains('active'))return;
+  while(_partialPromptQueue.length){
+    const item=_partialPromptQueue.shift(),job=activeJobs[item.jid];
+    if(!job||!job.partialState||job.partialActionPending||(job.partialState.failed_count||0)<=0||job.partialState.retry_count!==item.msg.retry_count||isPartialIgnored(item.jid,job.partialState))continue;
+    _partialPromptCurrent=item;
+    const copy=partialCopy(item.msg),actions=[];
+    if(item.msg.output_ready||(item.msg.consecutive_no_progress||0)<2)actions.push({label:'再次重试剩余字幕',primary:true,action:'retry'});
+    if(!item.msg.output_ready)actions.push({label:'保留未翻译字幕并生成文件',action:'accept'});
+    $('infoModalTitle').textContent=copy.title;
+    const body=$('infoModalBody');body.textContent=copy.body;
+    if(actions.some(a=>a.action==='accept')){const note=document.createElement('small');note.className='partial-export-note';note.textContent='未翻译的句子会在字幕里显示英文原文';body.appendChild(note)}
+    const box=$('infoModalActions');box.innerHTML='';
+    actions.forEach(a=>{const b=document.createElement('button');b.textContent=a.label;if(a.primary)b.classList.add('primary');b.onclick=()=>requestPartialAction(item.jid,a.action,b);box.appendChild(b)});
+    localStorage.setItem('partialPrompt:'+item.jid,String(item.msg.retry_count||0));
+    $('infoModalOverlay').classList.add('active');
+    break
+  }
+}
+function handlePartialState(jid,msg,showCurrent=true){
+  if(!activeJobs[jid])activeJobs[jid]={ws:null,pollTimer:null,filename:'任务',config:{}};
+  const job=activeJobs[jid];
+  const wasDismissed=isPartialIgnored(jid,msg);
+  if(msg.action_error&&wasDismissed){clearPartialIgnore(jid);resetPartialPromptTicket(jid,msg.retry_count)}
+  const alreadyDismissed=isPartialIgnored(jid,msg);
+  job.partialActionPending=false;job.partialState=msg;job.restoredStatus='partial';renderPartialCard(jid,msg);if(alreadyDismissed&&!msg.export_layout_notice){removeActiveJobId(jid)}else{saveActiveJobs()}
+  if(!showCurrent)return;
+  checkAllDone();refreshStartBtn();
+  if(msg.action_error&&job.lastActionError!==msg.action_error){job.lastActionError=msg.action_error;showToast(msg.action_error)}
+  if(!alreadyDismissed&&(msg.failed_count||0)>0&&localStorage.getItem('partialPrompt:'+jid)!==String(msg.retry_count||0))enqueuePartialPrompt(jid,msg);
+}
+function computePollDelay(s){
+  if(s.first)return 0;
+  if(s.wsClosed||!s.wsHealthy)return 3000;
+  if(s.silentMs>=10000)return 0;
+  return null;
+}
+function shouldApplyState(current,incoming){
+  if(!incoming)return false;
+  if(!current)return true;
+  return (incoming.revision||0)>(current.revision||0);
+}
+function applyTaskState(jid,state){
+  const job=activeJobs[jid];if(!job||!state)return false;
+  if(!shouldApplyState(job.lastState,state))return false;
+  job.lastState=state;job.lastMsgAt=Date.now();
+  // P516 / Z2：卡片名只认后台从原视频地址算出的名字（链接任务下载完成后从占位名换成真名）
+  if(state.video_filename&&state.video_filename!==job.filename){
+    job.filename=state.video_filename;
+    const card=$('card-'+jid),nameEl=card&&card.querySelector('.job-card-name');if(nameEl)nameEl.textContent=state.video_filename;
+  }
+  const status=state.status;
+  if(status==='running'||status==='queued'||status==='unknown'){
+    setJobProgress(jid,state.percent,state.phase,state.display_message,state.activity,state.run_id);
+    return true;
+  }
+  if(status==='done'){
+    const view=taskStateView(state,job.pendingDetails||{});job.pendingDetails=null;
+    // 黄条必须在**跑完的这一刻**出现。原来只有恢复/重新发现任务的路径叫了它，
+    // 用户坐着等任务跑完什么都看不到，刷新一下才看得见——第一批栽过的同一个坑。
+    const nameWarning=renderCardDone(jid,view);showTranscriptionShortfall(view,false,jid);
+    if(nameWarning||view.export_layout_notice)addActiveJobIds([jid]);else removeActiveJobId(jid);
+    if(job.ws)try{job.ws.close()}catch(e){};
+    clearTimeout(job.pollTimer);
+    if($('vbSub')?.videoChoice?.jobId===jid)State.doneJobConfig={...job.config};
+    delete activeJobs[jid];
+    checkAllDone('done');refreshStartBtn();return true;
+  }
+  if(status==='partial'){
+    const details=job.pendingDetails;job.pendingDetails=null;
+    job.terminal=true;
+    if(job.ws)try{job.ws.close()}catch(e){};clearTimeout(job.pollTimer);
+    if(details)applyTaskDetails(jid,state,details);else fetchTaskDetails(jid,state);
+    checkAllDone('partial');
+    return true;
+  }
+  if(status==='error'){
+    const view=taskStateView(state,job.pendingDetails||{});job.pendingDetails=null;
+    renderCardError(jid,view);showTranscriptionShortfall(view,false,jid);
+    if(job.ws)try{job.ws.close()}catch(e){};clearTimeout(job.pollTimer);delete activeJobs[jid];
+    if(!state.result.output_ready&&!state.actions.resume_action)removeActiveJobId(jid);
+    checkAllDone(terminalJobReason(view.message));return true;
+  }
+  if(status==='interrupted'){
+    // D-1 补修 B1 后，关软件 / 后台被系统结束都会走到这里：移出「进行中」名单、解锁界面（任务编号留着，刷新后仍能看到中断卡）。
+    job.terminal=true;if(job.ws)try{job.ws.close()}catch(e){};clearTimeout(job.pollTimer);
+    renderInterruptedCard(jid,(state.actions||{}).resume_action);delete activeJobs[jid];checkAllDone('interrupted');return true
+  }
+  if(status==='cancelled'){removeCard(jid);return true}
+  return true;
+}
+function shouldStopPolling(status){
+  return status==='done'||status==='partial'||status==='error'
+      ||status==='interrupted'||status==='cancelled';
+}
+function connectCard(jid){
+  const job=activeJobs[jid];if(!job)return;
+  // 一键继续、重新开始、重拖发现运行任务，都应退出卡片的旧终态样式。
+  const card=$('card-'+jid);if(card)card.classList.remove('job-card-interrupted','job-card-error-terminal','job-card-done','job-card-name-warning','job-card-partial');
+  const milestones=$('ms-'+jid);
+  if(milestones){
+    milestones.style.display='';
+    milestones.querySelectorAll('.milestone.failed').forEach(dot=>dot.classList.remove('failed'));
+  }
+  const stop=$('stop-'+jid);if(stop)stop.style.display='';
+  // P520：重新在跑就不再是「已结束的恢复卡」，停止 / × 要先确认（cancelCard 见到这个标记会不问直接删）。
+  delete job.restoredStatus;
+  const proto=location.protocol==='https:'?'wss:':'ws:';
+  job.wsHealthy=false;job.terminal=false;job.lastMsgAt=Date.now();
+  // 同一卡片可以继续处理。旧连接和在途查询不能结束新一轮。
+  if(job.disconnect)job.disconnect();
+  let connected=true;
+  const current=()=>connected&&activeJobs[jid]===job;
+  job.disconnect=()=>{connected=false;clearTimeout(job.pollTimer);if(job.ws)job.ws.close()};
+  try{
+    job.ws=new WebSocket(`${proto}//${location.host}/ws/${jid}`);
+    job.ws.onopen=()=>{if(current()){job.wsHealthy=true;job.lastMsgAt=Date.now()}};
+    job.ws.onmessage=e=>{if(current())try{job.wsHealthy=true;job.lastMsgAt=Date.now();handleCardMsg(jid,JSON.parse(e.data))}catch(ex){}};
+    job.ws.onclose=()=>{if(!current())return;job.ws=null;job.wsHealthy=false;clearTimeout(job.pollTimer);if(!job.terminal)poll()};
+    job.ws.onerror=()=>{if(current())job.wsHealthy=false};
+  }catch(e){job.ws=null}
+  const schedule=first=>{
+    if(!current())return;
+    const silentMs=Date.now()-(job.lastMsgAt||0);
+    const delay=computePollDelay({first:!!first,wsHealthy:!!job.wsHealthy,
+                                  wsClosed:!job.ws,silentMs:silentMs});
+    clearTimeout(job.pollTimer);
+    job.pollTimer=setTimeout(delay===null?()=>schedule(false):poll,delay===null?2000:delay);
+  };
+  const poll=()=>{if(!current())return;
+    if(job.wsHealthy&&Date.now()-(job.lastMsgAt||0)>=10000)job.lastMsgAt=Date.now();
+    fetch('/api/jobs/'+jid).then(readJobResponse).then(result=>{
+      if(!current())return;
+      if(result.kind==='missing'){showMissingJobCard(jid,job.filename);return}
+      if(result.kind==='temporary'){schedule(false);return}
+      const payload=result.job,state=payload&&payload.state;
+      if(!state){schedule(false);return}
+      job.pendingDetails=payload.details||{};
+      applyTaskState(jid,state);
+      if(shouldStopPolling(state.status)){clearTimeout(job.pollTimer);return}
+      schedule(false);
+    }).catch(()=>schedule(false))};
+  schedule(true);
+}
+function handleCardMsg(jid,msg){
+  if(msg&&msg.type==='state'&&msg.state)applyTaskState(jid,msg.state)
+}
+function renderCardDone(jid,msg){
+  const fill=document.getElementById('fill-'+jid);const step=document.getElementById('step-'+jid);
+  const pct=document.getElementById('pct-'+jid);const card=document.getElementById('card-'+jid);const result=document.getElementById('result-'+jid);
+  const priorStatus=document.getElementById('err-'+jid);if(priorStatus){priorStatus.innerHTML='';priorStatus.classList.remove('show','job-retry-status')}
+  if(fill){fill.style.width='100%';fill.classList.remove('working')}
+  if(pct)pct.textContent='100%';
+  // B2：成品已交付到用户目录；能不能给「在文件夹中显示」只看后端的
+  // can_show_output_folder，它只在本轮 delivery.delivered 存在时为真。
+  const canShow=Boolean(msg.can_show_output_folder);
+  if(step)step.textContent=canShow?'已完成，成品已保存到目标文件夹':(msg.output_ready?'已完成':'处理已结束，但没有找到这次生成的字幕文件。');
+  const box=document.getElementById('vbSub');
+  if(step&&box?.videoChoice?.jobId===jid)box.textContent=step.textContent;
+  hideMilestones(jid);
+  const nameWarning=typeof renderTranslationSummary==='function'&&renderTranslationSummary(jid,msg)===true;
+  // 一张卡不能同时是「失败」和「成功」。renderCardError 加的标记全项目没人移除，
+  // 而关闭卡片时要靠它判断该不该删后端记录——不摘掉，成功卡会被当成失败卡删掉记录。
+  if(card){card.classList.remove('job-card-error-terminal');card.classList.add('job-card-done');if(nameWarning)card.classList.add('job-card-name-warning');else card.classList.remove('job-card-name-warning')}
+  if(result){
+    result.innerHTML='';result.children=[];
+    if(canShow){
+      result.classList.add('show');
+      const button=document.createElement('button');
+      button.className='job-error-action';button.textContent='在文件夹中显示';
+      button.onclick=()=>revealJobOutput(jid,button);
+      result.appendChild(button);
+    }else{result.classList.remove('show')}
+  }
+  if(msg.failed_segments&&msg.failed_segments.length){const err=document.getElementById('err-'+jid);if(err){err.textContent=msg.failed_segments.length+' 条翻译失败（共 '+(msg.segment_count||'?')+' 条）';err.classList.add('show')}}
+  return nameWarning;
+}
+function dismissRestoredCard(jid){const job=activeJobs[jid];if(job&&job.restoredStatus==='partial'){writePartialIgnore(jid,job.partialState||{},job.partialState&&job.partialState.output_ready?'seen_output':'dismissed_pending')}else if(job&&job.restoredStatus!=='done'){fetch('/api/jobs/'+jid,{method:'DELETE'}).catch(()=>{})}removeCard(jid);refreshShortfallBanner(jid)}
+// 用户明确关掉一张失败卡 = 他不想再看到它。**必须同步删掉后端的可发现记录**，
+// 否则刷新一下它又回来——那是上一轮「让带欠账的失败任务刷新后能重新发现」的副作用。
+// 旁边的 dismissRestoredCard 早就这么做了，只有实时终态这条路漏了。
+// **done 卡片不删**：成品还要能「在文件夹中显示」（同 dismissRestoredCard 的既有规则）。
+// 顶部只有一条提示栏，它属于「还存在的失败卡」这个集合，不属于某一张卡。
+// 关掉一张卡之后按剩余卡片重算：**不能无条件清空**——页面上可能还有另一张失败卡。
+function refreshShortfallBanner(closedJid){
+  const w=$('shortfallWarn');if(!w)return;
+  const noneLeft=document.querySelectorAll('.job-card-error-terminal').length===0;
+  const wasOwner=closedJid!=null&&w.dataset&&w.dataset.jid===String(closedJid);
+  // 两种情况才清：一张失败卡都不剩了，或者关掉的正是这条提示的主人。
+  // **不能只看前者**——A、B 都失败时红条显示的是 B，关掉 B 后 A 还在，
+  // 红条会继续挂着已经被关掉的 B 的错误。
+  if(noneLeft||wasOwner)w.classList.remove('active','yellow','red');
+}
+function dismissTerminalCard(jid){
+  const card=$('card-'+jid);
+  if(card&&card.classList.contains('job-card-error-terminal'))fetch('/api/jobs/'+jid,{method:'DELETE'}).catch(()=>{});
+  removeCard(jid,{after:'terminal-dismiss'});refreshShortfallBanner(jid);refreshStartBtn()
+}
+function findRunningJob(){
+  return Object.entries(activeJobs).find(([,job])=>!job.restoredStatus&&!job.terminal&&(job.ws||job.disconnect||['running','queued','unknown'].includes(job.lastState?.status)));
+}
+function resetAfterUserCancel(jid,choice,op){
+  const box=$('vbSub');
+  const next=findRunningJob();
+  if(box.videoChoice!==choice||(choice&&choice.jobId!==jid)){
+    const current=box.videoChoice;
+    if(current&&current.jobId==null&&!next){
+      if(State.videoFile||State.sourceUrl||State.localPath){
+        if(sbtn.disabled)current.unlockAfterCancel=true;else checkAllDone()
+        return;
+      }
+      if(currentScene()==='scene-first'&&!current.resumePending){checkAllDone();return}
+    }
+    if(current===choice||current===op?.resultChoice){
+      const card=$('card-'+current?.jobId);
+      const reason=card?.classList.contains('job-card-done')?'done':card?.classList.contains('job-card-error-terminal')?'error':card?.classList.contains('job-card-interrupted')?'interrupted':card?.classList.contains('job-card-partial')?'partial':null;
+      if(reason)checkAllDone(reason);
+    }
+    return;
+  }
+  if(op?.cancel==='success'&&op.resume==='pending')return;
+  if(next){
+    if(choice){showVideoBox(next[1].filename,'处理中',next[0]);setScene('processing')}
+    refreshStartBtn();return
+  }
+  checkAllDone();
+  State.videoFile=null;State.sourceUrl=null;State.localPath=null;State.doneJobConfig=null;
+  uri.value='';lpi.value='';df.style.display='none';
+  showVideoBox('','');
+  setScene('first');
+  sbtn.disabled=false;refreshStartBtn();
+}
+async function requestCancelCard(jid){
+  const job=activeJobs[jid];if(!job){dismissTerminalCard(jid);return}
+  const box=$('vbSub'),choice=box.videoChoice;
+  const op=choice?.jobId===jid?(choice.resumePending||(choice.resumePending={cancel:'none',resume:'none'})):null;
+  if(op)op.cancel='pending';
+  const step=$('step-'+jid);
+  if(step){step.textContent='正在取消…';step.style.color='var(--sub)'}
+  try{
+    const r=await fetchWithTimeout('/api/jobs/'+jid,{method:'DELETE'},6000);
+    const data=await r.json().catch(()=>({}));
+    if(!r.ok||data.error)throw new Error(data.error||'取消任务失败');
+    if(op)op.cancel='success';
+    const owner=op&&box.videoChoice?.resumePending===op?box.videoChoice:choice;
+    removeCard(jid,{after:'user-cancel',choice:owner,op});
+    if(op&&op.resume!=='pending'){if(choice?.resumePending===op)delete choice.resumePending;if(owner?.resumePending===op)delete owner.resumePending}
+  }catch(e){
+    if(op){op.cancel='failure';if(op.resume!=='pending'){if(choice?.resumePending===op)delete choice.resumePending;if(box.videoChoice?.resumePending===op)delete box.videoChoice.resumePending}}
+    if(step){step.textContent='取消失败，请稍后重试';step.style.color='var(--red)'}
+    showToast('取消任务失败：后端暂时没有响应，请稍后再试。');
+  }
+}
+function cancelCard(jid){
+  const job=activeJobs[jid];
+  const card=$('card-'+jid);
+  if(card&&card.classList.contains('job-card-interrupted')){
+    const name=job&&job.filename||(card.querySelector('.job-card-name')||{}).textContent||'此任务';
+    setInfoModal('关掉这张卡？',`「${name}」的任务会被删除，之后不能再继续。`,[
+      {label:'保留',primary:true},
+      {label:'删除任务',danger:true,onClick:()=>discardInterruptedCard(jid)}
+    ]);
+    return;
+  }
+  if(job&&job.restoredStatus){dismissRestoredCard(jid);return}
+  if(!job){dismissTerminalCard(jid);return}
+  const name=job&&job.filename||'此任务';
+  setInfoModal('取消这个任务？',`「${name}」已识别的进度会全部丢失，无法恢复。`,[
+    {label:'继续处理',primary:true},
+    {label:'取消任务',danger:true,onClick:()=>requestCancelCard(jid)}
+  ]);
+}
+async function discardInterruptedCard(jid){
+  try{
+    const r=await fetchWithTimeout('/api/jobs/'+jid,{method:'DELETE'},6000);
+    const data=await r.json().catch(()=>({}));
+    if(!r.ok||data.error)throw new Error(data.error||'删除任务失败');
+    removeCard(jid,{after:'interrupted'});refreshStartBtn();
+  }catch(e){showToast('删除任务失败：后端暂时没有响应，请稍后再试。')}
+}
+function markRestoredCard(jid,status){if(activeJobs[jid])activeJobs[jid].restoredStatus=status;const card=$('card-'+jid);if(card)card.classList.add('job-card-restored')}
+function removeCard(jid,opts={}){const job=activeJobs[jid];if(job){if(job.ws)try{job.ws.close()}catch(e){};clearTimeout(job.pollTimer)}delete activeJobs[jid];const card=$('card-'+jid);if(card)card.remove();removeActiveJobId(jid);if(opts.after==='user-cancel')resetAfterUserCancel(jid,opts.choice,opts.op);else checkAllDone(opts.after)}
+function checkAllDone(reason){
+  if(findRunningJob())return;
+  // 已点了部分任务操作时，暂留设置锁，直至检测或提交有结果。
+  if(settingsLocked&&!Object.values(activeJobs).some(job=>job.restoredStatus==='partial'&&job.partialActionPending)){
+    settingsLocked=false;unlockUI();
+  }
+  // 任务全部结束：视频框留在原地，「换一个」恢复可见。
+  if((reason==='done'||reason==='partial'||reason==='error'||reason==='interrupted')&&currentScene()==='scene-processing')setScene('done');
+}
+function readActiveJobIds(){
+  try{const ids=JSON.parse(localStorage.getItem('activeJobs')||'[]');return Array.isArray(ids)?ids.filter(id=>typeof id==='string'&&id):[]}
+  catch(e){return []}
+}
+function writeActiveJobIds(ids){const unique=[...new Set((ids||[]).filter(id=>typeof id==='string'&&id))];localStorage.setItem('activeJobs',JSON.stringify(unique));return unique}
+function addActiveJobIds(ids){return writeActiveJobIds([...readActiveJobIds(),...(ids||[])])}
+function saveActiveJobs(){addActiveJobIds(Object.keys(activeJobs))}
+function removeActiveJobId(jid){let ids=[];try{ids=JSON.parse(localStorage.getItem('activeJobs')||'[]')}catch(e){};const next=[...new Set(ids)].filter(id=>id!==jid);localStorage.setItem('activeJobs',JSON.stringify(next))}
+function showError(msg){$('errorText').textContent=msg;$('errorOverlay').classList.add('active');sbtn.disabled=false;sbtn.textContent='重试'}
+function closeError(){$('errorOverlay').classList.remove('active')}
+// E2：转录欠账说明。**走终态状态，不走进度文案**——
+// 进度文案任务一跑完就被后续消息覆盖，用户刷新页面再也看不到
+// （第一批的「有几块没挂上标点」就是这么丢的）。
+// null = 没有欠账，什么都不显示：正常路由不是降级，说了反而吓人。
+// keepIfClean：全局只有一条提示栏，恢复/补建路径会对**每一个**任务各调一次。
+// `keepIfClean=true` 让**没有欠账的正常任务不去擦掉前一个任务的警告**，
+// 否则一批恢复里最后那个正常任务会把前一个的红字清空。实时完成一次只处理
+// 一个任务，仍按原样清空。
+function showTranscriptionShortfall(msg,keepIfClean,jid){
+  const w=$('shortfallWarn');if(!w)return;
+  const s=msg&&msg.transcription_shortfall;
+  if(!s||!s.message){if(!keepIfClean)w.classList.remove('active','yellow','red');return}
+  w.textContent=s.message;
+  // 记下这条提示属于哪个任务。顶部只有一条提示栏（全局），
+  // 它描述的错误却属于某一张卡——关掉那张卡时它必须一起走，
+  // 关掉别人时它得留着。不记主人就只能靠「还有没有失败卡」猜，会留下已关任务的错误。
+  if(w.dataset)w.dataset.jid=jid==null?'':String(jid);
+  w.className='qm-warn '+(s.severity==='error'?'red':'yellow')+' active';
+}
+
+async function restoreActiveJobsAtStartup(){
+  let ids=readActiveJobIds();
+  try{
+    const res=await fetchWithTimeout('/api/active-jobs',{},5000);
+    if(res.ok){
+      const data=await res.json(),backendIds=[],ignoredIds=new Set();
+      for(const job of (data.jobs||[])){
+        const state=job&&job.state,details=(job&&job.details)||{};
+        if(!state||!state.job_id)continue;
+        const view=taskStateView(state,details);
+        if(state.status==='partial'&&isPartialIgnored(state.job_id,view)&&!view.export_layout_notice){ignoredIds.add(state.job_id);continue}
+        backendIds.push(state.job_id)
+      }
+      ids=[...new Set([...ids,...backendIds])].filter(id=>!ignoredIds.has(id))
+    }
+  }catch(e){}
+  writeActiveJobIds(ids);
+  if(typeof reconnectJobs==='function')reconnectJobs()
+}
+
+// ============ Init ============
+document.addEventListener('DOMContentLoaded',async()=>{
+  mountSettingsDrawer();
+  fetch('/api/health').then(r=>r.json()).then(d=>{const v=$('versionTag');if(v)v.textContent='v'+d.version}).catch(()=>{});
+  if(typeof syncOutputModeUI==='function')syncOutputModeUI();
+  if(typeof loadConfig==='function')loadConfig();
+  try{const res=await fetch('/api/backends');if(res.ok){const data=await res.json();if(typeof updateBackendLists==='function')updateBackendLists(data)}}catch(err){}
+  if(typeof buildModelSlider==='function'){try{buildModelSlider()}catch(e){}}
+  // 预览出错不能挡住下面的任务恢复（两者没有数据依赖）；报到控制台，不静默吞掉
+  try{updatePreview()}catch(e){console.error('样式预览出错（不影响任务恢复）',e)}
+  // B5: 恢复旧任务前先拿到模型状态，避免 isOriginalModelReady 在空缓存上误判
+  try{await fetchModelStatus()}catch(e){}
+  await restoreActiveJobsAtStartup();
+});
+</script>
+</body>
+</html>
