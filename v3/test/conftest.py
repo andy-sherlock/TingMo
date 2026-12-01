@@ -10,6 +10,7 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _never_read_the_real_settings_file(monkeypatch, tmp_path):
-    from backend import config_manager
+    from backend import config_manager, license_store
 
     monkeypatch.setattr(config_manager, "CONFIG_PATH", tmp_path / "_isolated_settings" / "config.json")
+    monkeypatch.setattr(license_store, "LICENSE_FILE_PATH", tmp_path / "_isolated_license" / "license.json")

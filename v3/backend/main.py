@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .env_check import check_all, health_summary_line, missing_checks
 from .ws_manager import ws_manager
-from . import job_state, model_cache
+from . import job_state, license_client, model_cache
 from .worker_manager import worker_manager
 from .core.sound_map import (
     MAP_REASON_CODES as _SOUND_REFERENCE_REASON_CODES,
@@ -643,6 +643,24 @@ def _cleanup_old_cache():
 @app.get("/api/health")
 def health():
     return {"ok": True, "version": _detect_version()}
+
+
+@app.get("/api/license/status")
+def license_status():
+    return license_client.get_license_status()
+
+
+@app.post("/api/license/activate")
+def license_activate(payload: dict):
+    status, data = license_client.activate_license(payload.get("activation_code"), _detect_version())
+    return JSONResponse(data, status_code=status)
+
+
+def _require_license():
+    status = license_client.get_license_status()
+    if status["enforced"] and not status["activated"]:
+        return JSONResponse({"error": "license_required", "detail": "请先输入内测激活码完成激活。"},
+                            status_code=403)
 
 
 @app.get("/api/hardware")
@@ -2174,6 +2192,9 @@ def _start_new_job(jid: str, job_dir: Path, video_path, cfg: dict, file_hash: st
 
 @app.post("/api/jobs")
 async def create_job(request: Request):
+    denied = _require_license()
+    if denied is not None:
+        return denied
     content_type = request.headers.get("content-type", "")
     prepared = (
         await _prepare_json_job(request)
@@ -2206,6 +2227,9 @@ async def create_job(request: Request):
 
 @app.post("/api/jobs/{job_id}/resume")
 def resume_job(job_id: str, payload: dict | None = None):
+    denied = _require_license()
+    if denied is not None:
+        return denied
     this_run = _this_run_settings(payload)
     if isinstance(this_run, JSONResponse):
         return this_run
@@ -2790,9 +2814,12 @@ def partial_action(job_id: str, payload: dict):
 # ── Video download ──
 
 @app.post("/api/download-video")
-def download_video_endpoint(payload: dict):
+def download_video_endpoint(payload: dict | None = None):
     """Download a video from URL, return local file path."""
-    url = payload.get("url", "").strip()
+    denied = _require_license()
+    if denied is not None:
+        return denied
+    url = (payload or {}).get("url", "").strip()
     if not url:
         return JSONResponse({"error": "请提供视频链接"}, status_code=400)
     if not _verify_safe_url(url):

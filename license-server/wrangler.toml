@@ -1,0 +1,20 @@
+main = "src/worker.js"
+compatibility_date = "2026-01-01"
+
+[env.dev]
+name = "video-subber-license-dev"
+vars = { ENVIRONMENT = "dev" }
+
+[[env.dev.d1_databases]]
+binding = "DB"
+database_name = "video-subber-license-dev-db"
+database_id = "REPLACE_WITH_DEV_D1_ID"
+
+[env.prod]
+name = "video-subber-license-prod"
+vars = { ENVIRONMENT = "prod" }
+
+[[env.prod.d1_databases]]
+binding = "DB"
+database_name = "video-subber-license-prod-db"
+database_id = "REPLACE_WITH_PROD_D1_ID"

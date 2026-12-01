@@ -83,6 +83,12 @@ body{
 @keyframes dzPulse{0%,100%{box-shadow:0 0 0 rgba(0,113,227,0);border-color:var(--border)}50%{box-shadow:0 0 0 5px rgba(0,113,227,.14);border-color:var(--blue)}}
 .info-modal-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.38);z-index:120;align-items:center;justify-content:center;padding:20px}
 .info-modal-overlay.active{display:flex}
+#licenseModal{display:none;position:fixed;inset:0;margin:auto;color:var(--text)}
+#licenseModal[open]{display:block}
+#licenseModal::backdrop{background:rgba(0,0,0,.48)}
+#licenseModal p{color:var(--drawer-sub)}
+#licenseCodeInput{width:100%;padding:10px;margin-bottom:12px;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:var(--r-sm)}
+#licenseModal #licenseErrorMsg{color:var(--warning-ink);margin:10px 0 0}
 .info-modal{width:min(420px,92vw);background:var(--card);border:1px solid var(--border);border-radius:var(--r-md);padding:22px;box-shadow:0 20px 54px rgba(0,0,0,.18)}
 .info-modal h3{font-size:18px;margin:0 0 8px}
 .info-modal p{font-size:13px;line-height:1.7;color:var(--sub);margin:0 0 16px}
@@ -638,6 +644,16 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 <div class="error-overlay" id="errorOverlay">
   <div class="error-box"><p id="errorText"></p><button onclick="closeError()">知道了</button></div>
 </div>
+
+<dialog class="info-modal" id="licenseModal" aria-labelledby="licenseTitle" aria-describedby="licenseDescription">
+  <h3 id="licenseTitle">内测版本激活</h3>
+  <p id="licenseDescription">首次使用请输入内测激活码，激活后可离线使用。</p>
+  <form id="licenseForm">
+    <input id="licenseCodeInput" aria-label="内测激活码" placeholder="内测激活码" maxlength="128" autocomplete="off" required>
+    <div class="info-modal-actions"><button id="licenseSubmitBtn" class="primary" type="submit">激活</button></div>
+    <p id="licenseErrorMsg" role="alert"></p>
+  </form>
+</dialog>
 
 <div class="info-modal-overlay" id="infoModalOverlay">
   <div class="info-modal">
@@ -2168,7 +2184,12 @@ async function startJob(){
     try{
       // P494：地址放请求外层（后台在外层读）；最终桌面版拖进来的地址也走这里
       const r=await fetch('/api/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({local_path:localPath,config:JSON.stringify(cfg)})});
-      if(!r.ok){const err=await r.json().catch(()=>({error:'读取失败'}));showToast(err.error||'读取失败');sbtn.disabled=false;refreshStartBtn();checkAllDone();return}
+      if(!r.ok){
+        const err=await r.json().catch(()=>({error:'读取失败'}));
+        if(r.status===403&&err.error==='license_required')showLicenseModal();
+        else showToast(err.error||'读取失败');
+        sbtn.disabled=false;refreshStartBtn();checkAllDone();return;
+      }
       submitted(await r.json(),localPath.split('/').pop()||'本地视频');
     }catch(e){showToast('读取本地文件失败，请检查路径是否正确');sbtn.disabled=false;refreshStartBtn();checkAllDone()}
     return;
@@ -2181,7 +2202,12 @@ async function startJob(){
     const urlFname=sourceUrl.split('/').pop().split('?')[0]||'在线视频';
     try{
       const r=await fetch('/api/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:sourceUrl,config:JSON.stringify(cfg)})});
-      if(!r.ok){const err=await r.json().catch(()=>({error:'提交链接失败'}));showToast(err.error||'提交链接失败');sbtn.disabled=false;refreshStartBtn();checkAllDone();return}
+      if(!r.ok){
+        const err=await r.json().catch(()=>({error:'提交链接失败'}));
+        if(r.status===403&&err.error==='license_required')showLicenseModal();
+        else showToast(err.error||'提交链接失败');
+        sbtn.disabled=false;refreshStartBtn();checkAllDone();return;
+      }
       submitted(await r.json(),urlFname);
     }catch(e){showToast('提交链接失败，请检查网络连接');sbtn.disabled=false;refreshStartBtn();checkAllDone()}
     return;
@@ -2196,7 +2222,12 @@ async function startJob(){
   xhr.upload.addEventListener('progress',e=>{if(e.lengthComputable&&box.videoChoice===choice){const pct=Math.round(e.loaded/e.total*100);sbtn.textContent=`上传中… ${pct}%`}});
   xhr.addEventListener('load',()=>{
     try{
-      if(xhr.status>=400){const err=JSON.parse(xhr.responseText||'{}');showToast(err.error||'上传失败，请重试');sbtn.disabled=false;refreshStartBtn();checkAllDone();return}
+      if(xhr.status>=400){
+        const err=JSON.parse(xhr.responseText||'{}');
+        if(xhr.status===403&&err.error==='license_required')showLicenseModal();
+        else showToast(err.error||'上传失败，请重试');
+        sbtn.disabled=false;refreshStartBtn();checkAllDone();return;
+      }
       submitted(JSON.parse(xhr.responseText),file.name);
     }catch(e){showToast('上传失败，请重试');sbtn.disabled=false;refreshStartBtn();checkAllDone()}
   });
@@ -2566,6 +2597,9 @@ async function resumeInterruptedJob(jid,button,opts={}){
     if(response.ok&&result.state&&['done','partial'].includes(result.state.status)){
       const card=document.getElementById('card-'+jid);if(card)card.classList.remove('job-card-interrupted');
       finishFound(result);return true;
+    }
+    if(response.status===403&&result.error==='license_required'){
+      showLicenseModal();if(button)button.disabled=false;return false;
     }
     if(!response.ok||result.status!=='running')throw new Error(result.error||'任务暂时无法继续');
     if(!activeJobs[jid]){const nameEl=(document.getElementById('card-'+jid)||{querySelector:()=>null}).querySelector('.job-card-name');activeJobs[jid]={ws:null,pollTimer:null,filename:nameEl?nameEl.textContent:'恢复任务',config:{}}}
@@ -3041,7 +3075,42 @@ async function restoreActiveJobsAtStartup(){
   if(typeof reconnectJobs==='function')reconnectJobs()
 }
 
+function showLicenseModal(){
+  const modal=$('licenseModal');
+  if(!modal.open){modal.showModal();$('licenseCodeInput').focus()}
+}
+
+async function checkLicenseStatus(){
+  try{
+    const response=await fetch('/api/license/status',{cache:'no-store'});
+    if(!response.ok)return;
+    const status=await response.json();
+    if(status.enforced&&!status.activated)showLicenseModal();
+  }catch(error){console.warn('无法读取本机授权状态')}
+}
+
+async function submitLicense(event){
+  event.preventDefault();
+  const button=$('licenseSubmitBtn'),input=$('licenseCodeInput'),message=$('licenseErrorMsg');
+  if(button.disabled)return;
+  button.disabled=true;message.textContent='';
+  try{
+    const response=await fetch('/api/license/activate',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({activation_code:input.value.trim()})});
+    const result=await response.json();
+    if(response.ok&&result.activated){input.value='';$('licenseModal').close()}
+    else message.textContent=result.error||'激活失败，请重试。';
+  }catch(error){message.textContent='无法完成激活，请重试。'}
+  finally{button.disabled=false}
+}
+
 // ============ Init ============
+document.addEventListener('DOMContentLoaded',()=>{
+  $('licenseModal').addEventListener('cancel',event=>event.preventDefault());
+  $('licenseForm').addEventListener('submit',submitLicense);
+  checkLicenseStatus();
+});
+
 document.addEventListener('DOMContentLoaded',async()=>{
   mountSettingsDrawer();
   fetch('/api/health').then(r=>r.json()).then(d=>{const v=$('versionTag');if(v)v.textContent='v'+d.version}).catch(()=>{});
