@@ -1,4 +1,5 @@
 """Dynamic ASS subtitle generation with user-configurable styles."""
+from backend.config_manager import normalize_style_font
 from backend.core import subtitler as _subtitler
 from backend.core.subtitler import _to_ass_time
 from backend.core.display_timeline import assert_timeline_valid
@@ -33,8 +34,8 @@ def build_ass_styled(entries: list, output_path: str, alignment: int = 2,
     """
     assert_timeline_valid(entries, srt=True, ass=True)
     s = style or {}
-    # 所有烧录都走这个写出器（B2），默认字体沿用原写出器按系统区分的那个常量。
-    font_name = s.get("font", _subtitler._DEFAULT_FONT)
+    # 恢复旧任务时，任务自己的样式也统一用内置字体。
+    font_name = normalize_style_font(s.get("font", _subtitler._DEFAULT_FONT))
     font_size = s.get("size", DEFAULT_FONT_SIZE)
     play_res_x, play_res_y = 1920, 1080
     color_name = s.get("color", "white")

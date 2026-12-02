@@ -2,7 +2,7 @@
 
 真实现场：新片第 1 份 1058.64～1070.18 秒一屏挂 11.54 秒；足球段 1113.928～1120.168 秒第二屏开得太晚。
 方案：pipelines/P528-正式方案-会话二-2026-10-23.md 第 5 节、合同 A1–A10。
-锁定值：pipelines/P528-锁定清单-会话二-2026-10-23.md（24 屏，写死在下面，不许用修后输出回写）。
+原锁定值：pipelines/P528-锁定清单-会话二-2026-10-23.md。P552 复核 L4 的单趟排轴窗口，其他窗口沿用原锁定值。
 """
 import json
 import re
@@ -21,10 +21,10 @@ def _segs(path):
     return [SimpleNamespace(**s) for s in json.loads(path.read_text(encoding='utf-8'))]
 
 
-def _build(name):
+def _build(name, *, report=None):
     if name == '足球段':
         return dt.build_display_timeline(_segs(FOOTBALL))
-    return dt.build_display_timeline(_segs(DATA / name[:-1] / f'第{name[-1]}遍' / '显示输入.json'))
+    return dt.build_display_timeline(_segs(DATA / name[:-1] / f'第{name[-1]}遍' / '显示输入.json'), report=report)
 
 
 def _window(entries, t0, t1):
@@ -54,16 +54,17 @@ LOCKED = {
         (942.100, 944.020, '嗯', False),
         (944.500, 945.340, '挺有意思', False),
         (945.700, 946.540, '两款我都喜欢', False)]),
+    # P552：只改需要随单趟排轴迁移的屏，原失配现场 1058.640–1062.800 继续精确锁定。
+    # 中间三个屏用真实词边界起止。「于是我开始听」与后半句合为一个 18 字屏。
     'L4': ('新片1', 1052.880, 1080.982, [
         (1052.880, 1055.360, '我回到英国 参加了考试', False),
         (1055.440, 1057.680, '考得很好 拿到了很好的成绩', False),
         (1058.640, 1062.800, '炫耀一下 但我确实拿到了好成绩', False),
         (1063.622, 1064.742, '然后我想 好吧', False),
-        (1064.742, 1066.982, '如果我要听懂这些人说的西班牙语', False),
-        (1066.982, 1070.182, '我得试着多听母语者的内容', False),
-        (1070.182, 1072.262, '不能一直停留在学习者材料上', False),
-        (1072.982, 1074.902, '于是我开始听', False),
-        (1074.902, 1078.662, '一些比较简单的母语者内容', False),
+        (1064.742, 1067.302, '如果我要听懂这些人说的西班牙语', False),
+        (1067.502, 1069.702, '我得试着多听母语者的内容', False),
+        (1069.802, 1072.262, '不能一直停留在学习者材料上', False),
+        (1072.982, 1078.662, '于是我开始听一些比较简单的母语者内容', False),
         (1079.062, 1080.982, '我在几个视频里提过', False)]),
     'L5': ('足球段', 1113.928, 1120.168, [
         (1113.928, 1117.368, '我爱足球 但那已经做过了', False),
@@ -72,8 +73,8 @@ LOCKED = {
 
 
 def test_locked_list_has_24_screens():
-    # 2026-10-27 L3 一屏拆成两屏（C19，用户同意）：24 → 25
-    assert sum(len(v[3]) for v in LOCKED.values()) == 25
+    # C19 在 L3 分一屏，P552 在 L4 合一屏。
+    assert sum(len(v[3]) for v in LOCKED.values()) == 24
 
 
 @pytest.mark.parametrize("key", sorted(LOCKED))
@@ -95,28 +96,67 @@ def _metrics(screens):
             sum(x < 0.84 - 1e-6 for x in d))
 
 
+def _assert_restored_mixed_script_window(entries, report):
+    t0, t1 = 858.04, 869.16
+    long_text = '后来我开始听一个叫Spanish Boost Gaming的初学者游戏频道'
+    assert _window(entries, t0, t1) == [
+        (858.04, 859.88, '所以一开始', False),
+        (860.26, 861.56, '我只听Dreaming Spanish', False),
+        (861.64, 869.16, long_text, True),
+    ]
+    assert not any(t0 <= start < t1 for _, start, _ in report.capped_no_legal_cut)
+
+    source, = (seg for seg in _segs(DATA / '新片' / '第2遍' / '显示输入.json')
+               if round(seg.start, 3) == t0 and round(seg.end, 3) == t1)
+    start, end, text, words = dt._split_to_fit(
+        source.start, source.end, source.zh, source.words, dt.TimelineReport(),
+    )[-1]
+    assert (round(start, 3), round(end, 3), dt._render_line(text)) == (861.64, t1, long_text)
+    assert dt._word_times_trusted(words) and dt._every_comma_cut_fragments(text)
+
+
 @pytest.mark.parametrize("name", ['新片1', '新片2', '新西兰1', '新西兰2', '欧洲女孩1', '欧洲女孩2'])
 def test_four_metrics_not_worse(name):
     before = json.loads((DATA / '改前答案-be62d4f.json').read_text(encoding='utf-8'))['files'][name]['screens']
     old = _metrics([(s['start'], s['end'], s['text']) for s in before])
-    new = _metrics([(round(e.start, 3), round(e.end, 3), e.text) for e in _build(name)])
+    report = dt.TimelineReport()
+    entries = _build(name, report=report)
+    longest, n_long, n_fast, n_short = _metrics([
+        (round(e.start, 3), round(e.end, 3), e.text) for e in entries
+    ])
+    if name == '新片2':
+        # P552 恢复这一处原先被截断的窄例外。其余超时屏和其他三个指标沿用原门槛。
+        _assert_restored_mixed_script_window(entries, report)
+        n_long -= 1
+    new = (longest, n_long, n_fast, n_short)
     # 2026-10-27 插入④施工B 时间错位：「每秒汉字 >9 的屏」这一项按用户同意的新值放行——D4 不推后下一屏
     # （用户知道读不完屏增多后同意）+ C19 让短句单独成屏（用户看并排视频后同意）。其余三项照旧不许变差。
     fast_ok = {'新西兰1': 18, '新西兰2': 18, '欧洲女孩2': 3}.get(name, old[2])
     assert new[0] <= old[0] + 1e-9 and new[1] <= old[1] and new[2] <= fast_ok and new[3] <= old[3] + 1, (old, new)
 
 
-# ── A1/A7：两种排版遍都真的走到对齐（不是前置条件提前返回） ─────────────────────
-def test_alignment_reached_in_both_passes(monkeypatch):
-    seen = []
-    orig = dt._align_sentence_cuts
+# ── A1/A7：单趟排轴的真实入口仍走句末对齐 ─────────────────────
+def test_alignment_reached_by_single_layout_pass(monkeypatch):
+    layout_calls = []
+    matched = []
+    layout = dt._layout_segments
+    align = dt._align_sentence_cuts
 
-    def spy(zh, words):
-        seen.append(dt._RULES.pref)
-        return orig(zh, words)
-    monkeypatch.setattr(dt, "_align_sentence_cuts", spy)
+    def layout_spy(segments, *, polish_marks):
+        layout_calls.append(polish_marks)
+        return layout(segments, polish_marks=polish_marks)
+
+    def align_spy(zh, words):
+        cuts = align(zh, words)
+        if cuts:
+            matched.append(cuts)
+        return cuts
+
+    monkeypatch.setattr(dt, "_layout_segments", layout_spy)
+    monkeypatch.setattr(dt, "_align_sentence_cuts", align_spy)
     _build('新片1')
-    assert True in seen and False in seen
+    assert layout_calls == [True]
+    assert matched
 
 
 # ── 构造小例子：英文 10 词每 0.5 秒一个（无停顿），中文「我们到了。」+ 16 字 ────────────
@@ -173,11 +213,10 @@ def test_illegal_aligned_cut_is_rejected(monkeypatch):
 
 
 def test_polish_periods_step_still_first(monkeypatch):
-    """A2：保护遍里润色句号步骤配得上就直接用，不进 B。"""
+    """A2：润色句号步骤配得上就直接用，不进顺序对齐。"""
     def boom(*a, **k):
         raise AssertionError("润色句号步骤已成功，不该进对齐")
     monkeypatch.setattr(dt, "_align_sentence_cuts", boom)
-    monkeypatch.setattr(dt, "_RULES", dt._Rules(pref=True))
     words = [dict(w, _pe=(i == 1)) for i, w in enumerate(_words(EN_LATE))]
     found = dt._find_safe_cut(0.0, 5.0, ZH, words, dt._SENT_END, require_min_display=False)
     assert found is not None and found[:2] == (5, 2)

@@ -442,7 +442,6 @@ def _config_hash(cfg: dict) -> str:
         _output_mode = "burn" if cfg.get("burn", True) else "srt"
     relevant = {
         "model": cfg.get("model", ""),
-        "contextAware": cfg.get("contextAware", False),
         "subtitles": cfg.get("subtitles", ""),
         "burn": cfg.get("burn", False),
         "outputMode": _output_mode,

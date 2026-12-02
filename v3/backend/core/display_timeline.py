@@ -10,23 +10,12 @@
 
 本模块把那个位置补上，并且只有它一个。
 
-流程（G12 第三批 B 收尾定稿）
-----------------------------
-    翻译后 segments（zh 可能缺句末标点）
-      │
-      ├─ 刀①  AI 断句            既有，在 sentence_splitter（P470：只删了标点时正文取原文）
-      │
-      ▼
-    build_display_timeline()
-      ├─ 内部句号（P469）        中文缺句末标点、英文原文表明已说完 → 只在内存里补“。”
-      ├─ 刀③  拆屏               句末一定拆；逗号处只在两行放不下或超 7 秒时拆
-      │                          译文切点 → 附近真实原词边界 → 验证合法才切（R-11）
-      │                          不许切出「完整句 + 另一句半截」（P466）
-      ├─ 时间修复               收紧重叠 → 空档补到 0.84 → 合并短屏（不拼坏句子）
-      │                          → 合并后重拆 → 7 秒封顶 → 补阅读时间 → 向下一屏借时
-      ├─ 混接屏记账             仍是「完整句 + 半截」的屏进质量摘要（U5）
-      └─ 刀②  最终排版          换行（16 单位）+ 标点渲染（P471），见 `_decorate`
-      │
+流程（P552 一行一屏）
+--------------------
+    翻译后 segments → AI 原块校验 / 句末优先对齐
+      → 源头一行切分（自然缝优先，>20 字可用中文词缝）
+      → 时间补救、短屏合并、平衡重拆、封顶
+      → 单行标点渲染、质量记账
       ▼
     list[DisplayEntry]  ← frozen，造出来就改不动
       │
@@ -50,27 +39,31 @@ import functools
 import logging
 import re
 import unicodedata
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field, fields
+from itertools import accumulate, pairwise
 
+from backend.core.refined_alignment import (
+    HANGUL, align_opcodes, aligned_token_indices, has_unspaced_script, korean_words_joined,
+    owned_source_tokens, source_token_spans)
 from backend.core.sentence_groups import _is_suspicious_period
+from backend.core.sound_map import _merge_voice_intervals
 
 _log = logging.getLogger(__name__)
 
 # ── 产品数值 ────────────────────────────────────────────────────
 MIN_DISPLAY_S = 0.84   # 最短显示的**补救目标**；补救用尽仍不足的照常交付并记账（P468）
 MAX_DISPLAY_S = 7.00   # 每屏最长 7 秒；只有一个窄例外：_long_screen_allowed 放行的屏（贴 long_ok 标签，写出器放行）
-MAX_ZH_CHARS = 16      # **只剩一个用途**：sentence_splitter 判断「这句长到要不要调 AI 断句」。
-                       # 它不再是换行门槛。G12 第三批 B（排版 §13.1）20 → 16：两部片实测
-                       # 「两个汉字中间换行」的屏 71 → 26。
-LINE_MAX_HAN = 16      # 切点梯子的一行上限：16 个汉字（用户 2026-10-12 定；排版阶段仍用下面的字宽）
-LINE_MAX_UNITS = 16.0  # 每行上限，按渲染后的最终文字计数（`_reading_units`）
-READING_CPS = 9.0      # 阅读速度上限（奈飞简中成人节目口径：每秒 9 单位）
-READING_CPS_RESCUE = 10.0   # 切点梯子的第 4 级（最后一级）：前三级都切不开时，读速上限放宽到这个数再试一次
+MAX_ZH_CHARS = 16      # sentence_splitter 的 AI 断句触发门槛；保持接口不变
+LINE_MAX_HAN = 16      # 单屏目标：汉字个数，不含标点、英文、数字
+READING_CPS = 9.0      # 每秒最多 9 个汉字
+READING_CPS_RESCUE = 10.0  # 超过 20 字且常规读速切不开时的兜底上限
 
 _SRT_QUANTUM = 0.001   # SRT 时间戳精度 1 毫秒
 _ASS_QUANTUM = 0.01    # ASS 时间戳精度 10 毫秒
 
 _LONG_SILENCE_S = 2.00   # 长静音门槛；合并不得跨越它（否则字幕会被拉过静音区）
+_VOCAL_TAIL_PAD_S = 0.4  # P574：人声结束后留一点显示时间
 _MERGE_JOINER = " "      # 合并两条字幕时的连接符
 SPLIT_MARK = "\x1f"      # AI 断句的断点记号（P475），**只在这里定义**。观众看不到：Python 把它当空白
                          # （isspace / strip / split 都认），按空白处理的断行逻辑原样生效；`_render_line` 第一步删掉。
@@ -117,21 +110,98 @@ _TRUST_WORD_MAX_S = 2.0      # 与 sound_map._GAP_MINIMUM 同一个数
 _TRUST_GAP_MAX_S = 2.0
 _NARROW_CAP_S = 30.0
 _FRAGMENT_UNITS = 6
-# §12 一行优先（交接-第28件 第 2 节；决定 3）：可拆可不拆的那一刀，每块 ≥1 秒、≤7 字/秒
-_PREF_PIECE_MIN_S = 1.0
-_PREF_PIECE_MAX_CPS = 7.0
-_PREF_GUARD_ROUNDS = 8       # 新出现短屏 / 快屏就撤回邻屏那一刀，最多重排 8 轮
 _FILLER_MAX_UNITS = 4        # ≤4 字（语气词、短回应）才按现行做法并进邻句（决定 4「语气词 A」）
-# 规则 C / D：两个汉字之间换行——只在分词工具切出的词缝上；虚词不和它抓住的词分开；新短语开头优先
+# 中文词缝：虚词不和它抓住的词分开；新短语开头优先
 _NO_BREAK_AFTER = ("给", "把", "跟", "在", "被", "对", "向", "往", "从", "为", "让", "和", "与", "比",
                    "能", "会", "要", "想", "可以", "应该", "很", "最", "太", "非常",
                    "这", "那", "这个", "那个")
 _NO_BREAK_BEFORE = frozenset("的了着过们吗呢吧啊呀得地")
 _PHRASE_HEAD_TAGS = ("p", "d", "c", "v", "t", "vn", "ad")
-# §13.2 三行屏：从已有的换行里挑一处拆成两屏（AI 记号 > 标点 > 汉字中间；插入④ C3′ 与切点梯子同一顺序）
-_THREE_LINE_SKIP = _POLISH_HAN_SKIP   # 同一套「不算字」的符号
-_THREE_LINE_RANK = {"AI标记": 0, "标点": 1, "汉字中间": 2, "其他": 3}
-_TITLE_OPENERS = frozenset("《「『（(“‘【")
+
+
+_JIEBA = None
+_JIEBA_FAILED = False
+
+
+def _jieba():
+    """分词工具 jieba，首次用时加载；加载失败只记一次日志，以后都不再用（排版 §14.3）。"""
+    global _JIEBA
+    if _JIEBA is None and not _JIEBA_FAILED:
+        try:
+            import jieba
+            jieba.setLogLevel(logging.ERROR)
+            _JIEBA = jieba
+        except Exception as exc:  # noqa: BLE001  加载失败则只尝试自然断点
+            _jieba_failed(exc)
+    return _JIEBA
+
+
+def _jieba_failed(exc) -> None:
+    """分词工具不可用时只用自然缝；不能安全拆开的长屏保留并记账。"""
+    global _JIEBA, _JIEBA_FAILED
+    _JIEBA = None
+    if not _JIEBA_FAILED:
+        _log.warning("分词工具不可用，排轴只尝试自然断点：%r", exc)
+    _JIEBA_FAILED = True
+    _jieba_bounds.cache_clear()
+    _jieba_tokens.cache_clear()
+    _pos_tags.cache_clear()
+
+
+@functools.lru_cache(maxsize=None)
+def _jieba_bounds(text: str) -> frozenset:
+    """分词工具切出的词缝位置。词典在第一次分词时才加载，出错也退回（确认轮外审）。"""
+    jb = _jieba()
+    if jb is None:
+        return frozenset()
+    bounds, pos = set(), 0
+    try:
+        for word in jb.cut(text):
+            pos += len(word)
+            bounds.add(pos)
+    except Exception as exc:  # noqa: BLE001
+        _jieba_failed(exc)
+        return frozenset()
+    return frozenset(bounds)
+
+
+@functools.lru_cache(maxsize=None)
+def _jieba_tokens(text: str) -> tuple:
+    if _jieba() is None:
+        return ()
+    try:
+        return tuple(_jieba().cut(text))
+    except Exception as exc:  # noqa: BLE001
+        _jieba_failed(exc)
+        return ()
+
+
+@functools.lru_cache(maxsize=None)
+def _pos_tags(text: str) -> dict:
+    """每个词开头位置的词性；标注出错时退回（不给优先级，不会断到禁止的位置）。"""
+    if _jieba() is None:
+        return {}
+    starts, pos = {}, 0
+    try:
+        import jieba.posseg as posseg
+        for word, flag in posseg.cut(text):
+            starts[pos] = flag
+            pos += len(word)
+    except Exception as exc:  # noqa: BLE001
+        _jieba_failed(exc)
+        return {}
+    return starts
+
+
+def _phrase_head_tier(text: str, k: int) -> int:
+    tag = _pos_tags(text).get(k, "")
+    return 6 if tag[:2] in _PHRASE_HEAD_TAGS or tag[:1] in ("p", "d", "c", "v", "t") else 7
+
+
+def _left_ends_with_no_break_word(left: str) -> bool:
+    """断点左边最后一个词（按分词工具的整词比：「机会」不算「会」）在「不许换行」名单里。"""
+    tokens = _jieba_tokens(left)
+    return bool(tokens) and tokens[-1] in _NO_BREAK_AFTER
 
 
 class DisplayTimelineError(ValueError):
@@ -156,23 +226,6 @@ class DisplayEntry:
     """G12 第三批 B（改动 4）：7 秒窄例外放行的屏。只有这种屏允许超过 7 秒，自检认它。"""
 
 
-@dataclass(frozen=True)
-class _Rules:
-    """这一趟排版用哪一套规则。
-
-    ``pref=False``：第一部分（改动 1–4）的基准排版——只给「一行优先」的守卫循环做对照，
-    看新排版里哪些短屏、快屏是**新出现**的。``block``：守卫循环拉黑的屏开始时间，
-    落在这些时间的那一段不做「一行优先」的拆分。
-    """
-
-    pref: bool = True
-    block: frozenset = frozenset()
-
-
-_RULES = _Rules()
-"""当前这一趟的规则。只在 ``build_display_timeline`` 里切换，结束时恢复。"""
-
-
 @dataclass
 class TimelineReport:
     """质量摘要素材。只含条数、序号、时间点，**不含字幕正文**。"""
@@ -184,12 +237,6 @@ class TimelineReport:
     mapping_failed_splits: int = 0
     no_safe_boundary_splits: int = 0
     single_word_over_max: int = 0
-    over_two_lines: list[tuple[int, float, int]] = field(default_factory=list)
-    """(条目序号, 开始时间, 实际行数) —— 渲染后仍超过两行的条目。
-
-    合同 A3 的兜底：拆屏尽力了，但 R-11 禁止硬切——真找不到合法原词边界时
-    整条不拆，于是仍可能折出三行。**这些条目照常交付，但不得静默交付。**"""
-
     capped_no_legal_cut: list[tuple[int, float, float]] = field(default_factory=list)
     """(条目序号, 开始时间, 原始跨度) —— 切不动且被 7 秒封顶的条目。
 
@@ -203,7 +250,7 @@ class TimelineReport:
     以前整条交付、一个数都不记。"""
 
     ai_cut_sources: dict = field(default_factory=dict)
-    """插入④ 施工 B R8：AI 每一刀的时间从哪来 —— 原词 / 润色换回 / 程序猜，以及整句退回的句数。"""
+    """已定位切点的来源、未命中原因，以及退回本地排版的句数。"""
 
     unsplit_wide_screens: list[tuple[float, int, float]] = field(default_factory=list)
     """(开始秒, 汉字数, 每秒汉字) —— 切点梯子试过、所有级都切不开，保持一行的屏（汉字口径，2026-10-13 起；
@@ -212,66 +259,69 @@ class TimelineReport:
 
 # ── 对外：唯一入口 ──────────────────────────────────────────────
 
-def build_display_timeline(segments, *, report: TimelineReport | None = None):
-    """把翻译后的 segments 变成唯一的最终显示时间表。
-
-    这是整个流程里**唯一**允许决定「这条字幕从几秒显示到几秒」的地方。
-    三个写出器只读它的返回值，一个字都不许改。
-
-    G12 第三批 B（排版 §12 第 1 步第 5 条，守卫）：先按第一部分（改动 1–4）排一遍当基准；
-    再按全部规则排。新排版里**新出现**的不到 0.84 秒或读得太快的屏，把它前后邻屏
-    拉黑——那一段不做「一行优先」的拆分——重排，最多 8 轮。
-    """
-    global _RULES
-    rep = report if report is not None else TimelineReport()
-    saved = _RULES
-    try:
-        baseline, _ = _layout_pass(segments, _Rules(pref=False))
-        now_short = {round(e.start, 2) for e in baseline
-                     if e.end - e.start < MIN_DISPLAY_S - 1e-6}
-        now_fast = {e.text for e in baseline if _entry_too_fast(e)}
-        block: set = set()
-        for _round in range(_PREF_GUARD_ROUNDS):
-            entries, pass_rep, drafts, _ai_spans = _layout_pass_full(
-                segments, _Rules(pref=True, block=frozenset(block)))
-            bad = [i for i, e in enumerate(entries)
-                   if (e.end - e.start < MIN_DISPLAY_S - 1e-6 and round(e.start, 2) not in now_short)
-                   or (_entry_too_fast(e) and e.text not in now_fast)]
-            if not bad:
-                break
-            for i in bad:
-                for j in (i - 1, i + 1):
-                    if 0 <= j < len(entries):
-                        block.add(entries[j].start)
-                        block.update(round(b.start, 3) for b in baseline
-                                     if b.start - 0.5 <= entries[j].start <= b.end)
-    finally:
-        _RULES = saved
-    for f in fields(TimelineReport):
-        setattr(rep, f.name, getattr(pass_rep, f.name))
-    # 碰到 AI 句的屏已经是一行（D17），`_rework_double_line_screens` 只改两行屏，碰不到它们
-    entries = _no_double_line(_rework_double_line_screens(entries, drafts, rep))
+def build_display_timeline(segments, *, report: TimelineReport | None = None, sound_map=None):
+    """单趟生成一行一屏时间表；真实词对位、时间补救、最终渲染各只走一套。"""
+    rep = TimelineReport()
+    segs = _layout_segments(segments, polish_marks=True)
+    voice = _voice_intervals_or_none(sound_map)
+    drafts, ai_spans = [], []
+    prev_closes_mid = False
+    for index, (seg, zh) in enumerate(zip(segs, _internal_zh_texts(segs))):
+        made = None
+        numbered = getattr(seg, "ai_cut_ids", None) is not None
+        if SPLIT_MARK in zh and (numbered or getattr(seg, "ai_cut_words", None) is not None):
+            if numbered:
+                next_seg_start = float(segs[index + 1].start) if index + 1 < len(segs) else float("inf")
+                made = _numbered_sentence_drafts(seg, zh, rep, voice, next_seg_start)
+            else:
+                made = _ai_sentence_drafts(seg, zh, rep)
+            if made is None:
+                zh = zh.replace(SPLIT_MARK, "")
+            else:
+                checked = []
+                for a, b, text, words in made:
+                    if words and isinstance(words[-1], dict) and _ends_sentence(text):
+                        words[-1]["_source_sentence_end"] = True
+                    cap = _NARROW_CAP_S if _long_screen_allowed(words, text) else MAX_DISPLAY_S
+                    if _han_count(text) <= 18 and b - a <= cap:
+                        ai_spans.append((a, b, text))
+                        checked.append((a, b, text, words))
+                    else:
+                        checked.extend(_split_to_fit(a, b, text, words, rep,
+                            opens_mid=prev_closes_mid, closes_mid=not _ends_sentence(text)))
+                    prev_closes_mid = not _ends_sentence(text)
+                made = checked
+        if made is None:
+            made = _segment_to_drafts(seg, zh, rep, opens_mid=prev_closes_mid)
+        drafts.extend(made)
+        prev_closes_mid = not _ends_sentence(zh)
+    drafts, vocal_tails = _end_when_speech_ends(drafts, voice or ())
+    drafts = _repair_times(drafts, rep, ai_spans, vocal_tails=vocal_tails)
+    entries = []
+    for i, (start, end, text, words) in enumerate(drafts):
+        if not _screen_ok(text, _row_opens_mid(drafts, i), _row_closes_mid(drafts[i])):
+            rep.half_sentence_screens.append((i + 1, round(start, 3)))
+        rendered = _render_line(text)
+        if _ladder_needed(rendered, start, end):
+            row = (start, _han_count(rendered), _han_speed(start, end, rendered))
+            rep.unsplit_wide_screens.append(row)
+            _log.info("一行排轴：第 %.2f 秒起仍未能拆开（%d 个汉字，每秒 %.2f 个）", *row)
+        entries.append(DisplayEntry(start, end, rendered,
+            long_ok=(end - start > MAX_DISPLAY_S + 1e-6 and _long_screen_allowed(words, text))))
     if rep.ai_cut_sources:
-        _log.info("AI 刀定时间：%s", "，".join(f"{k} {v}" for k, v in rep.ai_cut_sources.items()))
-    for i, e in enumerate(entries, 1):
-        if e.long_ok:
-            _log.info("排版 7 秒窄例外：第 %d 屏（%.2f 秒起）显示 %.2f 秒——词时间可信，"
-                      "每个逗号切下去都会切出不足 6 字的一段", i, e.start, e.end - e.start)
+        _log.info("AI 刀定时间：%s", rep.ai_cut_sources)
+    for i, entry in enumerate(entries, 1):
+        if entry.long_ok:
+            _log.info("排版 7 秒窄例外：第 %d 屏（%.2f 秒起）显示 %.2f 秒", i, entry.start, entry.end - entry.start)
+    if report is not None:
+        for f in fields(TimelineReport):
+            setattr(report, f.name, getattr(rep, f.name))
     return entries
 
 
-def _entry_too_fast(entry) -> bool:
-    dur = entry.end - entry.start
-    return dur > 0 and _reading_units(entry.text.replace("\n", "")) / dur > READING_CPS + 1e-9
-
-
-# ── V5：两行屏事后处理（问题 1、2 定稿规则第 2 版）─────────────────
-# 排好版之后，每个"一屏两行"的屏按下面的规则重新决定：拆成两屏（各一行），
-# 或并成一行，或原样保留两行。只改两行屏；单行屏一个字不动。
+# ── 一行切分共用工具 ──────────────────────────────────────────
 
 _SPLIT_PUNCT = "，,、；;：:。！？!?…"
-_PAUSE_SPLIT_S = 0.30      # 说话人在原换行处停顿 ≥0.30 秒，就值得拆成两屏
-_ONE_LINE_MAX_UNITS = 24   # 并成一行最宽 24 单位
 
 
 def _units(text: str) -> float:
@@ -290,94 +340,20 @@ def _join_breaks(text: str) -> str:
     return re.sub(r" ?\n", fix, text).strip()
 
 
-def _one_line(text: str) -> str:
-    return _join_breaks(_render_line(text))
-
-
 def _segment_cuts(text: str):
-    """把屏文字压平（去换行），返回 (压平文字, 可切位置列表)：标点后、汉字后的空格处。"""
-    flat, cuts = "", set()
-    for ch in text:
-        if ch == "\n":
-            if flat:
-                cuts.add(len(flat))
-            continue
-        flat += ch
-        if ch == SPLIT_MARK and len(flat) - 1 in cuts:
-            # 插入④ C6′：AI 记号紧贴在标点后面——和原换行（`_wrap_break_positions`）一样把这一刀记在记号后面，
-            # 否则「两行屏在原换行处拆」会把同一刀当成两个位置而放弃拆
-            cuts.discard(len(flat) - 1)
-            cuts.add(len(flat))
-        elif ch in _SPLIT_PUNCT:
-            cuts.add(len(flat))
-        elif ch.isspace() and len(flat) > 1 and _is_han(flat[-2]):
-            cuts.add(len(flat))
-    # P533：数字内部要看到右边那个字才能判，所以压平后统一排除（原换行落在「10:|25」的也一并排除）
-    return flat, sorted(c for c in cuts if 0 < c < len(flat) and flat[c:].strip() and flat[:c].strip()
-                        and not _cut_forbidden(flat, c))
-
-
-def _original_break(text: str, flat: str):
-    """程序原来的换行落在压平文字的哪个位置；没有则 None。"""
+    """返回压平后的文字与自然小句缝，数字内部与双破折号中间不切。"""
     if "\n" in text:
-        p = len(text[:text.index("\n")].replace("\n", ""))
-        while p < len(flat) and flat[p] == SPLIT_MARK:   # 插入④ C6′：紧贴的记号算同一刀，和 `_segment_cuts` 同一个数
-            p += 1
-        return p
-    _lines, breaks = _wrap_break_positions(flat)
-    return breaks[0][0] if breaks else None
-
-
-def _split_time(start, end, flat, words, p, *, pause=False,
-                min_units=None, cps=READING_CPS, best=False, han=False, long_with_mark=False):
-    """在压平文字第 p 位拆成两屏，返回 (第二屏开始时间, 延后秒数)；拆不了返回 None。
-
-    pause=False：左右各 ≥5 字。pause=True：左右各 ≥3 字，且切点处说话人停了 ≥0.30 秒
-    （宁可晚、不要早：停顿词不得比按比例估的位置早 2 个词以上）。
-    切点梯子用的三个参数，默认值保持原行为：``min_units`` 覆盖每块最少字数；``cps`` 读速上限；
-    ``best=True`` 不是「找到第一个合格的就返回」，而是枚举全部（切点锚词 × 延后）取「两块里较快那块
-    读速最低」的（平手取延后更小、第二屏开始更早的），并额外要求每屏 ≤ ``MAX_DISPLAY_S``。
-    ``han=True``（切点梯子用）：块的大小、上下限、读速一律按汉字口径（`_han_count`、`_han_speed`）；
-    默认 False 是旧字宽口径，排版阶段的老调用者不变。
-    ``long_with_mark=True``（切点梯子 C13 用）：还带 AI 记号的那一块可以先超过 16 个汉字和 7 秒，
-    由调用方接着在剩下的记号上再切。"""
-    left, right = flat[:p].strip(), flat[p:].strip()
-    n = len(words)
-    if n < 2:                                  # 未翻译/翻译失败的屏没有词表：没有可对位的原词，不拆
-        return None
-    size = _han_count if han else _units
-    speed = _han_speed if han else _screen_reading_speed
-    def deferred(part):                       # 这一块留给下一刀切，先不按一屏的上限判
-        return long_with_mark and SPLIT_MARK in part and size(part) > LINE_MAX_HAN
-    if not left or not right or any(size(x) > LINE_MAX_HAN and not deferred(x) for x in (left, right)):
-        return None
-    if min(size(left), size(right)) < (min_units if min_units is not None else (3 if pause else 5)):
-        return None
-    chosen = None
-    for ignore_ws in (False, True):
-        base = _ratio_index(flat, p, n, ignore_whitespace=ignore_ws)
-        indices = (range(max(1, base - 1), min(n - 1, base + 2) + 1) if pause
-                   else _anchor_indices(words, base))
-        for idx in indices:
-            cut = _legal_cut(start, end, flat, words, p, idx, False, None)
-            if cut is None:
-                continue
-            if pause and cut[3] - cut[2] < _PAUSE_SPLIT_S - 1e-9:
-                continue
-            for delay in (0.0, 0.1, 0.2, 0.3):
-                second = cut[3] + delay
-                lt, rt = second - start, end - second
-                if lt >= MIN_DISPLAY_S and rt >= MIN_DISPLAY_S \
-                        and speed(start, second, left) <= cps \
-                        and speed(second, end, right) <= cps:
-                    if not best:
-                        return second, delay
-                    if (lt > MAX_DISPLAY_S and not deferred(left)) or (rt > MAX_DISPLAY_S and not deferred(right)):
-                        continue
-                    key = (max(speed(start, second, left), speed(second, end, right)), delay, second)
-                    if chosen is None or key < chosen[0]:
-                        chosen = (key, (second, delay))
-    return chosen[1] if chosen else None
+        text = _join_breaks(text)
+    cuts = set()
+    for i, ch in enumerate(text):
+        if ch in _SPLIT_PUNCT or ch == SPLIT_MARK or (ch.isspace() and
+                ((i and _is_han(text[i - 1])) or (i + 1 < len(text) and _is_han(text[i + 1])))):
+            p = _cut_position(text, i + 1)
+            while p < len(text) and text[p].isspace():
+                p += 1
+            if 0 < p < len(text) and text[:p].strip() and text[p:].strip() and not _cut_forbidden(text, p):
+                cuts.add(p)
+    return text, sorted(cuts)
 
 
 def _sentences_of(text: str):
@@ -412,16 +388,6 @@ def _cut_pieces(flat, p, opens_mid, closes_mid):
     return left, right, _piece_ok(left, opens_mid, seam_mid) and _piece_ok(right, seam_mid, closes_mid)
 
 
-# ── 切点梯子（用户 2026-10-12 定）──────────────────────────────────
-# 并成一行后汉字>16 或每秒汉字>9 的屏，试着切成两屏（各一行）。只在这一屏自己的 [开始, 结束] 内切，
-# 邻居屏一个字不动。每块 ≤16，只切两屏（一分为二，不递归）。依次试，前一级成功就停：
-#   第 1 级 自然切点（标点、汉字后空格），每块 ≥5 个汉字
-#   第 2 级 自然切点，每块 ≥3 个汉字
-#   第 3 级 自然切点 + 词缝（分词工具认的汉字之间的缝），每块 ≥5 个汉字
-#   第 4 级 同第 3 级，读速上限换成 READING_CPS_RESCUE
-# 每一刀的合法性（≥0.84 秒、≤7 秒、读速、词时间不重叠、不拼半句）由 `_split_time(best=True)` 与
-# `_cut_pieces` 判；两块是一起判的，一块不行整刀不成立。
-
 def _han_count(text: str) -> int:
     """汉字口径（用户 2026-10-12 定）：字数 = 中文汉字个数；标点、空格、英文字母、数字、换行都不算。"""
     return sum(1 for ch in text if _is_han(ch))
@@ -440,46 +406,16 @@ def _ladder_needed(text: str, start, end) -> bool:
 
 
 def _screen_reading_speed(start, end, text) -> float:
-    """旧口径（字宽）的读速：屏上原样文字、空格照算。**不在切点梯子里用**，只给梯子之前的排版阶段
-    （`_split_time` 默认模式）和旧测试的违规检查用。
-    **别的各自有自己口径的**：`_entry_too_fast`、`_rework_double_line_screen` 里的 `ok_one` 与
-    `read_units`、`_reads_too_fast`、合并与借时间阶段的判断。"""
+    """旧测试的字宽读速工具；生产一行规矩使用 _han_speed。"""
     dur = end - start
     return _units(text) / dur if dur > 0 else 0.0
 
 
 def _cut_ladder(start, end, text, words, opens_mid, closes_mid):
-    """切点梯子：返回 [(开始, 结束, 文字), ...]（两屏或更多）；所有办法都切不开返回 None（保持一行）。
-
-    插入④ C6″/C13（用户 2026-10-24 看片定）：这一屏里有 AI 记号（不紧贴标点的那种）时，**先试 AI 那一刀**——
-    ① AI 记号上能切就切；② 不合法 → 取离 AI 记号最近的合法刀（标点、词缝都算）；
-    ③ 两块都放不下 16 个汉字时，允许还带记号的那一块先超长，再对它用同样办法切（需要三屏以上）。
-    都不行、或没有 AI 记号，才走下面原来的四级梯子（C7：没有 Key 的用户行为不变）。"""
-    flat, cuts = _segment_cuts(text)
-    natural = [p for p in cuts if _cut_pieces(flat, p, opens_mid, closes_mid)[2]]
-    seams = [p for p in sorted(_jieba_bounds(flat))
-             if 0 < p < len(flat) and p not in cuts and _is_han(flat[p - 1]) and _is_han(flat[p])
-             and _cut_pieces(flat, p, opens_mid, closes_mid)[2]]
-    levels = [(natural, 5, READING_CPS), (natural, 3, READING_CPS), (natural + seams, 5, READING_CPS),
-              (natural + seams, 5, READING_CPS_RESCUE)]
-    # ⑦.5 #4：紧跟英文词 / 数字 / 「——」的记号不在 `_segment_cuts` 的候选里（它只认汉字后的空白），这里补上
-    after_mark = [p for p in range(1, len(flat)) if flat[p - 1] == SPLIT_MARK and p not in cuts
-                  and flat[:p].strip() and flat[p:].strip() and not _cut_forbidden(flat, p)
-                  and _cut_pieces(flat, p, opens_mid, closes_mid)[2]]
-    marks = [p for p in natural + after_mark
-             if flat[p - 1] == SPLIT_MARK and _visible_before(flat, p) not in _SPLIT_PUNCT]
-    if marks:
-        found = (_ladder_pick(start, end, flat, words, [(marks, f, c) for _, f, c in levels])
-                 or _ladder_pick(start, end, flat, words, [(natural + seams, f, c) for _, f, c in levels],
-                                 near=marks))
-        if found:
-            return _ladder_two(start, end, flat, found)
-        found = _ladder_pick(start, end, flat, words, [(marks, f, c) for _, f, c in levels], long_with_mark=True)
-        pieces = found and _ladder_more(start, end, flat, words, found, opens_mid, closes_mid)
-        if pieces:
-            return pieces
-    found = _ladder_pick(start, end, flat, words, levels)
-    return _ladder_two(start, end, flat, found) if found else None
+    """旧内部入口的薄包装；源头与测试共用同一套切分，没有事后第二套梯子。"""
+    parts = _split_to_fit(start, end, text, words, TimelineReport(),
+                          opens_mid=opens_mid, closes_mid=closes_mid)
+    return [(a, b, _render_line(t)) for a, b, t, _ in parts] if len(parts) > 1 else None
 
 
 def _visible_before(flat, p):
@@ -490,111 +426,6 @@ def _visible_before(flat, p):
     return flat[q] if q >= 0 else ""
 
 
-def _ladder_pick(start, end, flat, words, levels, *, near=None, long_with_mark=False):
-    """按级试：每级在候选里挑「两块里较快那块读速最低」的一刀（``near`` 给了就先比离 AI 记号的远近）；
-    前一级挑到就停。返回 (切点, 第二屏开始, 延后秒数) 或 None。"""
-    for candidates, floor, cps in levels:
-        best = None
-        for p in candidates:
-            found = _split_time(start, end, flat, words, p, min_units=floor, cps=cps, best=True, han=True,
-                                long_with_mark=long_with_mark)
-            if found is None:
-                continue
-            second, delay = found
-            left, right = flat[:p].strip(), flat[p:].strip()
-            key = (min(abs(p - m) for m in near) if near else 0,
-                   max(_han_speed(start, second, left), _han_speed(second, end, right)), p, delay)
-            if best is None or key < best[0]:
-                best = (key, p, second, delay)
-        if best is not None:
-            return best[1:]
-    return None
-
-
-def _ladder_two(start, end, flat, found):
-    p, second, _delay = found
-    return [(start, second, _render_line(flat[:p].strip())), (second, end, _render_line(flat[p:].strip()))]
-
-
-def _ladder_more(start, end, flat, words, found, opens_mid, closes_mid):
-    """C13：第一刀切完，还超过 16 个汉字（一定还带记号）的那一块再交给梯子；有一块切不开就整条作罢。"""
-    p, second, delay = found
-    left, right = flat[:p].strip(), flat[p:].strip()
-    seam_mid = not _ends_sentence(left)
-    right_start = second - delay
-    halves = [(start, second, left, [w for w in words if float(_word_start(w)) < right_start - 1e-9],
-               opens_mid, seam_mid),
-              (second, end, right, [w for w in words if float(_word_start(w)) >= right_start - 1e-9],
-               seam_mid, closes_mid)]
-    out = []
-    for a, b, part, ws, om, cm in halves:
-        if _han_count(part) <= LINE_MAX_HAN:
-            out.append((a, b, _render_line(part)))
-            continue
-        sub = _cut_ladder(a, b, part, ws, om, cm)
-        if sub is None:
-            return None
-        out.extend(sub)
-    return out
-
-
-def _rework_double_line_screen(entry, start, end, text, words, opens_mid, closes_mid):
-    """决定一个两行屏的去向：返回 [(开始, 结束, 文字), ...]（1 或 2 屏）。永不返回两行。"""
-    flat, cuts = _segment_cuts(text)
-    lines = entry.text.split("\n")
-    u1 = _units(lines[0])
-    u2 = _units(lines[1]) if len(lines) > 1 else 99
-    one = _one_line(text)
-    width, dur = _units(one), entry.end - entry.start
-    pieces_n = len(cuts) + 1
-    ok_one = dur > 0 and width / dur <= READING_CPS + 1e-9 and width <= _ONE_LINE_MAX_UNITS
-    p0 = _original_break(text, flat)
-
-    def cut_ok(p):
-        return _cut_pieces(flat, p, opens_mid, closes_mid)
-
-    def split_at_original_break():
-        # 只在程序原来的换行位置拆，不自己另选位置
-        if p0 not in cuts:
-            return None
-        left, right, ok = cut_ok(p0)
-        if not ok:
-            return None
-        r = _split_time(start, end, flat, words, p0)
-        return None if r is None else [(entry.start, r[0], _render_line(left)),
-                                       (r[0], entry.end, _render_line(right))]
-
-    if min(u1, u2) <= 5:
-        if ok_one:                                    # 一边≤5字：并成一行；但原换行处停顿够长就拆
-            if p0 in cuts:
-                left, right, ok = cut_ok(p0)
-                r = _split_time(start, end, flat, words, p0, pause=True) if ok else None
-                if r:
-                    return [(entry.start, r[0], _render_line(left)), (r[0], entry.end, _render_line(right))]
-            return [(entry.start, entry.end, one)]
-    else:
-        # 宽>20，或宽≤20 但小段≥3：先试在原换行处拆成两屏
-        split = split_at_original_break() if (width > 20 or pieces_n >= 3) else None
-        if split:
-            return split
-        if width <= 20 and ok_one:                    # 宽≤20：拆不了就并成一行
-            return [(entry.start, entry.end, one)]
-    # 兜底（两行没处理掉）：无标点时在原换行处拆；否则 24 字内且读得过来就并成一行
-    if p0 is not None:
-        left, right = flat[:p0].strip(), flat[p0:].strip()
-        seam_mid = not _ends_sentence(left)
-        if left and right and _piece_ok(left, opens_mid, seam_mid) \
-                and _piece_ok(right, seam_mid, closes_mid):
-            r = _split_time(start, end, flat, words, p0)
-            if r:
-                return [(entry.start, r[0], _render_line(left)), (r[0], entry.end, _render_line(right))]
-    read_units = _units(entry.text.replace("\n", ""))   # 并行时加的空格不用读，不算进读速
-    if width <= _ONE_LINE_MAX_UNITS and dur > 0 and read_units / dur <= READING_CPS + 1e-9:
-        return [(entry.start, entry.end, one)]
-    # 永不双行（用户 2026-10-12 定）：拆不开、读不过来也不留两行，并成一行（例外，由质量检查另记）
-    return [(entry.start, entry.end, one)]
-
-
 def _no_double_line(entries):
     """永不双行的最后一道保险：不管前面哪一步漏了，输出的屏里不许有换行符。"""
     return [e if "\n" not in e.text else DisplayEntry(
@@ -603,143 +434,78 @@ def _no_double_line(entries):
         for e in entries]
 
 
-def _rework_double_line_screens(entries, drafts, report):
-    """把每个两行屏按上面的规则改成两屏/一行/原样；单行屏原样。
-    只剩一屏、但宽>16 或读速>9 的，再交给切点梯子；梯子也切不开的记进 ``report``。"""
-    out = []
-    for i, (entry, draft) in enumerate(zip(entries, drafts)):
-        start, end, text, words = draft
-        if "\n" not in entry.text:
-            out.append(entry)
-            continue
-        opens_mid, closes_mid = _row_opens_mid(drafts, i), _row_closes_mid(draft)
-        result = _rework_double_line_screen(
-            entry, float(start), float(end), text, words, opens_mid, closes_mid)
-        if len(result) == 1 and _ladder_needed(result[0][2], entry.start, entry.end):
-            ladder = _cut_ladder(float(start), float(end), text, words, opens_mid, closes_mid)
-            if ladder is not None:
-                result = ladder
-            else:
-                row = (float(start), _han_count(result[0][2]), _han_speed(entry.start, entry.end, entry.text))
-                _log.info("切点梯子：第 %.2f 秒起的屏所有切法都不合规则，保持一行（%d 个汉字，每秒 %.2f 个）", *row)
-                report.unsplit_wide_screens.append(row)
-        long_ok = entry.long_ok if len(result) == 1 else False
-        out.extend(DisplayEntry(start=a, end=b, text=t, long_ok=long_ok) for a, b, t in result)
-    return out
-
-
-def _layout_pass(segments, rules):
-    """按给定规则整片排一遍，返回 ``(条目, 质量摘要)``。"""
-    entries, rep, _drafts, _ai_spans = _layout_pass_full(segments, rules)
-    return entries, rep
-
-
-def _layout_pass_full(segments, rules):
-    """同 `_layout_pass`，另返回草稿（与条目一一对应）供两行屏事后处理用，
-    以及 AI 切过的句子的时间段（插入④ 施工 B D17：碰到它们的屏不改拆、不重拆）。"""
-    global _RULES
-    _RULES = rules
-    rep = TimelineReport()
-    segs = _layout_segments(segments, polish_marks=rules.pref)
-
-    # 草稿的第 4 位是词表。G12-B 修法 1：它必须一路活到合并之后——
-    # 合并会把两条短屏粘成一条长文本，那时候没有词表就再也找不到合法切点了。
-    drafts: list[tuple[float, float, str, list]] = []
-    ai_spans: list[tuple[float, float]] = []
-    prev_closes_mid = False
-    for seg, zh in zip(segs, _internal_zh_texts(segs)):
-        made = None
-        # 插入④ 施工 B：有 AI 词证据的句子按 AI 的刀切、按词定时间（D1）；定不下来整句退回（D10），
-        # 退回就是这一句不用 AI 的切法——记号一起去掉（R3）。没有词证据的（预拆分）照现在的做法（R2）。
-        if getattr(seg, "ai_cut_words", None) is not None and SPLIT_MARK in zh:
-            made = _ai_sentence_drafts(seg, zh, rep)
-            if made is None:
-                zh = zh.replace(SPLIT_MARK, "")
-            else:
-                ai_spans.append((float(seg.start), float(seg.end)))
-        if made is None:
-            made = _segment_to_drafts(seg, zh, rep, opens_mid=prev_closes_mid)
-        drafts.extend(_end_when_speech_ends(made))
-        prev_closes_mid = not _ends_sentence(zh)
-
-    drafts = _repair_times(drafts, rep, ai_spans)
-
-    entries = []
-    for index, (start, end, text, _words) in enumerate(drafts):
-        if not _screen_ok(text, _row_opens_mid(drafts, index), _row_closes_mid(drafts[index])):
-            rep.half_sentence_screens.append((index + 1, round(start, 3)))
-        # D17 + D18：碰到 AI 句的屏一行显示，不先换行（先换行会吞掉换行处的句号）
-        rendered = (_one_line_screen(text) if _touches(start, end, ai_spans)
-                    else _decorate(text))
-        # 行数只有在这里才是最终的（`_decorate` 之后）。合同 A3：
-        # 超两行照常交付，但必须在质量摘要里可见。
-        line_count = len(rendered.split("\n"))
-        if line_count > 2:
-            rep.over_two_lines.append((index, start, line_count))
-        # ⑦.5 ④：只有满足窄例外的超长屏才放行，自检才能抓住以后封顶漏掉的屏
-        entries.append(DisplayEntry(start=start, end=end, text=rendered,
-                                    long_ok=(end - start > MAX_DISPLAY_S + 1e-6
-                                             and _long_screen_allowed(_words, text))))
-    return entries, rep, drafts, ai_spans
-
-
-def _touches(start, end, spans) -> bool:
-    """这一屏和某个 AI 句的时间有重叠（D17：不能只看屏的开头——合并会拼出「前半程序句 + 后半 AI 句」）。"""
-    return any(start < b - 0.02 and end > a + 0.02 for a, b in spans)
-
-
-def _one_line_screen(text) -> str:
-    """D18：一行显示。原来有标点的地方渲染成一个空格，中文之间不加空格。"""
-    return _render_line(text)
-
-
 def _ai_cut_word_index(words, refined_text, pair):
-    """A2 + D6：这一刀的刀后词是第几个原始识别词。返回 ``(序号, 来源)``；找不到序号是 None。
-
-    先在原始识别词里找挨着的两个词，只能一处；找不到再到润色英文里找，按逐词对齐换回原词。
-    破折号、连字符两边拆开再比（`_en_tokens`）；刀后词必须是一个原词的开头。"""
+    """从唯一的相邻词对或字片段定位原词开头，找不到再从润色文对齐换回。"""
     if pair is None:
         return None, "没写词"
-    a, b = pair
-    raw, owner = [], []
-    for k, w in enumerate(words):
-        for t in _en_tokens(_w_text(w)):
-            raw.append(t)
-            owner.append(k)
+    texts = [_w_text(w) for w in words]
+    characters = any(map(has_unspaced_script, (refined_text, *pair, *texts)))
+    return _match_ai_cut(words, texts, refined_text, pair, characters=characters)
+
+
+def _match_ai_cut(words, texts, refined_text, pair, *, characters):
+    raw, owner = owned_source_tokens(texts, characters=characters)
+    check_time = characters or HANGUL.search(refined_text or "")
+    before, after = ([side] for side in pair)
+    if characters:
+        before, after = ([t for t, _ in source_token_spans(side, characters=True)] for side in pair)
+    if not before or not after:
+        return None, "找不到"
 
     def starts_word(i):
-        return 0 < i < len(raw) and owner[i] != owner[i - 1]
+        if not 0 < i < len(raw):
+            return False
+        distance = owner[i] - owner[i - 1]
+        return distance == 1 if characters else distance > 0
 
-    hits = [i for i in range(1, len(raw)) if raw[i - 1] == a and raw[i] == b and starts_word(i)]
-    if len(hits) == 1:
-        return owner[hits[0]], "原词"
+    def matches(stream, i):
+        return (i >= len(before) and stream[i - len(before):i] == before
+                and stream[i:i + len(after)] == after)
+
+    hits = [i for i in range(1, len(raw)) if starts_word(i) and matches(raw, i)]
     if len(hits) > 1:
         return None, "重复"
-    from backend.core.refined_alignment import align_opcodes
-    ref = _en_tokens(refined_text)
-    ops = align_opcodes(raw, ref)
-    if ops is None:
+    if hits:
+        k = owner[hits[0]]
+        return (None, "找不到") if check_time and _word_time_bad(words, k) else (k, "原词")
+
+    ref = [t for t, _ in source_token_spans(refined_text, characters=characters)]
+    opcodes = align_opcodes(raw, ref)
+    if not characters and korean_words_joined(refined_text, raw, ref, opcodes):
+        return _match_ai_cut(words, texts, refined_text, pair, characters=True)
+    if opcodes is None:
         return None, "找不到"
-    to_raw = {}
-    for tag, i1, i2, j1, j2 in ops:
-        if tag == "equal" or (tag == "replace" and i2 - i1 == j2 - j1):
-            to_raw.update(zip(range(j1, j2), range(i1, i2)))
-    hits = [r for r in range(1, len(ref)) if ref[r - 1] == a and ref[r] == b]
+    hits = [i for i in range(1, len(ref)) if matches(ref, i)]
     if len(hits) > 1:
         return None, "重复"
-    if not hits or hits[0] not in to_raw or not starts_word(to_raw[hits[0]]):
+    if not hits:
         return None, "找不到"
-    return owner[to_raw[hits[0]]], "润色换回"
+    cut = hits[0]
+    to_raw = {j: i for i, j in aligned_token_indices(opcodes)}
+    i = to_raw.get(cut)
+    if i is None and characters:
+        # 假名改成汉字后，换字块可能长短不一（おさだ → 尾崎）。
+        # 刀前末字对得上且紧贴换字块开头时，才用它后面的原词。插入字没有原词可用。
+        left = to_raw.get(cut - 1)
+        if (left is not None and raw[left] == ref[cut - 1] and any(
+                tag == "replace" and i1 == left + 1 and j1 == cut
+                for tag, i1, _i2, j1, _j2 in opcodes)):
+            i = left + 1
+    if i is None or not starts_word(i) or (check_time and _word_time_bad(words, owner[i])):
+        return None, "找不到"
+    return owner[i], "润色换回"
 
 
 def _ai_sentence_drafts(seg, zh, rep: TimelineReport):
     """D1 + D10：AI 切过的句子，每一刀落在刀后词开口的那一刻。
 
     找到词的刀留下；没找到的那一刀用程序现有的猜法（`_ratio_index` + `_anchor_indices`），
-    只在左右两把已找到的刀之间的英文词里猜。猜不出、或刀的顺序不对 → 返回 None，整句退回。"""
+    只在左右两把已找到的刀之间的原词里猜。猜不出、或刀的顺序不对 → 返回 None，整句退回。"""
     pieces = zh.split(SPLIT_MARK)
     words = list(getattr(seg, "words", None) or [])
     refined = getattr(seg, "text", "") or ""
+    check_time = (has_unspaced_script(refined) or HANGUL.search(refined)
+                  or any(has_unspaced_script(_w_text(w)) for w in words))
     count = rep.ai_cut_sources
     found = []
     for k in range(1, len(pieces)):
@@ -763,7 +529,8 @@ def _ai_sentence_drafts(seg, zh, rep: TimelineReport):
         guess = None
         if len(sub) >= 2 and 0 < zh_pos < len(zh_sub):
             base = max(1, min(len(sub) - 1, _ratio_index(zh_sub, zh_pos, len(sub))))
-            guess = next((c for c in _anchor_indices(sub, base) if 0 < c < len(sub)), None)
+            guess = next((c for c in _anchor_indices(sub, base) if 0 < c < len(sub)
+                          and not (check_time and _word_time_bad(words, left + c))), None)
         cuts[k] = None if guess is None else left + guess
         if guess is not None:
             count["程序猜"] = count.get("程序猜", 0) + 1
@@ -777,20 +544,206 @@ def _ai_sentence_drafts(seg, zh, rep: TimelineReport):
             for n in range(len(pieces))]
 
 
-def _end_when_speech_ends(drafts):
-    """D9：每一屏（AI 切的、程序切的、短句、退回的）在它最后一个英文词说完时结束；
-    时间标错的词不算「还在说」（D14）。不够读，后面 `_fill_reading_gaps` 只借真空白。"""
-    out = []
-    for start, end, text, words in drafts:
-        k = len(words) - 1
-        while k > 0 and _word_time_bad(words, k):
-            k -= 1
-        if words:
+def _numbered_sentence_drafts(seg, zh, rep, voice, next_seg_start):
+    """编号指向右侧原词。保住有效编号，只在两侧已定位的切点之间补缺。"""
+    pieces = zh.split(SPLIT_MARK)
+    words = seg.words
+    starts = [float(_word_start(w)) for w in words]
+    end = float(seg.end)
+    # (右侧中文分片下标，右侧原词下标，该分片开始秒数)
+    anchors = [(0, 0, float(seg.start))]
+    ids = [seg.ai_cut_ids.get(pos) for pos in accumulate(_cut_key(p) for p in pieces[:-1])]
+    reported = [j for j in ids if type(j) is int and 0 < j < len(words)]
+    if reported != sorted(set(reported)):
+        # 同一词缝不能代表两刀。互相矛盾时无法判定哪一刀可信。
+        ids = [None] * len(ids)
+    counts = rep.ai_cut_sources
+    for i, j in enumerate(ids, 1):
+        last_piece, last_word, last_time = anchors[-1]
+        if not (type(j) is int and last_word < j < len(words) and not _word_time_bad(words, j)
+                and float(_word_end(words[j - 1])) <= starts[j] <= float(_word_end(words[j]))):
+            continue
+        right_fits = end - starts[j] >= 0.8 * (len(pieces) - i) - 1e-9
+        if not right_fits:
+            if i != len(pieces) - 1:
+                continue
+            if starts[j] >= end or (
+                    next_seg_start - starts[j] < MIN_DISPLAY_S - 1e-9
+                    and not _has_vad_silence(float(_word_end(words[j - 1])), starts[j], voice)):
+                # 无法延长的尾屏并回本句，真静音后的尾词保留开口时间。
+                pieces[-2:] = ["".join(pieces[-2:])]
+                reason = "局部退回" if len(pieces) > 1 else "整句退回"
+                counts[reason] = counts.get(reason, 0) + 1
+                continue
+        if starts[j] - last_time >= 0.8 * (i - last_piece) - 1e-9:
+            anchors.append((i, j, starts[j]))
+    anchors.append((len(pieces), len(words), end))
+
+    # 每条记录同时保留中文、词和时间的位置，局部退回时仅拼回两侧有效编号之间的分片。
+    bounds = []
+    numbered = len(anchors) - 2
+    long_sentence = _han_count(zh) > MAX_ZH_CHARS
+    if numbered:
+        counts["原词编号"] = counts.get("原词编号", 0) + numbered
+    if numbered < len(pieces) - 1:
+        # 先看整句，包括恰好落在已定位编号前的停顿。跨停顿的句子不适用路线 A。
+        gaps = [(j, float(_word_end(words[j - 1])), starts[j]) for j in range(1, len(words))
+                if not _word_time_bad(words, j) and starts[j] - float(_word_end(words[j - 1])) >= 0.20 - 1e-9]
+        voice_spans = [(max(seg.start, a), min(end, b)) for a, b in (voice or ())
+                       if a < end and seg.start < b]
+        continuous = not gaps and not any(a - b >= 0.20 - 1e-9 for (_, b), (a, _) in pairwise(voice_spans))
+    for (i, lo, start), (k, hi, stop) in pairwise(anchors):
+        bounds.append((i, lo, start))
+        if k == i + 1:
+            continue
+        if not long_sentence and len(pieces) == 2:
+            # 短尾可能不足0.8秒，仍要等长静音后的原词真正开口才交给原有短屏补救。
+            restarts = [(b, j) for j, a, b in gaps if start < b < stop and _has_vad_silence(a, b, voice)]
+            if len(restarts) == 1:
+                t, j = restarts[0]
+                bounds.append((i + 1, j, t))
+                counts["静音后原词"] = counts.get("静音后原词", 0) + 1
+                continue
+        if long_sentence and continuous:
+            spans = [(max(start, a), min(stop, b)) for a, b in voice_spans if a < stop and start < b]
+            cuts = _continuous_voice_cuts(start, stop, pieces[i:k], spans) if (words or spans) else None
+            if cuts is not None:
+                bounds.extend((n, bisect_left(starts, t, lo, hi), t) for n, t in enumerate(cuts, i + 1))
+                counts["人声比例"] = counts.get("人声比例", 0) + len(cuts)
+                continue
+        if numbered:
+            counts["局部退回"] = counts.get("局部退回", 0) + k - i - 1
+            continue
+        counts["整句退回"] = counts.get("整句退回", 0) + 1
+        return None
+    bounds.append(anchors[-1])
+    return [(a, b, "".join(pieces[i:k]).strip(), words[lo:hi])
+            for (i, lo, a), (k, hi, b) in pairwise(bounds)]
+
+
+def _continuous_voice_cuts(start, end, pieces, spans):
+    """连续长句兜底。按汉字（纯外文用阅读单位）的比例分配有效人声时长。"""
+    dwell = min(MIN_DISPLAY_S, (end - start) / len(pieces))
+    if dwell < 0.8 - 1e-9:
+        return None
+    spans = spans or [(start, end)]
+    clock = list(accumulate((b - a for a, b in spans), initial=0.0))
+    weights = [_han_count(p) or max(0.5, _units(p)) for p in pieces]
+    total_weight = sum(weights)
+    cuts, previous = [], start
+    for i, weight in enumerate(accumulate(weights[:-1]), 1):
+        elapsed = clock[-1] * weight / total_weight
+        j = bisect_left(clock, elapsed) - 1
+        t = spans[j][0] + elapsed - clock[j]
+        # 小于0.20秒的短息仍可吸附到附近的复声点，保持每屏有阅读时间。
+        t = min((a for a, _ in spans[1:] if abs(a - t) <= 0.4), key=lambda a: abs(a - t), default=t)
+        previous = min(end - dwell * (len(pieces) - i), max(previous + dwell, t))
+        cuts.append(previous)
+    return cuts
+
+
+def _layout_voice_intervals(sound_map):
+    """兼容旧复验脚本：缺图时返回空序列。"""
+    return _voice_intervals_or_none(sound_map) or []
+
+
+def _voice_intervals_or_none(sound_map):
+    """人声样本按地图采样率转秒。空列表表示全片未检出人声，None 表示缺少有效地图。"""
+    if not isinstance(sound_map, dict) or sound_map.get("map_status") not in ("ok", "ready"):
+        return None
+    rate = sound_map.get("sampling_rate")
+    if type(rate) is not int or rate <= 0:
+        return None
+    try:
+        samples = [
+            item if isinstance(item, dict) else {"start_sample": item[0], "end_sample": item[1]}
+            for item in sound_map["intervals"]
+        ]
+        return [(float(a), float(b)) for a, b in _merge_voice_intervals(samples, rate) if a < b]
+    except (TypeError, ValueError, KeyError, IndexError, OverflowError):
+        return None
+
+
+def _has_vad_silence(start, end, voice):
+    """这道原词缝里是否有连续 1.5 秒无人声。声图缺失时无法确认静音。"""
+    threshold = 1.5 - 1e-9
+    if voice is None or end - start < threshold:
+        return False
+    first = bisect_right(voice, start, key=lambda interval: interval[1])
+    for i in range(first, len(voice)):
+        a, b = voice[i]
+        if a >= end:
+            break
+        if a - start >= threshold:
+            return True
+        start = max(start, b)
+    return end - start >= threshold
+
+
+def _vocal_tail_end(start, end, next_start, text, words, voice_starts, voice_ends):
+    # 用原始词尾看是否真有长尾。D14 跳过远处的可疑词后，也会制造一个看似很长的空档，
+    # 那些屏已有专门的旧处理。正时长的词仍是保护边界，不能被漏检的地图截断。
+    limit = min(end, next_start) if next_start is not None else end
+    if limit <= start or (words and end - float(_word_end(words[-1])) < _LONG_SILENCE_S):
+        return None
+    word_end = max((float(_word_end(w)) for w in words), default=start)
+    word_end = max(start, word_end)
+    if end - word_end < _LONG_SILENCE_S or word_end > limit:
+        return None
+
+    first = bisect_right(voice_ends, start)
+    last = bisect_left(voice_starts, limit) - 1
+    if first <= last and next_start == limit <= voice_ends[last]:
+        # 下一句可以比字幕先开口。当前词结束后已有长静音、该段又紧贴并跨过下一屏时，
+        # 这段人声归给下一屏；连续说到边界的长音不满足这个条件。
+        previous_voice_end = voice_ends[last - 1] if last > first else start
+        if (limit - voice_starts[last] <= _ANCHOR_PAUSE_S
+                and voice_starts[last] - max(word_end, previous_voice_end) >= _LONG_SILENCE_S):
+            last -= 1
+    if first <= last:
+        # 一屏可跨几段有人声的区间。用最后一段收尾，保住后续仍在说的话。
+        # 远处才检出人声时认不准归属，保留到该屏的边界。
+        spoken_end = voice_ends[last]
+        if voice_starts[first] > start + _ANCHOR_PAUSE_S or end - spoken_end < _LONG_SILENCE_S:
+            return limit, False
+        return min(limit, max(start + MIN_DISPLAY_S, word_end, spoken_end + _VOCAL_TAIL_PAD_S)), True
+
+    if not words or word_end - start > MAX_DISPLAY_S:
+        return None
+    last_word = words[-1]
+    last_duration = float(_word_end(last_word)) - float(_word_start(last_word))
+    if word_end - start >= MIN_DISPLAY_S and last_duration >= _BAD_WORD_MAX_S:
+        return None
+    duration = min(MAX_DISPLAY_S, max(MIN_DISPLAY_S, 1.2 + _units(text) * 0.35))
+    return min(limit, max(word_end, start + duration)), True
+
+
+def _end_when_speech_ends(drafts, voice=()):
+    """按实际人声收窄异常长尾，其余屏沿用 D9 末词收尾及 D14 错时词隔离。"""
+    out, vocal_tails = [], set()
+    voice_starts = [a for a, _ in voice]
+    voice_ends = [b for _, b in voice]
+    previous_end = float("-inf")
+    for i, (start, end, text, words) in enumerate(drafts):
+        next_start = drafts[i + 1][0] if i + 1 < len(drafts) else None
+        # 原起点若被前一屏占用，先交回旧重叠修复，不能锁住已经落在前一屏里的末端。
+        tail = (_vocal_tail_end(start, end, next_start, text, words, voice_starts, voice_ends)
+                if start >= previous_end else None)
+        if tail is not None:
+            end, trimmed = tail
+            # 抢不到一个 ASS 时间格时，仍让短屏合并补救，避免锁出不能落盘的零时长屏。
+            if trimmed and round(end / _ASS_QUANTUM) > round(start / _ASS_QUANTUM):
+                vocal_tails.add(i)
+        elif words:
+            k = len(words) - 1
+            while k > 0 and _word_time_bad(words, k):
+                k -= 1
             last = float(_word_end(words[k]))
             if start < last < end:
                 end = last
         out.append((start, end, text, words))
-    return out
+        previous_end = max(previous_end, end, start)
+    return out, vocal_tails
 
 
 def _layout_segments(segments, *, polish_marks):
@@ -809,7 +762,14 @@ def _layout_segments(segments, *, polish_marks):
             _drop_refiner_removed_periods(words, refined)
             if polish_marks:
                 _mark_polish_sentence_ends(words, refined)
-            words = [piece for w in words for piece in _split_inner_dash(w)]
+            # 无空格原文的 AI 字片段必须对准识别原词，混排破折号不能造一个新时间点。
+            if getattr(seg, "ai_cut_ids", None) is None and (getattr(seg, "ai_cut_words", None) is None or not (
+                    has_unspaced_script(refined) or HANGUL.search(refined)
+                    or any(has_unspaced_script(_w_text(w)) for w in words))):
+                words = [piece for w in words for piece in _split_inner_dash(w)]
+            if (_ends_sentence(refined) or _EN_SENTENCE_END.search(refined)
+                    or _ends_sentence(getattr(seg, "zh", ""))):
+                words[-1]["_source_sentence_end"] = True
         layout_seg.words = words
         out.append(layout_seg)
     return out
@@ -1001,10 +961,7 @@ def _segment_to_drafts(seg, zh, rep: TimelineReport, *, opens_mid=False):
         parts = _split_to_fit(start, end, zh, words, rep,
                               opens_mid=opens_mid, closes_mid=not _ends_sentence(zh))
         out = list(parts)
-    if not _RULES.pref:
-        return out
-    # G12 第三批 B（排版 §13.2、§14.1）：排出三行的屏，从已有的换行里挑一处拆成两屏。
-    return [piece for row in out for piece in _split_three_line_screen(row)]
+    return out
 
 
 def _split_to_fit(start, end, zh, words, rep: TimelineReport, *,
@@ -1013,7 +970,7 @@ def _split_to_fit(start, end, zh, words, rep: TimelineReport, *,
 
     触发条件一 —— 句末标点：一句话一条字幕本来就更好读。这继承自原来的
     ``word_align_segments()``，是 P099/P390 的现有保护，不看时长也要切。
-    触发条件二 —— 两行放不下，或超过 7 秒：在逗号类标点处切。
+    触发条件二 —— 超过 16 个汉字或时长上限：自然缝优先，>20 字允许中文词缝。
 
     两个条件共用同一份「译文切点 → 真实原词边界」的映射与验证：
     左词 end <= 右词 start、两边都有正时长；逗号那一刀还要求两边都能达到 0.84 秒。
@@ -1022,6 +979,8 @@ def _split_to_fit(start, end, zh, words, rep: TimelineReport, *,
     返回四元组 ``(start, end, text, words)``。G12-B 修法 1：词表必须跟着每一屏走，
     否则 `_merge_still_short` 合出来的长文本就再也找不到合法切点。
     """
+    if "\n" in zh:
+        zh = _join_breaks(zh)
     out = []
     pieces = _cut(start, end, zh, words, _SENT_END, rep, always=True,
                   opens_mid=opens_mid, closes_mid=closes_mid)
@@ -1035,79 +994,132 @@ def _split_to_fit(start, end, zh, words, rep: TimelineReport, *,
 
 
 def _needs_split(start, end, zh, *, cap=MAX_DISPLAY_S) -> bool:
-    """这一屏要不要动逗号那一刀：**时长超上限，或者两行放不下**。
-
-    P455：原来只看时长。真实成品 49 条三行以上的字幕**时长全部 ≤6.98 秒**，
-    于是逗号那一趟一次都没拔出来过。行数问换行函数，**不要另猜一个字数**。
-    ``cap``：这一段的时长上限（改动 4 放行时是 30 秒）。
-
-    G12 第三批 B（排版 §12 第 1 步）：一行放不下也进入拆屏尝试（一行优先）；
-    「原来就要拆」按原来的换行判断（防止因为能在汉字中间换行，就不再拆屏）。
-    """
-    if not _RULES.pref:
-        if end - start > cap:
-            return True
-        return len(_base_wrap(zh).split("\n")) > 2
-    return (_originally_needs_split(start, end, zh, cap=cap)
-            or not _fits_one_line(zh))
-
-
-def _originally_needs_split(start, end, zh, *, cap=MAX_DISPLAY_S) -> bool:
-    """原来就必须拆：超时长，或原来的换行排出三行；只是有一行超长的，规则 D 换行后两行放得下就不拆。"""
-    if end - start > cap:
-        return True
-    old = _base_wrap(zh)
-    if len(old.split("\n")) > 2:
-        return True
-    if not _over(old):
-        return False
-    return len(_wrap_d(zh).split("\n")) > 2
+    return _han_count(zh) > LINE_MAX_HAN or end - start > cap
 
 
 def _fits_one_line(text) -> bool:
-    return _line_units(_render_line(text)) <= LINE_MAX_UNITS + 1e-9
+    return _han_count(text) <= LINE_MAX_HAN
 
 
 def _cut(start, end, zh, words, pattern, rep: TimelineReport, *, always: bool,
          opens_mid=False, closes_mid=False):
-    """按 ``pattern`` 递归切分。``always=False`` 时由 ``_needs_split`` 决定切不切。
-
-    G12 第三批 B（改动 4）：每一层按**这一段**的词和译文决定时长上限——
-    词时间可信且每个逗号切下去都碎的，不按 7 秒切。
-    """
+    """句末沿用原对齐链；按需拆分统一用汉字、词锚点与读速挑刀，再递归。"""
     cap = _NARROW_CAP_S if _long_screen_allowed(words, zh) else MAX_DISPLAY_S
     if not always and not _needs_split(start, end, zh, cap=cap):
         return [(start, end, zh, words)]
-
-    # 0.84 秒可行性只约束逗号那一刀：它是按需切的，不该制造新短字幕。
-    # 句末拆条是 P099/P390 的既有保护（一句话一条），它优先于 0.84——
-    # 切出来的短屏由 _repair_times 的补救阶梯接管。
-    found = _find_safe_cut(start, end, zh, words, pattern,
-                           require_min_display=not always,
-                           keep_whole=(opens_mid, closes_mid), cap=cap)
+    if always:
+        found = _find_safe_cut(start, end, zh, words, pattern,
+            require_min_display=False, keep_whole=(opens_mid, closes_mid), cap=cap)
+    else:
+        use_seams = _han_count(zh) > 20
+        found = _pick_single_line_cut(start, end, zh, words, opens_mid, closes_mid,
+                                      word_seams=use_seams, recursive=True)
     if found is None:
-        # 守卫必须与上面的门槛**用同一个表达式**：只改门槛不改这里，
-        # 由行数触发的那一批切不动时一个计数器都不加，报警器会永远读 0。
-        # G12 第三批 B（⑦.5 ①）：一行优先让 `_needs_split` 对普通两行屏也为真；
-        # 计「未能拆分」只认原来的门槛（放不下两行 / 超时长），否则普通两行屏全被记成失败。
-        if not always and _originally_needs_split(start, end, zh, cap=cap):
-            # 这一屏仍然切不动，记账后交给封顶。
+        if not always and (end - start > cap or _han_count(zh) > 20):
             if len(words) <= 1:
                 rep.single_word_over_max += 1
-            elif pattern.search(zh) or _SENT_END.search(zh):
-                rep.mapping_failed_splits += 1   # 有标点但映射不到合法原词边界
+            elif _segment_cuts(zh)[1] or _SENT_END.search(zh):
+                rep.mapping_failed_splits += 1
             else:
-                rep.no_safe_boundary_splits += 1  # 无标点，本批无中文安全边界提供者
+                rep.no_safe_boundary_splits += 1
         return [(start, end, zh, words)]
-
-    zh_pos, idx, left_end, right_start = found
-    left = zh[:zh_pos].strip()
-    right = zh[zh_pos:].strip()
+    p, idx, left_end, right_start = found
+    left, right = zh[:p].strip(), zh[p:].strip()
     seam_mid = not _ends_sentence(left)
     return (_cut(start, left_end, left, words[:idx], pattern, rep, always=always,
                  opens_mid=opens_mid, closes_mid=seam_mid)
             + _cut(right_start, end, right, words[idx:], pattern, rep, always=always,
                    opens_mid=seam_mid, closes_mid=closes_mid))
+
+
+def _pick_single_line_cut(start, end, text, words, opens_mid, closes_mid, *,
+                          word_seams=False, recursive=False, candidates=None):
+    """自然缝优先；必要时词缝兜底。每级枚举真实词锚点及延后，挑较快一边读速最低的一刀。"""
+    natural = _segment_cuts(text)[1] if candidates is None else candidates
+    levels = [([p for p in natural if not _inside_title(text, p)], False)]
+    if word_seams:
+        seams = [p for p in sorted(_jieba_bounds(text)) if 0 < p < len(text)
+                 and (_is_han(text[p - 1]) or text[p - 1] == "》") and _is_han(text[p])
+                 and text[p] not in _NO_BREAK_BEFORE
+                 and not _left_ends_with_no_break_word(text[:p])]
+        levels.extend([([p for p in seams if not _inside_title(text, p)], True), (seams, True)])
+    attempts = [(READING_CPS, positions, prefer_fit) for positions, prefer_fit in levels]
+    if word_seams:
+        attempts.extend((READING_CPS_RESCUE, positions, prefer_fit) for positions, prefer_fit in levels)
+    long_pauses = {idx for idx in range(1, len(words))
+                   if float(_word_start(words[idx])) - float(_word_end(words[idx - 1]))
+                   >= _LONG_SILENCE_S - 1e-9}
+    for speed_limit, positions, prefer_fit in attempts:
+        best = None
+        for p in positions:
+            if _cut_forbidden(text, p):
+                continue
+            left, right, ok = _cut_pieces(text, p, opens_mid, closes_mid)
+            if not ok or any(_units(x) < 5 and not _ends_sentence(x) for x in (left, right)):
+                continue
+            leaves_wide_piece = max(_han_count(left), _han_count(right)) > LINE_MAX_HAN
+            if not recursive and leaves_wide_piece:
+                continue
+            if len(words) < 2:
+                continue
+            indices = set()
+            for ignore_ws in (False, True):
+                indices.update(_anchor_indices(words, _ratio_index(text, p, len(words), ignore_whitespace=ignore_ws)))
+            # 候选里已有长静音时，绕到相邻词会把整段静音塞进其中一屏。
+            for idx in sorted((indices & long_pauses) or indices):
+                cut = _legal_cut(start, end, text, words, p, idx, False, None)
+                if cut is None:
+                    continue
+                speech_end, speech_start = cut[2:]
+                long_silence = idx in long_pauses
+                for delay in ((0.0,) if long_silence else (0.0, 0.1, 0.2, 0.3)):
+                    right_start = speech_start + delay
+                    left_end = speech_end if long_silence else right_start
+                    durations = (left_end - start, end - right_start)
+                    if min(durations) < MIN_DISPLAY_S - 1e-9:
+                        continue
+                    speeds = (_han_speed(start, left_end, left), _han_speed(right_start, end, right))
+                    if max(speeds) > speed_limit + 1e-9:
+                        continue
+                    if not recursive and max(durations) > MAX_DISPLAY_S + 1e-9:
+                        continue
+                    # 同级先选句末。靠词缝兜底时优先一次切到 16 字以内。
+                    key = (not _ends_sentence(left), prefer_fit and leaves_wide_piece,
+                           max(speeds), abs(speeds[0] - speeds[1]),
+                           _phrase_head_tier(text, p), delay, p, right_start)
+                    if best is None or key < best[0]:
+                        best = (key, (p, idx, left_end, right_start))
+        if best is not None:
+            return best[1]
+    return None
+
+
+def _ai_piece_untouched(start, end, text, spans):
+    return any((text == span[2] and abs(start - span[0]) < 0.16) if len(span) > 2
+               else span[0] <= start + 1e-9 and end <= span[1] + 1e-9 for span in spans)
+
+
+def _rebalance_wide_screens(fixed, ai_spans=(), vocal_rows=None):
+    """合并后通用平衡重拆；两边都合格才拆，未合并的 ≤18 字 AI 原块免疫。"""
+    out = []
+    for i, row in enumerate(fixed):
+        start, end, text, words = row
+        if _han_count(text) <= LINE_MAX_HAN or _ai_piece_untouched(start, end, text, ai_spans):
+            out.append(row)
+            continue
+        if "\n" in text:
+            text = _join_breaks(text)
+        found = _pick_single_line_cut(start, end, text, words,
+                                      _row_opens_mid(fixed, i), _row_closes_mid(row))
+        if found is None:
+            out.append(row)
+            continue
+        p, idx, left_end, right_start = found
+        right = [right_start, end, text[p:].strip(), words[idx:]]
+        if vocal_rows and id(row) in vocal_rows:
+            vocal_rows[id(right)] = right
+        out.extend([[start, left_end, text[:p].strip(), words[:idx]], right])
+    return out
 
 
 def _ratio_index(zh, zh_pos, n_words, *, ignore_whitespace=False):
@@ -1159,20 +1171,30 @@ def _find_safe_cut(start, end, zh, words, pattern, *, require_min_display=True,
       都过全部合法性检查；找不到退回附近几个词（改动 1）。不设闸（记录 27）。
     * 合法性检查一条都不放宽；最终排版里「可拆可不拆」的那一刀另加每块条件（§12）。
     """
-    check = _pref_legal_cut if _RULES.pref else _legal_cut
+    check = _legal_cut
     if len(words) < 2 or not zh:
         return None
-    if _RULES.pref and pattern is _SENT_END:
-        found = _cut_at_polish_periods(start, end, zh, words, require_min_display,
-                                       keep_whole, cap)
-        if found is not None:
-            return found
     candidates = sorted(
         dict.fromkeys(p for p in (_cut_position(zh, m.end()) for m in pattern.finditer(zh))
                       if 0 < p < len(zh)),
         key=lambda p: abs(p - len(zh) / 2),
     )
     if pattern is _SENT_END:
+        # P574：原文第一词就是一条完整的零秒句，译文也只有一个句间断点。
+        # 紧接长空档时用后词真实起点作为左屏上界，交由人声收尾。
+        first = words[0]
+        if (not require_min_display and len(candidates) == 1 and _ends_sentence(zh)
+                and float(_word_start(first)) == float(_word_end(first)) == start
+                and float(_word_start(words[1])) - start >= _LONG_SILENCE_S
+                and (_ends_sentence(_w_text(first)) or _EN_PERIOD_END.search(_w_text(first)))):
+            found = check(start, end, zh, words, candidates[0], 1, require_min_display,
+                          keep_whole, cap, zero_word_sentence=True)
+            if found is not None:
+                return found
+        found = _cut_at_polish_periods(start, end, zh, words, require_min_display,
+                                       keep_whole, cap)
+        if found is not None:
+            return found
         # P528 方案 B 快速步骤：个数相等时，离中点最近的首个合法配对位置差 ≤0.35 才信；
         # 超了不再找别的数量配对，直接转顺序对齐
         ordered = sorted(candidates)
@@ -1238,7 +1260,7 @@ def _cut_at_polish_periods(start, end, zh, words, require_min_display, keep_whol
                for zp, idx in zip(zh_cuts, en_cuts)):
         return None
     for zh_pos, idx in sorted(zip(zh_cuts, en_cuts), key=lambda t: abs(t[0] - len(zh) / 2)):
-        found = _pref_legal_cut(start, end, zh, words, zh_pos, idx, require_min_display,
+        found = _legal_cut(start, end, zh, words, zh_pos, idx, require_min_display,
                                 keep_whole, cap)
         if found is not None:
             return found
@@ -1346,11 +1368,21 @@ def _cut_forbidden(text: str, p: int) -> bool:
     """「这里不许下刀」——**全项目唯一一份**，所有产生切点的地方都问它（插入④ 3.1）：
     数字内部的半角 `:` `,`（P533，`_number_punct_cut`）；「——」两个「—」中间（P487：「——」算一个标点，
     只能切在它后面）。"""
-    return _number_punct_cut(text, p) or (0 < p < len(text) and text[p - 1] == "—" and text[p] == "—")
+    # AI 记号/残留换行不可把数字或「——」伪装成两个独立片段。
+    visible = re.sub(r"[\x1f\r\n]", "", text)
+    q = len(re.sub(r"[\x1f\r\n]", "", text[:p]))
+    if not 0 < q < len(visible):
+        return False
+    a, b = visible[q - 1], visible[q]
+    return (_number_punct_cut(visible, q)
+            or (a.isdecimal() and b.isdecimal())
+            or (a.isdecimal() and b in ",:" and q + 1 < len(visible) and visible[q + 1].isdecimal())
+            or a == b == "—")
 
 
-# `cap` 本函数不用，但它和 `_pref_legal_cut` 由同一个 `check(..., cap)` 调用，签名必须一致
-def _legal_cut(start, end, zh, words, zh_pos, idx, require_min_display, keep_whole, cap=None):
+# cap 保留给句末对齐链的统一调用接口。
+def _legal_cut(start, end, zh, words, zh_pos, idx, require_min_display, keep_whole, cap=None,
+               *, zero_word_sentence=False):
     """一刀的合法性检查：`_cut_forbidden` 不许的位置不切（P533 数字内部、P487「——」中间）、不重叠、
     在本屏时间内、逗号那一刀两边各 ≥0.84 秒、``keep_whole`` 不把好屏切坏。
     除 `_cut_forbidden` 那一条外，与按比例那一版的内层检查逐条相同；比例那一版只服务句末标点，碰不到这些位置。"""
@@ -1358,6 +1390,8 @@ def _legal_cut(start, end, zh, words, zh_pos, idx, require_min_display, keep_who
         return None
     left_end = float(_word_end(words[idx - 1]))
     right_start = float(_word_start(words[idx]))
+    if zero_word_sentence:
+        left_end = right_start
     if left_end > right_start or not (start < left_end and right_start < end):
         return None
     if require_min_display and (left_end - start < MIN_DISPLAY_S
@@ -1372,33 +1406,6 @@ def _legal_cut(start, end, zh, words, zh_pos, idx, require_min_display, keep_who
                     and _screen_ok(zh[zh_pos:].strip(), seam_mid, closes_mid)):
                 return None
     return zh_pos, idx, left_end, right_start
-
-
-def _pref_legal_cut(start, end, zh, words, zh_pos, idx, require_min_display, keep_whole,
-                    cap=MAX_DISPLAY_S):
-    """最终排版的合法性检查：原来就要拆的、句末那一刀照旧；只为「一行放得下」而拆的那一刀，
-    不从「……」中间拆（「——」中间由 `_legal_cut` 统一管）、不在守卫拉黑的屏上拆，且每块 ≥6 字或完整一句、≥1 秒、≤7 字/秒。"""
-    found = _legal_cut(start, end, zh, words, zh_pos, idx, require_min_display, keep_whole)
-    if found is None or _originally_needs_split(start, end, zh, cap=cap):
-        return found
-    if 0 < zh_pos < len(zh) and zh[zh_pos - 1] == "…" and zh[zh_pos] == "…":
-        return None
-    if _ends_sentence(zh[:zh_pos].strip()):
-        return found
-    if any(start - 1e-3 <= b < end for b in _RULES.block):
-        return None
-    _, _, left_end, right_start = found
-    if (_pref_piece_ok(zh[:zh_pos].strip(), start, left_end)
-            and _pref_piece_ok(zh[zh_pos:].strip(), right_start, end)):
-        return found
-    return None
-
-
-def _pref_piece_ok(text, a, b) -> bool:
-    units = _reading_units(_render_line(text))
-    return ((units >= _FRAGMENT_UNITS or _ends_sentence(text))
-            and b - a >= _PREF_PIECE_MIN_S - 1e-9
-            and (b - a <= 0 or units / (b - a) <= _PREF_PIECE_MAX_CPS + 1e-9))
 
 
 def _w_text(w) -> str:
@@ -1436,81 +1443,6 @@ def _every_comma_cut_fragments(zh: str) -> bool:
 def _long_screen_allowed(words, zh) -> bool:
     """改动 4（7 秒窄例外「乙」）：两个条件同时满足才允许超过 7 秒。**两处共用这一个判断。**"""
     return _word_times_trusted(words) and _every_comma_cut_fragments(zh)
-
-
-def _split_three_line_screen(row):
-    """§13.2 + §14.1：排出三行时，从已有换行里挑一处拆成两屏（AI 记号 > 标点 > 汉字中间）；
-    书名号里的候选跳过；拆完任一屏不到 0.84 秒或读得太快就换一处；都不行保持原样。"""
-    start, end, text, words = row
-    lines, breaks = _wrap_break_positions(text)
-    if len(lines) < 3:
-        return [row]
-    for zh_pos, kind in sorted(breaks, key=lambda t: _THREE_LINE_RANK[t[1]]):
-        if _inside_title(text, zh_pos):
-            continue
-        found = _english_cut_at(start, end, text, words, zh_pos)
-        if found is None:
-            continue
-        _, idx, left_end, right_start = found
-        left, right = text[:zh_pos].strip(), text[zh_pos:].strip()
-        if _reads_too_fast(left, start, left_end) or _reads_too_fast(right, right_start, end):
-            continue
-        return [(start, left_end, left, words[:idx]),
-                (right_start, end, right, words[idx:])]
-    return [row]
-
-
-def _wrap_break_positions(text):
-    """这一屏换行后，每处换行落在原文哪个位置、属于哪一类；开符号跟后文。"""
-    lines = wrap_lines(text).split("\n")
-    out, count = [], 0
-    for line in lines[:-1]:
-        count += len(_THREE_LINE_SKIP.sub("", line))
-        seen, pos = 0, None
-        for i, ch in enumerate(text):
-            if _THREE_LINE_SKIP.match(ch):
-                continue
-            seen += 1
-            if seen == count:
-                pos = i + 1
-                break
-        if pos is None:
-            continue
-        q = pos
-        while q < len(text) and _THREE_LINE_SKIP.match(text[q]):
-            q += 1
-        gap = text[pos:q]
-        if re.search(r"[，,。．.！!？?、；;：:…—]", gap):
-            kind = "标点"
-        elif SPLIT_MARK in gap:
-            kind = "AI标记"
-        elif _is_han(text[pos - 1]) and q < len(text) and _is_han(text[q]):
-            kind = "汉字中间"
-        else:
-            kind = "其他"
-        while q > pos and text[q - 1] in _TITLE_OPENERS:
-            q -= 1
-        out.append((q, kind))
-    return lines, out
-
-
-def _english_cut_at(start, end, zh, words, zh_pos):
-    """给定中文切点，按逗号那一刀的对位办法找英文词边界。"""
-    n = len(words)
-    if n < 2:
-        return None
-    for ignore_whitespace in (False, True):
-        base = _ratio_index(zh, zh_pos, n, ignore_whitespace=ignore_whitespace)
-        for idx in _anchor_indices(words, base):
-            found = _pref_legal_cut(start, end, zh, words, zh_pos, idx, True, None)
-            if found is not None:
-                return found
-    return None
-
-
-def _reads_too_fast(text, a, b) -> bool:
-    body = text.replace(SPLIT_MARK, "").strip()
-    return b > a and _reading_units(body) / (b - a) > READING_CPS + 1e-9
 
 
 def _find_safe_cut_by_ratio(start, end, zh, words, pattern, *, require_min_display=True,
@@ -1670,14 +1602,13 @@ def _cut_key(text: str) -> int:
 
 
 def _en_tokens(text: str) -> list[str]:
-    """英文词切小块再比：破折号、连字符两边拆开，去标点、转小写（D6）。``⏸`` 停顿标记不是词。"""
-    return [t for t in (re.sub(r"[^a-z0-9']", "", x.lower().replace("’", "'"))
-                        for x in re.split(r"[\s—–-]+", text or "")) if t]
+    """兼容旧入口，使用通用词流，仍按原来的英文拆词口径。"""
+    return [token for token, _ in source_token_spans(text)]
 
 
 # ── 内部：时间修复（唯一执行一次的地方）──────────────────────────
 
-def _repair_times(drafts, rep: TimelineReport, ai_spans=()):
+def _repair_times(drafts, rep: TimelineReport, ai_spans=(), *, vocal_tails=()):
     """收紧重叠 → 空档补到 0.84 → 合并短屏 → 合并后重拆 → 7 秒封顶
     → 补阅读时间 → 仍偏短的再合并一轮 → 记偏短。
 
@@ -1686,16 +1617,22 @@ def _repair_times(drafts, rep: TimelineReport, ai_spans=()):
     （`_nudge_next_for_min`：为凑 0.84 秒最多推后 0.15 秒、不连锁、只救完整一句）。两屏任何时候不重叠。
     """
     fixed = []
+    # 值保留行本身，避免重拆替换后旧 id 被重复使用。
+    vocal_rows = {}
     prev_end = None
-    for start, end, text, words in drafts:
+    for i, (start, end, text, words) in enumerate(drafts):
         if prev_end is not None and start < prev_end:
             start = prev_end
         if end < start:
             end = start
         fixed.append([start, end, text, words])
+        if i in vocal_tails:
+            vocal_rows[id(fixed[-1])] = fixed[-1]
         prev_end = max(prev_end or end, end)
 
     for i, row in enumerate(fixed):
+        if id(row) in vocal_rows:
+            continue
         start, end = row[0], row[1]
         limit = fixed[i + 1][0] if i + 1 < len(fixed) else None
 
@@ -1707,20 +1644,10 @@ def _repair_times(drafts, rep: TimelineReport, ai_spans=()):
 
     # 合并必须发生在封顶**之前**：级联合并会把跨度加长，
     # 若先封顶再合并，合出来的条目可以突破 7 秒，A5（每屏最长 7 秒）就守不住了。
-    # G12 第三批 B（排版 §12 第 3 步）：合不合并按原来的换行判断；最终排版里，
-    # 会并出「两行各是一句完整的话」、而这一屏又不是 ≤4 字语气词的，不并（先交给借时间）。
     pushed: dict = {}        # C19：被推过的屏（跨两轮合并都记着，不连锁）
-    _nudge_next_for_min(fixed, pushed)
-    if _RULES.pref:
-        fixed = _merge_still_short(fixed, choose=_best_merge_window_pref, wrap=_base_wrap)
-    else:
-        fixed = _merge_still_short(fixed, wrap=_base_wrap)
-
-    # 重拆必须夹在合并与封顶**之间**（G12-B 修法 1）：
-    #   * 在合并之后——它的输入就是合并产物的文本与词表；
-    #   * 在封顶之前——重拆会缩短每段时长，若先封顶，`capped_no_legal_cut`
-    #     会记在一个随后被拆开的条目上，记的账对不上交出去的东西。
-    fixed = _resplit_over_two_lines(fixed, ai_spans)
+    _nudge_next_for_min(fixed, pushed, vocal_rows)
+    fixed = _merge_still_short(fixed, vocal_rows)
+    fixed = _rebalance_wide_screens(fixed, ai_spans, vocal_rows)
 
     capped = set()   # ⑦.5 ⑤：30 秒封顶记过账的屏，最后的 7 秒封顶不再重复记
     for i, row in enumerate(fixed):
@@ -1735,13 +1662,23 @@ def _repair_times(drafts, rep: TimelineReport, ai_spans=()):
 
     # 阅读时间放在拆、合、重拆、封顶全部完成之后，按最终文字算一次——
     # 早算会算错：后面还要合并与重拆，最终一屏的文字已经不是当时那份了。
-    _fill_reading_gaps(fixed)
-    # 插入④ 施工 B D4：不推后下一屏。补完空白仍不到 0.84 秒的再合并一轮——这一轮**不带**最终排版的
-    # 「两行各一整句不并」那道关（`_best_merge_window_pref`），否则 D16 放进来的「一整句+半句」候选
-    # 在第一轮被否掉后就没处去了（⑤ 走查 R4；实验 0i 也是这样）。
+    _fill_reading_gaps(fixed, vocal_rows)
+    # 补完空白仍偏短的再救一次；新合并产物同样经过平衡重拆。
     if any(r[1] - r[0] < MIN_DISPLAY_S - 1e-9 for r in fixed):
-        _nudge_next_for_min(fixed, pushed)
-        fixed[:] = _merge_still_short(fixed, wrap=_base_wrap)
+        _nudge_next_for_min(fixed, pushed, vocal_rows)
+        fixed[:] = _rebalance_wide_screens(_merge_still_short(fixed, vocal_rows), ai_spans, vocal_rows)
+
+    # 原先因读速不够而切不开的长句，补到真实空档后再用源头同一套规则试一次。
+    # 只重试 >20 字，不触碰 AI ≤18 字原块，也不再制造另一套切法。
+    retried = []
+    for i, row in enumerate(fixed):
+        a, b, text, words = row
+        parts = (_split_to_fit(a, b, text, words, TimelineReport(),
+                    opens_mid=_row_opens_mid(fixed, i), closes_mid=not _ends_sentence(text))
+                 if _han_count(text) > 20 else [row])
+        # 未切开的原行保留身份，30 秒封顶账不会在最后的 7 秒封顶处重复。
+        retried.extend([list(part) for part in parts] if len(parts) > 1 else [row])
+    fixed = retried
 
     # 记偏短必须在补救之后：补好的屏不算偏短（P468）。
     shortest = None
@@ -1795,9 +1732,11 @@ def _reading_need_s(row) -> float:
     return min(_reading_time_s(_decorate(row[2])) + _ASS_QUANTUM, _NARROW_CAP_S)
 
 
-def _fill_reading_gaps(fixed) -> None:
+def _fill_reading_gaps(fixed, vocal_rows=()) -> None:
     """只向后吃已有空档补阅读时间：不改下一屏起点，不超过 7 秒。"""
     for i, row in enumerate(fixed):
+        if id(row) in vocal_rows:
+            continue
         limit = fixed[i + 1][0] if i + 1 < len(fixed) else None
         need = _reading_need_s(row)
         if row[1] - row[0] < need:
@@ -1808,7 +1747,7 @@ def _fill_reading_gaps(fixed) -> None:
 _NUDGE_MAX_S = 0.15      # C19：为凑 0.84 秒，下一屏最多推后这么多（E1 2026-10-28 由 0.1 改：0.72 秒短句要推 0.12）
 
 
-def _nudge_next_for_min(fixed, pushed: dict) -> None:
+def _nudge_next_for_min(fixed, pushed: dict, vocal_rows=()) -> None:
     """C19（D4 唯一例外，用户 2026-10-27 看并排视频后定）：差一点点就够 0.84 秒的短屏，
     把紧挨的下一屏往后挪，让它单独成屏，不被并进别人的话（「谢谢」并进「天哪」）。
 
@@ -1821,7 +1760,8 @@ def _nudge_next_for_min(fixed, pushed: dict) -> None:
     推不了的照旧交给 `_merge_still_short` 并屏。就地改 ``fixed``。"""
     for i in range(len(fixed) - 1):
         row, nxt = fixed[i], fixed[i + 1]
-        if (id(row) in pushed or row[1] - row[0] >= MIN_DISPLAY_S - 1e-9
+        if (id(row) in vocal_rows or id(nxt) in vocal_rows or id(row) in pushed
+                or row[1] - row[0] >= MIN_DISPLAY_S - 1e-9
                 or not _ends_sentence(row[2]) or (i and not _ends_sentence(fixed[i - 1][2]))):
             continue
         need = MIN_DISPLAY_S - (nxt[0] - row[0])
@@ -1834,25 +1774,24 @@ def _nudge_next_for_min(fixed, pushed: dict) -> None:
         pushed[id(nxt)] = nxt
 
 
-def _merge_still_short(fixed, *, choose=None, wrap=None):
+def _merge_still_short(fixed, vocal_rows=()):
     """补到 0.84 之后仍然偏短的，与相邻条目合并。
 
     向后延长会被下一条的开始时间挡住——两条字幕背靠背时，前一条延不动。
     真实数据证明这不是边角：英文 26 条、日文 18 条卡在这里，最短仍是 0.080 秒
     （P402 的「哦。」原样）。
 
-    合并规则：不得跨长静音；**不得拼出「完整句 + 半句」**（P466，
-    见 `_best_merge_window`）；不得超过 7 秒。不推迟下一屏来代替合并（插入④ 施工 B D4）。
+    合并规则：不得跨长静音；跨句末的两个半句不拼；优先完整句（P466，见 `_best_merge_window`）；
+    不得超过 7 秒。不推迟下一屏来代替合并（插入④ 施工 B D4）。
     仍不足的保留完整文字与有效时间，交给后面的记账。
     """
-    choose = (lambda f, i: _best_merge_window(f, i, wrap=wrap)) if choose is None else choose
     changed = True
     while changed:
         changed = False
         for i, row in enumerate(fixed):
-            if row[1] - row[0] >= MIN_DISPLAY_S - 1e-9:
+            if id(row) in vocal_rows or row[1] - row[0] >= MIN_DISPLAY_S - 1e-9:
                 continue
-            best = choose(fixed, i)
+            best = _best_merge_window(fixed, i, vocal_rows)
             if best is None:
                 continue
             lo, hi = best
@@ -1870,31 +1809,41 @@ def _merge_still_short(fixed, *, choose=None, wrap=None):
     return fixed
 
 
-def _window_is_joinable(fixed, lo, hi) -> bool:
-    """窗口内每一道缝都允许合并：不跨长静音。"""
+def _window_is_joinable(fixed, lo, hi, vocal_rows=()) -> bool:
+    """窗口内每一道缝都允许合并：不跨长静音，也不回填已收好的静音尾。"""
+    if vocal_rows and any(id(row) in vocal_rows for row in fixed[lo:hi + 1]):
+        return False
     for k in range(lo, hi):
         if fixed[k + 1][0] - fixed[k][1] >= _LONG_SILENCE_S:
             return False
     return True
 
 
-_MERGE_PREFER_HAN = 20    # 插入④ 施工 B D16：老规矩拼出来不超过 20 字就用它
-_MERGE_MAX_HAN = 25       # D16：硬上限，都超过就不拼
+def _merge_crosses_sentence_between_fragments(fixed, lo, hi) -> bool:
+    """Q19：短屏可并回自己的句子，不能把上一句的尾和下一句的头拼成一屏。"""
+    # 句末标在词的副本上。原句组结束时，即使译文缺标点也能认出；同组只认 AI 切出的句末。
+    return (_row_opens_mid(fixed, lo) and _row_closes_mid(fixed[hi]) and any(
+        words and isinstance(words[-1], dict) and words[-1].get("_source_sentence_end")
+        for _, _, _, words in fixed[lo:hi]
+    ))
 
 
-def _best_merge_window(fixed, i, *, wrap=None):
-    """D16（用户 2026-10-26 定，门槛 20）：先按老规矩（P466 不拼「一整句+半句」）挑；拼出来 ≤20 字就用它。
-    超过 20 字时，允许只拼左边一张或右边一张（可以是「一整句+半句」），和老规矩那个一起比，
-    取字数最少的（同字数时老规矩优先，再取跨度小的）。都超过 25 字就不拼。"""
+_MERGE_PREFER_HAN = 16    # 常规合并目标
+_MERGE_MAX_HAN = 20       # 应急硬上限
+
+
+def _best_merge_window(fixed, i, vocal_rows=()):
+    """常规 ≤16 字；应急相邻合并最多 20 字，仍守 7 秒和长静音边界。"""
     def han_of(lo, hi):
         return _han_count(_MERGE_JOINER.join(r[2] for r in fixed[lo:hi + 1]))
 
-    best = _best_p466_window(fixed, i, wrap=wrap)
+    best = _best_p466_window(fixed, i, vocal_rows)
     if best is not None and han_of(*best) <= _MERGE_PREFER_HAN:
         return best
     candidates = [] if best is None or han_of(*best) > _MERGE_MAX_HAN else [(han_of(*best), 0, best)]
     for lo, hi in ((i - 1, i), (i, i + 1)):
-        if lo < 0 or hi >= len(fixed) or not _window_is_joinable(fixed, lo, hi):
+        if (lo < 0 or hi >= len(fixed) or not _window_is_joinable(fixed, lo, hi, vocal_rows)
+                or _merge_crosses_sentence_between_fragments(fixed, lo, hi)):
             continue
         span = fixed[hi][1] - fixed[lo][0]
         if han_of(lo, hi) <= _MERGE_MAX_HAN and span <= MAX_DISPLAY_S + 1e-9:
@@ -1902,7 +1851,7 @@ def _best_merge_window(fixed, i, *, wrap=None):
     return min(candidates)[2] if candidates else None
 
 
-def _best_p466_window(fixed, i, *, wrap=None):
+def _best_p466_window(fixed, i, vocal_rows=()):
     """围住第 ``i`` 条短屏、跨度最小的**合法**窗口。合法 = 缝都可合 +
     合出来的屏满足 P466 不变量 + 不超过 7 秒。
 
@@ -1917,21 +1866,24 @@ def _best_p466_window(fixed, i, *, wrap=None):
     while lo >= 0:
         hi = max(i, lo + 1)
         while hi < len(fixed):
-            if not _window_is_joinable(fixed, lo, hi):
+            if not _window_is_joinable(fixed, lo, hi, vocal_rows):
                 break
             span = max(r[1] for r in fixed[lo:hi + 1]) - fixed[lo][0]
             if span > MAX_DISPLAY_S + 1e-9:
                 break                      # 再往右只会更长
             text = _MERGE_JOINER.join(r[2] for r in fixed[lo:hi + 1])
-            if _screen_ok(text, _row_opens_mid(fixed, lo), _row_closes_mid(fixed[hi])):
-                # 排版与跨度一起排序：先避免新造三行以上，再取跨度最小。
-                lines = len(_decorate(text, wrap).split("\n"))
-                key = (lines > 2, span)
+            if (_screen_ok(text, _row_opens_mid(fixed, lo), _row_closes_mid(fixed[hi]))
+                    and not _merge_crosses_sentence_between_fragments(fixed, lo, hi)):
+                # 优先 ≤16 个汉字，再取跨度最小。
+                han = _han_count(text)
+                if han > _MERGE_MAX_HAN:
+                    break
+                key = (han > _MERGE_PREFER_HAN, span)
                 if best_key is None or key < best_key:
                     best, best_key = (lo, hi), key
             hi += 1
         if lo < i:
-            if not _window_is_joinable(fixed, lo, i):
+            if not _window_is_joinable(fixed, lo, i, vocal_rows):
                 break
             if max(r[1] for r in fixed[lo:i + 1]) - fixed[lo][0] > MAX_DISPLAY_S + 1e-9:
                 break                      # 再往左只会更长
@@ -1939,149 +1891,10 @@ def _best_p466_window(fixed, i, *, wrap=None):
     return best
 
 
-def _best_merge_window_pref(fixed, i):
-    """最终排版：并出「两行各是一句完整的话」、而这一屏又不是 ≤4 字语气词的，不并。"""
-    best = _best_merge_window(fixed, i, wrap=_base_wrap)
-    if best is None:
-        return None
-    lo, hi = best
-    text = _MERGE_JOINER.join(r[2] for r in fixed[lo:hi + 1])
-    if (_has_internal_sentence_end(text) and len(_base_wrap(text).split("\n")) >= 2
-            and _reading_units(_render_line(fixed[i][2])) > _FILLER_MAX_UNITS):
-        return None
-    return best
+# ── 内部：单行标点渲染 ──────────────────────────────────────────
 
-
-def _resplit_over_two_lines(fixed, ai_spans=()):
-    """合并之后仍然两行放不下的条目，再切一刀（G12-B 修法 1）。
-
-    `_merge_still_short` 把两条短屏粘成一条，粘完之后可能放不下两行。
-    **合并制造的问题，由合并之后的一步收拾，而不是让它出厂。**
-
-    * **判断行数问 `_decorate`**，与最终渲染使用相同的换行逻辑。
-    * **先试句末，再试逗号**（P466）：先合后拆同样可能切出「完整句 + 半句」
-      （标准模式 52.090s「咱们去机场吧，好吗？ 太久没穿我的登山靴了，」）。
-    * **`require_min_display=True`**：重拆自己再造出短屏就成了循环。
-    * **只切一刀，不递归**：切完仍超两行的，走 `over_two_lines` 记账——照常交付，但不静默。
-    """
-    out = []
-    for i, row in enumerate(fixed):
-        start, end, text, words = row
-        # 插入④ 施工 B D1 + D17：碰到 AI 句的屏不重拆（程序没有词证据，只能按比例猜）；程序句照旧（U3）
-        if len(_decorate(text).split("\n")) <= 2 or _touches(start, end, ai_spans):
-            out.append(row)
-            continue
-        keep_whole = (_row_opens_mid(fixed, i), _row_closes_mid(row))
-        found = None
-        for pattern in (_SENT_END, _COMMA):
-            found = _find_safe_cut(start, end, text, words, pattern,
-                                   require_min_display=True, keep_whole=keep_whole,
-                                   cap=_NARROW_CAP_S)
-            if found is not None:
-                break
-        if found is None:
-            out.append(row)     # 切不动就整条保留，交给封顶与超行记账
-            continue
-        zh_pos, idx, left_end, right_start = found
-        out.append([start, left_end, text[:zh_pos].strip(), words[:idx]])
-        out.append([right_start, end, text[zh_pos:].strip(), words[idx:]])
-    return out
-
-
-# ── 内部：刀② 换行 + 标点渲染 ────────────────────────
-#
-# G6：这里原来写的是「换行 + 装饰」。「装饰」是个筐，什么都能往里装，
-# 装了没人看得出来——`[?]` 存疑标记就是这么混进用户成品的。
-# 改成明写的清单之后，下一个想往这里加东西的人，会发现自己是在往一个有明确清单的地方加东西。
-#
-# **这个函数只允许做两件事：换行、标点渲染。**
-# G12 第三批 B 收尾：删掉了「短两行合回一行」（16 单位以内本来就不折），加了标点渲染。
-# 要加第三件，同样先改这里。
-
-
-def _decorate(text, wrap=None):
-    wrap = wrap_lines if wrap is None else wrap
-    return wrap(text)
-
-
-def wrap_lines(text: str, max_chars: float | None = None, *,
-               first_max: float | None = None) -> str:
-    """刀②：一屏之内怎么换行，返回**渲染后**的各行。仍是一条，时间不变。
-
-    G12 第三批 B（排版 §12 第 2 步、§14.2、§15.2）：先用原来的断点（AI 标记也要过
-    「不许换行」名单）；放不下两行才允许在两个汉字之间换（规则 D）；含书名号的字幕，
-    这两轮都不在书名里换，仍放不下才放开书名。打了补丁反而排不进两行 → 退回没打补丁的换行。
-    基准排版（``_RULES.pref`` 为假）只用原来的断点。
-    """
-    if not _RULES.pref:
-        return _base_wrap(text, max_chars, first_max=first_max)
-    rounds = [functools.partial(_tier_marked, allow_title=False),
-              functools.partial(_tier_d5, allow_title=False)]
-    if "《" in text:
-        rounds.append(functools.partial(_tier_d5, allow_title=True))
-    for tier in rounds:
-        out = _wrap_with(text, max_chars, first_max, tier)
-        if not _over(out):
-            break
-    ref = _wrap_d(text, max_chars, first_max=first_max)
-    if _over(out) and not _over(ref):
-        return ref
-    return out
-
-
-def _base_wrap(text, max_chars=None, *, first_max=None):
-    """原来的换行：只在标点、空格、中外文交界处断（书名号里的断点排最末）。"""
-    return _wrap_with(text, max_chars, first_max, _base_tier)
-
-
-def _wrap_d(text, max_chars=None, *, first_max=None):
-    """原来的断点放不下两行时，才允许规则 D 的汉字间断点（实验 hanbreak.make_wrap("D")）。"""
-    out = _base_wrap(text, max_chars, first_max=first_max)
-    if not _over(out):
-        return out
-    return _wrap_with(text, max_chars, first_max, _tier_d)
-
-
-def _over(text: str) -> bool:
-    """超过两行，或有一行超过 16 单位。"""
-    lines = text.split("\n")
-    return len(lines) > 2 or any(_line_units(x) > LINE_MAX_UNITS + 1e-9 for x in lines)
-
-
-def _wrap_with(text: str, max_chars, first_max, tier) -> str:
-    """按给定的断点等级函数 ``tier`` 换行。
-
-    规则：
-      1. 渲染后整行（含前缀预算）放得下 → 不折。
-      2. 放得进两行 → 在合法断点里挑，排序见 `_best_break`。
-      3. 放不进两行 → 逐行尽量填满（行数 > 2 交给 `_needs_split` 去拆屏）。
-
-    断点在**带标点的内部文字**上选（标点是最可靠的断点），行长按**渲染后**每行算。
-    合法断点：不切开拉丁单词/数字组合；标点与收尾引号留在上一行行尾；
-    上一行不以开引号结尾；不拆开「——」「……」；两个汉字之间能不能断由 ``tier`` 决定。
-    找不到合法断点就不折（不硬切）。
-    """
-    max_chars = LINE_MAX_UNITS if max_chars is None else max_chars   # 调用时读取，常量改了立即生效
-    first_max = max_chars if first_max is None else first_max
-    if _line_units(_render_line(text)) <= first_max + 1e-9:
-        return _render_line(text)
-    k = _best_break(text, first_max, max_chars, tier=tier)
-    if k is not None:
-        return _render_line(text[:k]) + "\n" + _render_line(text[k:])
-    # 放不进两行：逐行尽量填满。第一行在上限内找不到合法断点时，退到最近的合法断点
-    # （这一行会超长，但行数如实变多，`_needs_split` 才看得见要拆屏）。
-    lines, rest, budget = [], text, first_max
-    while _line_units(_render_line(rest)) > budget + 1e-9:
-        k = _best_break(rest, budget, None, tier=tier)
-        if k is None:
-            k = _best_break(rest, float("inf"), None, earliest=True, tier=tier)
-        if k is None:
-            break
-        lines.append(rest[:k])
-        rest = rest[k:]
-        budget = max_chars
-    lines.append(rest)
-    return "\n".join(x for x in (_render_line(line) for line in lines) if x)
+def _decorate(text):
+    return _render_line(text)
 
 
 def _render_line(line: str) -> str:
@@ -2094,13 +1907,13 @@ def _render_line(line: str) -> str:
     * 顿号只保留在列举中间，行末的删掉。
     * AI 断句的断点记号 `SPLIT_MARK` 最先删掉，不留任何痕迹（P475）。
     """
-    s = line.replace(SPLIT_MARK, "")
+    s = _join_breaks(line.replace(SPLIT_MARK, ""))
     s = re.sub(rf"[，。]([{_CLOSER_CLASS}]+)", r"\1 ", s)
     s = re.sub(rf"(?<=[{_HAN}{_ZH_CLOSERS}])[,.](?!\d)", " ", s)
     s = s.replace("，", " ").replace("。", " ")
     s = re.sub(rf"(?<=[{_HAN}])\?", "？", s)
     s = re.sub(rf"(?<=[{_HAN}])!", "！", s)
-    s = re.sub(r" {2,}", " ", s).strip()
+    s = re.sub(r"\s+", " ", s).strip()
     return re.sub(r"、+$", "", s).strip()
 
 
@@ -2112,227 +1925,10 @@ def _is_han(ch: str) -> bool:
     return "㐀" <= ch <= "鿿" or "豈" <= ch <= "﫿"
 
 
-def _break_tier(text: str, k: int) -> int | None:
-    """在 text[k] 之前断行的等级（越小越好）；None = 不合法。
-
-    1 句末标点后 > 2 逗号类标点后 > 3 中文旁已有的空格 > 4 汉字与拉丁字母/数字交界
-    > 5 两个英文单词之间的空格。句末与逗号**分两级**（合同增量 #3）：合成一级的话，
-    「同级优先上短下长」会把下一句的开头挂到上一行。
-    """
-    left, right = text[:k].rstrip(), text[k:].lstrip()
-    if not left or not right:
-        return None
-    a, b = text[k - 1], text[k]
-    if right[0] in _NO_LINE_START or left[-1] in _OPENERS:
-        return None
-    if _is_word_char(a) and _is_word_char(b):
-        return None                       # 拉丁单词、数字组合中间
-    if a == b and a in "—…":
-        return None                       # 「——」「……」中间
-    core = left.rstrip(_TRAILING_CLOSERS)
-    if core and _SENT_END.fullmatch(core[-1]):
-        return 1
-    if core and (_COMMA.fullmatch(core[-1]) or core.endswith("——") or core.endswith("……")):
-        return 2
-    if a.isspace() or b.isspace():
-        # 两个英文单词之间的空格（「Tame Impala」）是最弱的断点，排在中外文交界之后；
-        # 中文片段之间、标点旁的空格（合并连接符）排第三。AI 断句的断点记号 `SPLIT_MARK`
-        # 也是空白字符，走同一条规则，等级与空格完全相同（P475）。
-        before, after = left[-1], right[0]
-        return 5 if _is_word_char(before) and _is_word_char(after) else 3
-    if (_is_han(a) and _is_word_char(b)) or (_is_word_char(a) and _is_han(b)):
-        return 4
-    return None
-
-
 def _inside_title(text: str, k: int) -> bool:
     """位置 k 落在书名号《…》里面。"""
     head = text[:k]
     return head.count("《") > head.count("》")
-
-
-def _base_tier(text: str, k: int, allow_title: bool = True) -> int | None:
-    """原来的断点等级；书名号里面的断点排最末（8），``allow_title=False`` 时不许（排版 §14.2）。"""
-    tier = _break_tier(text, k)
-    if tier is not None and 0 < k < len(text) and _inside_title(text, k):
-        return 8 if allow_title else None
-    return tier
-
-
-_JIEBA = None
-_JIEBA_FAILED = False
-
-
-def _jieba():
-    """分词工具 jieba，首次用时加载；加载失败只记一次日志，以后都不再用（排版 §14.3）。"""
-    global _JIEBA
-    if _JIEBA is None and not _JIEBA_FAILED:
-        try:
-            import jieba
-            jieba.setLogLevel(logging.ERROR)
-            _JIEBA = jieba
-        except Exception as exc:  # noqa: BLE001  任何加载失败都退回现行换行
-            _jieba_failed(exc)
-    return _JIEBA
-
-
-def _jieba_failed(exc) -> None:
-    """分词工具不可用：不在两个汉字中间换行 / 拆屏，等于现行正式软件换行；任务不失败。"""
-    global _JIEBA, _JIEBA_FAILED
-    _JIEBA = None
-    if not _JIEBA_FAILED:
-        _log.warning("分词工具不可用，换行退回现行规则（不在两个汉字中间换行）：%r", exc)
-    _JIEBA_FAILED = True
-    _jieba_bounds.cache_clear()
-    _jieba_tokens.cache_clear()
-    _pos_tags.cache_clear()
-
-
-@functools.lru_cache(maxsize=None)
-def _jieba_bounds(text: str) -> frozenset:
-    """分词工具切出的词缝位置。词典在第一次分词时才加载，出错也退回（确认轮外审）。"""
-    jb = _jieba()
-    if jb is None:
-        return frozenset()
-    bounds, pos = set(), 0
-    try:
-        for word in jb.cut(text):
-            pos += len(word)
-            bounds.add(pos)
-    except Exception as exc:  # noqa: BLE001
-        _jieba_failed(exc)
-        return frozenset()
-    return frozenset(bounds)
-
-
-@functools.lru_cache(maxsize=None)
-def _jieba_tokens(text: str) -> tuple:
-    if _jieba() is None:
-        return ()
-    try:
-        return tuple(_jieba().cut(text))
-    except Exception as exc:  # noqa: BLE001
-        _jieba_failed(exc)
-        return ()
-
-
-@functools.lru_cache(maxsize=None)
-def _pos_tags(text: str) -> dict:
-    """每个词开头位置的词性；标注出错时退回（不给优先级，不会断到禁止的位置）。"""
-    if _jieba() is None:
-        return {}
-    starts, pos = {}, 0
-    try:
-        import jieba.posseg as posseg
-        for word, flag in posseg.cut(text):
-            starts[pos] = flag
-            pos += len(word)
-    except Exception as exc:  # noqa: BLE001
-        _jieba_failed(exc)
-        return {}
-    return starts
-
-
-def _phrase_head_tier(text: str, k: int) -> int:
-    tag = _pos_tags(text).get(k, "")
-    return 6 if tag[:2] in _PHRASE_HEAD_TAGS or tag[:1] in ("p", "d", "c", "v", "t") else 7
-
-
-def _tier_c(text: str, k: int) -> int | None:
-    """规则 C：原来的断点之外，允许在分词工具的词缝上断两个汉字；虚词不和它抓住的词分开。"""
-    tier = _base_tier(text, k)
-    if tier is not None:
-        return tier
-    if not 0 < k < len(text):
-        return None
-    if not (_is_han(text[k - 1]) and _is_han(text[k])):
-        return None
-    if k not in _jieba_bounds(text):
-        return None
-    if text[k] in _NO_BREAK_BEFORE or any(text[:k].endswith(w) for w in _NO_BREAK_AFTER):
-        return None
-    return 6
-
-
-def _tier_d(text: str, k: int) -> int | None:
-    """规则 D：规则 C + 优先断在新短语开头前面（介词、副词、连词、动词、时间词）。"""
-    tier = _tier_c(text, k)
-    return _phrase_head_tier(text, k) if tier == 6 else tier
-
-
-def _left_ends_with_no_break_word(left: str) -> bool:
-    """断点左边最后一个词（按分词工具的整词比：「机会」不算「会」）在「不许换行」名单里。"""
-    tokens = _jieba_tokens(left)
-    return bool(tokens) and tokens[-1] in _NO_BREAK_AFTER
-
-
-def _tier_marked(text: str, k: int, allow_title: bool = True) -> int | None:
-    """原来的断点；翻译后 AI 标的断点落在两个汉字之间时也过「不许换行」名单（排版 §15.2）。
-
-    认「是不是 AI 标记」看这个位置有没有断点记号，不看等级（§14.2）。
-    """
-    tier = _base_tier(text, k, allow_title)
-    if tier is not None and SPLIT_MARK in text[max(0, k - 1):k + 1]:
-        left = text[:k].replace(SPLIT_MARK, "").replace(" ", "")
-        right = text[k:].replace(SPLIT_MARK, "").replace(" ", "")
-        if left and right and _is_han(left[-1]) and _is_han(right[0]):
-            if _left_ends_with_no_break_word(left) or right[0] in _NO_BREAK_BEFORE:
-                return None
-    return tier
-
-
-def _tier_d5(text: str, k: int, allow_title: bool = True) -> int | None:
-    """最终排版用的断点等级：``_tier_marked`` + 规则 D；书名里的汉字间断点前两轮不许、放开时排最末。"""
-    tier = _tier_marked(text, k, allow_title)
-    if tier is not None:
-        return tier
-    if not 0 < k < len(text):
-        return None
-    if _inside_title(text, k) and not allow_title:
-        return None
-    if not (_is_han(text[k - 1]) and _is_han(text[k])):
-        return None
-    if k not in _jieba_bounds(text):
-        return None
-    if (text[k] in _NO_BREAK_BEFORE or any(text[:k].endswith(w) for w in _NO_BREAK_AFTER)
-            or _left_ends_with_no_break_word(text[:k])):
-        return None
-    if _inside_title(text, k):
-        return 8
-    return _phrase_head_tier(text, k)
-
-
-def _best_break(text: str, first_max: float, second_max: float | None, *, earliest=False,
-                tier=None):
-    """挑断点。行长一律按渲染后的每一行算。
-
-    两行模式（second_max 给定）：两行都放得下的断点里，按
-    (上一行只有一两个单位, 等级, 上一行比下一行长, 两行差) 取最小——
-    先避开上一行只剩一两个字，再看断点等级，同级里优先上短下长，最后取两行最接近。
-    多行模式（second_max=None）：只要求第一行放得下，取 (等级, -第一行长度) 最小；
-    earliest=True 时取最靠前的合法断点（用于第一行怎么都放不下的情况）。
-    """
-    tier_of = _base_tier if tier is None else tier
-    best, best_key = None, None
-    for k in range(1, len(text)):
-        tier = tier_of(text, k)
-        if tier is None:
-            continue
-        u1 = _line_units(_render_line(text[:k]))
-        if u1 > first_max + 1e-9:
-            continue
-        if second_max is not None:
-            u2 = _line_units(_render_line(text[k:]))
-            if u2 > second_max + 1e-9:
-                continue
-            key = (u1 <= 2 + 1e-9, tier, u1 > u2 + 1e-9, abs(u1 - u2))
-        elif earliest:
-            key = (u1,)
-        else:
-            key = (tier, -u1)
-        if best_key is None or key < best_key:
-            best, best_key = k, key
-    return best
 
 
 # ── 内部：结构检查 ──────────────────────────────────────────────

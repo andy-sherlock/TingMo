@@ -15,7 +15,6 @@
 从未调用产品代码，删掉产品代码它们也照样全绿。零覆盖，已整类删除。
 """
 import inspect
-import re
 from pathlib import Path
 
 from test import locked_decision
@@ -26,7 +25,6 @@ from backend.core import display_timeline as dt
 from backend.core.display_timeline import (
     MAX_ZH_CHARS,
     build_display_timeline,
-    wrap_lines,
 )
 
 _FRONTEND = Path(__file__).resolve().parents[1] / "frontend" / "index.html"
@@ -53,13 +51,6 @@ def _texts(segs):
 
 # ── C1 / C13：存疑不再进入用户成品，且删除边界正确 ────────────────────
 
-
-
-def _without_jieba(monkeypatch):
-    """G12 第三批 B（排版 §14.3）：分词工具不可用 → 不在两个汉字之间换行（等于原来的换行）。"""
-    for cache in (dt._jieba_bounds, dt._jieba_tokens, dt._pos_tags):
-        cache.cache_clear()
-    monkeypatch.setattr(dt, "_jieba", lambda: None)
 
 def test_c1_uncertain_segment_has_no_marker():
     """C1：uncertain=True 的句子，输出里不含 [?]。
@@ -88,8 +79,8 @@ def test_c13_uncertain_true_and_false_produce_identical_text():
     assert marked == clean
 
 
-def test_c13_multiline_uncertain_also_identical():
-    """C13：需要换行的长句，存疑与否同样必须逐字节相同。"""
+def test_c13_long_uncertain_also_identical():
+    """C13：长句的字幕输出也必须逐字节相同。"""
     long_zh = "这是第一句话足够长了。" + "这是第二句话也足够长了。" + "第三句。"
     assert _texts([_Seg(long_zh, uncertain=True)]) == \
         _texts([_Seg(long_zh, uncertain=False)])
@@ -150,11 +141,7 @@ def test_c3_uncertain_survives_archive_round_trip():
     assert list(envelope)[0].uncertain is True, "uncertain 没能从任务状态读回"
 
 
-# ── C8 / C9：说话人前缀的换行预算 ─────────────────────────────────
-
-
-def _first_line(text):
-    return text.split("\n")[0]
+# ── C8 / C9：单行字幕与前缀 ─────────────────────────────────
 
 
 def test_c8_one_line_keeps_body_when_a_break_exists():
@@ -172,23 +159,9 @@ def test_c8_short_body_stays_on_one_line():
     assert "\n" not in text
 
 
-def test_c8_never_hard_cuts_when_no_break_exists(monkeypatch):
-    """C8 的另一半：**没有标点可断时保持原样，绝不硬切。**
-
-    `wrap_lines` 从不硬切，这是它的固有性格——实测 50 字无标点的输入
-    原样输出 50 字一行。为了把首行从 21 字凑到 20 字去硬切，会把
-    「十九个字的一句话」切成十八个字 + 一个孤零零的句号，比 21 字更难看。
-
-    这是 2026-08-02 P404 第五轮那个教训的形状：**为消灭一个构造案例
-    而引入真实场景的伤害**。用户已裁决走「有标点就帮忙，没标点就算了」。
-    """
-    # G12 第三批 B：排版 §12 起允许在分词词缝上断两个汉字；分词工具不可用时退回原规则（§14.3）
-    _without_jieba(monkeypatch)
-    zh = "一" * 19                      # 19 字，一个标点都没有
-    text = _texts([_Seg(zh)])[0]
-
-    assert text == zh, f"没有标点却被切开了（硬切）：{text!r}"
-    assert "\n" not in text, "无合法断点时不得硬切"
+def test_c8_never_hard_cuts_when_no_break_exists():
+    zh = "一" * 19
+    assert _texts([_Seg(zh)]) == [zh], "19 字无自然断点时应保留原屏"
 
 
 def test_c8_long_text_stays_single_line_per_screen():
@@ -220,23 +193,16 @@ def test_c8_short_untranslated_stays_on_one_line():
     assert text == "【未翻译】前半句内容 后半句内容", f"短的未翻译句没有一行，或正文被改动了：{text!r}"
 
 
-def test_c9_plain_subtitle_wrapping_is_byte_identical():
-    """C9（目的不变：无前缀字幕走同一个换行函数、默认参数等于唯一行长常量）。
-    行长常量改为 `LINE_MAX_UNITS`；`MAX_ZH_CHARS` 只剩 sentence_splitter 的 AI 断句门槛（见 C11）。"""
-    samples = [
-        "短句。",
-        "一" * 20,
-        "一" * 21,
-        "这是一个很长的句子需要换行处理，后面还有更多内容要说，最后还有一段。",
-    ]
-    for zh in samples:
-        assert wrap_lines(zh) == wrap_lines(zh, dt.LINE_MAX_UNITS), \
-            f"默认参数与显式传参结果不同：{zh!r}"
-        # V5：两行屏若 24 单位内读得过来，会并成一行（问题 1/2）；其余仍与 wrap_lines 逐字节相同
-        got, want = _texts([_Seg(zh)])[0], wrap_lines(zh)
-        # 永不双行（用户 2026-10-12 定）：有换行的结果一律并成一行，比较时忽略空白
-        assert "\n" not in got and "".join(got.split()) == "".join(want.split()), \
-            f"无前缀字幕的换行结果与 wrap_lines 不一致：{zh!r}"
+@pytest.mark.parametrize("zh,expected", [
+    ("短句。", "短句"),
+    ("一" * 20, "一" * 20),
+    ("一" * 21, "一" * 21),
+    ("前半句，\n后半句。", "前半句 后半句"),
+    ("这是一个很长的句子需要换行处理，后面还有更多内容要说，最后还有一段。",
+     "这是一个很长的句子需要换行处理 后面还有更多内容要说 最后还有一段"),
+])
+def test_c9_plain_subtitle_preserves_body_in_one_line(zh, expected):
+    assert _texts([_Seg(zh)]) == [expected]
 
 
 # ── C11：阈值常量单一来源不变 ─────────────────────────────────────
@@ -415,16 +381,14 @@ def _render_translation_summary_source(source):
 # ── 走查 Q1：注释不得再用「装饰」这个筐 ──────────────────────────
 
 
-def test_walkthrough_q1_decorate_comment_names_what_it_does():
-    """⑤ 走查偏差 1：`_decorate` 的说明必须明写它干了什么，不许用「装饰」。
+def test_walkthrough_q1_rendering_documentation_names_what_it_does():
+    """⑤ 走查偏差 1：渲染入口的说明必须明写它干了什么，不许用「装饰」。
 
     「装饰」是个筐，什么都能往里装，装了没人看得出来——[?] 就是这么混进
     交付物、且六道审查全没发现的。改成明写的清单之后，
     下一个想往这里加东西的人，会发现自己在往一个有明确清单的地方加东西。
     """
-    source = inspect.getsource(dt)
-    marker = re.search(r"#\s*──\s*内部：刀②[^\n]*", source)
-    assert marker, "找不到刀②那一行说明"
-    assert "装饰" not in marker.group(0), \
-        f"刀②的说明仍在用「装饰」这个筐：{marker.group(0)}"
-    assert "换行" in marker.group(0) and "标点渲染" in marker.group(0)
+    description = inspect.getdoc(dt._render_line)
+    assert description, "找不到单行渲染的说明"
+    assert "装饰" not in description
+    assert "标点渲染" in description and "只作用于一行" in description

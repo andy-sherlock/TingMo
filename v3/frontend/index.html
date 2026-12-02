@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>Video Subber</title>
 <style>
+@font-face{font-family:"Sarasa UI SC";src:url("fonts/SarasaUiSC-Regular.ttf") format("truetype");font-weight:400;font-style:normal;font-display:swap}
 /* ════════════════════════════════════════════════════
    Video Subber V2 - Steve Jobs 重设计版
    ════════════════════════════════════════════════════ */
@@ -25,7 +26,7 @@
   }
 }
 body{
-  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Sarasa UI SC",sans-serif;
   background:var(--bg);color:var(--text);min-height:100vh;-webkit-font-smoothing:antialiased;
 }
 .app{position:relative;width:100%;max-width:920px;margin:0 auto;padding:24px 20px 60px}
@@ -307,7 +308,7 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 
 /* ── Style Preview ── 按成片比例画（P473）：尺寸都写成“占画面宽度的比例”，数值由 updatePreview 按 SUB_FRAME 填入，小画面和放大画面共用一套 */
 .style-preview-box{position:relative;width:100%;aspect-ratio:16/9;margin-top:10px;border-radius:var(--r-sm);overflow:hidden;cursor:zoom-in;container-type:inline-size;background:linear-gradient(135deg,#5b6b7a,#2f3a44 60%,#1e252b);color:#fff}
-.style-preview-sub{position:absolute;left:calc(var(--sub-margin-x) * var(--sub-unit));right:calc(var(--sub-margin-x) * var(--sub-unit));bottom:calc(var(--sub-margin-v) * var(--sub-unit));text-align:center;line-height:var(--sub-line);font-size:calc(var(--sub-px) * var(--sub-unit));-webkit-text-stroke:calc(var(--sub-outline-w) * 2 * var(--sub-unit)) var(--sub-outline-c);paint-order:stroke fill;text-shadow:calc(var(--sub-shadow) * var(--sub-unit)) calc(var(--sub-shadow) * var(--sub-unit)) 0 rgba(0,0,0,.5)}
+.style-preview-sub{position:absolute;left:calc(var(--sub-margin-x) * var(--sub-unit));right:calc(var(--sub-margin-x) * var(--sub-unit));bottom:calc(var(--sub-margin-v) * var(--sub-unit));text-align:center;line-height:var(--sub-line);font-family:"Sarasa UI SC",sans-serif;font-size:calc(var(--sub-px) * var(--sub-unit));-webkit-text-stroke:calc(var(--sub-outline-w) * 2 * var(--sub-unit)) var(--sub-outline-c);paint-order:stroke fill;text-shadow:calc(var(--sub-shadow) * var(--sub-unit)) calc(var(--sub-shadow) * var(--sub-unit)) 0 rgba(0,0,0,.5)}
 .style-preview-box.top .style-preview-sub{bottom:auto;top:calc(var(--sub-margin-v) * var(--sub-unit))}
 .style-preview-hint{position:absolute;right:6px;top:6px;padding:1px 8px;border-radius:var(--r-sm);background:rgba(0,0,0,.45);color:#fff;font-size:11px;line-height:1.6;pointer-events:none}
 .style-preview-box.top .style-preview-hint{top:auto;bottom:6px}
@@ -421,7 +422,7 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
       </div>
     </section>
     <section class="acc-item" data-acc="smart-translate">
-      <button class="acc-head" type="button" onclick="toggleAcc('smart-translate')"><div class="nav-icon">智</div><div class="acc-title"><strong>智能翻译</strong><span>API Key、逐段、上下文感知</span></div><div class="chev">›</div></button>
+      <button class="acc-head" type="button" onclick="toggleAcc('smart-translate')"><div class="nav-icon">智</div><div class="acc-title"><strong>智能翻译</strong><span>API Key</span></div><div class="chev">›</div></button>
       <div class="acc-body" id="accBodySmartTranslate"></div>
     </section>
     <section class="acc-item" data-acc="output">
@@ -528,7 +529,6 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 <div class="card settings-panel" id="styleSubSection">
   <div class="card-label">字幕样式</div>
   <div class="row">
-    <label class="style-field"><span>字体</span><select id="styleFont"><option>PingFang SC</option><option>Noto Sans CJK SC</option><option>Heiti SC</option><option>Songti SC</option><option>Kaiti SC</option></select></label>
     <label class="style-field"><span>字号</span><select id="styleSize"><option value="34">34px</option><option value="38">38px</option><option value="42">42px</option><option value="46">46px</option><option value="50">50px</option><option value="56">56px</option><option value="72" selected>72px</option></select></label>
     <label class="style-field"><span>颜色</span><select id="styleColor"><option value="white" selected>白色</option><option value="yellow">黄色</option><option value="green">绿色</option><option value="cyan">青色</option></select></label>
     <label class="style-field"><span>描边</span><select id="styleOutline"><option value="black" selected>黑色描边</option><option value="white">白色描边</option><option value="none">无描边</option></select></label>
@@ -553,19 +553,10 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 </div>
 
 <!-- ═══════════════ Region 4: Translation ═══════════════ -->
-<!-- 智能翻译区（contextAware 从高级挪进这里） -->
 <div class="card settings-panel" id="smartTransSection">
   <div class="trans-section-title">智能翻译</div>
   <div class="trans-section-sub">用 Claude、GPT 这类大模型翻译，更懂上下文和专业词，需要你自己的 API Key。</div>
   <div class="smart-trans-config" id="smartTransConfigBody">
-    <div class="row">
-      <span style="font-size:13px;min-width:70px">翻译方式</span>
-      <div class="toggle" id="ctxToggle">
-        <button class="active" data-v="false">逐段翻译</button>
-        <button data-v="true">上下文感知</button>
-      </div>
-    </div>
-    <div class="info-note">上下文感知：先阅读完整字幕理解语境（主题、人物、术语），再逐段翻译。更准确，但耗时更长。</div>
     <div class="key-guide" id="keyGuide" hidden>
       <div class="key-guide-title">还没有 Key？三步拿到 DeepSeek 的 Key</div>
       <div class="key-guide-sub">软件免费，翻译用你自己的 Key，一部 30 分钟片约一毛钱。</div>
@@ -688,9 +679,9 @@ const State={
   availableBackends:{llm:[]},
   settings:{
     subtitles:"no",outputMode:"burn",model:DEFAULT_MODEL,
-    contextAware:false,apiKeys:[],savePath:"~/Downloads/Video-Subber",
+    apiKeys:[],savePath:"~/Downloads/Video-Subber",
     transcriptionTier:"standard",
-    style:{font:"PingFang SC",size:72,color:"white",outlineColor:"black",bgColor:"transparent"}
+    style:{font:"Sarasa UI SC",size:72,color:"white",outlineColor:"black",bgColor:"transparent"}
   }
 };
 const MODELS=["large-v3-turbo","large-v2","large-v3"];
@@ -811,14 +802,6 @@ function updateBackendLists(data){
   onPlatformChange();
   $('apiTip').textContent=`可用平台: ${data.llm.map(b=>b.name).join(' / ')}。添加 API Key 即可启用智能翻译。`;
   $('apiRow').style.display='flex';
-  syncContextAwareBtn();
-}
-
-function syncContextAwareBtn(){
-  const hasKeys=State.settings.apiKeys&&State.settings.apiKeys.length>0;
-  const ctxBtns=document.querySelectorAll('#ctxToggle button');
-  ctxBtns.forEach(b=>{if(b.dataset.v==='true'){b.disabled=!hasKeys;b.style.opacity=hasKeys?'1':'0.35'}});
-  if(!hasKeys&&State.settings.contextAware){State.settings.contextAware=false;ctxBtns.forEach(b=>b.classList.toggle('active',b.dataset.v==='false'))}
 }
 
 // ============ 两幕式场景管理 ============
@@ -935,7 +918,6 @@ function _settingsMatchDone(){
   if(String(s.subtitles)!==String(c.subtitles??'no'))return false;
   if(String(normalizeJobOutputMode(s))!==String(normalizeJobOutputMode(c)))return false;
   if(String(s.model)!==String(c.model??DEFAULT_MODEL))return false;
-  if(String(s.contextAware)!==String(c.contextAware??false))return false;
   if(JSON.stringify(s.apiKeys||[])!==JSON.stringify(c.apiKeys||[]))return false;
   if(JSON.stringify(s.style||{})!==JSON.stringify(c.style||{}))return false;
   if(String(s.savePath||'')!==String(c.savePath||''))return false;
@@ -1188,7 +1170,6 @@ function pollModelProgress(modelId){
   setTimeout(check,300);
 }
 
-$('ctxToggle').addEventListener('click',e=>{if(e.target.tagName!=='BUTTON')return;e.target.parentElement.querySelectorAll('button').forEach(b=>b.classList.remove('active'));e.target.classList.add('active');State.settings.contextAware=e.target.dataset.v==='true';saveConfig();refreshStartBtn()});
 $('mainTierToggle').addEventListener('click',e=>{if(e.target.tagName!=='BUTTON')return;e.target.parentElement.querySelectorAll('button').forEach(b=>b.classList.remove('active'));e.target.classList.add('active');State.settings.transcriptionTier=e.target.dataset.v;saveConfig();refreshStartBtn()});
 
 // ============ Platform / Model select ============
@@ -1617,7 +1598,7 @@ $('apiAddBtn').addEventListener('click',()=>{
     State.settings.apiKeys.push(entry);
   }
   cancelEdit();
-  buildKeyList();saveConfig();refreshStartBtn();syncContextAwareBtn();
+  buildKeyList();saveConfig();refreshStartBtn();
 });
 
 $('apiCancelBtn').addEventListener('click', cancelEdit);
@@ -1640,7 +1621,7 @@ function deleteKey(i){
   if(_editingKeyIdx===i) cancelEdit();
   else if(_editingKeyIdx>i) _editingKeyIdx--;
   State.settings.apiKeys.splice(i,1);
-  buildKeyList();saveConfig();refreshStartBtn();syncContextAwareBtn();
+  buildKeyList();saveConfig();refreshStartBtn();
 }
 function maskKey(k){return k.length>8?'···'+k.slice(-4):'···'}
 
@@ -1727,22 +1708,22 @@ function cancelEdit(){
 }
 
 // ============ Style Preview ============
-// 字幕引擎的字号 × 系数 ≈ 1080p 成片里每个汉字的宽度（纯黑画面烧 12 个字实测，72 号，P473）。
-// 系数随字体不同；思源黑体本机没装，引擎退回苹方，这里按苹方近似。字体下拉框每一项都要有（测试锁住）。
-const SUB_FONT_FACTOR={"PingFang SC":0.708,"Noto Sans CJK SC":0.708,"Heiti SC":0.988,"Songti SC":0.990,"Kaiti SC":0.994};
+const DEFAULT_SUBTITLE_FONT="Sarasa UI SC";
+// 1080p 成片中 12 个 72 号汉字实测宽 710px，系数取 710 ÷ (12 × 72)。
+const SUB_FONT_FACTOR={"Sarasa UI SC":0.822};
 // 成片口径：画面宽 1920、左右边距 96、上下边距 46、阴影 2——与 subtitle_style.py 写进字幕文件的相同（测试锁住）。
 const SUB_FRAME={width:1920,marginX:96,marginV:46,shadow:2};
 function _readStyleFromDOM(){
-  return {font:$('styleFont').value,size:parseInt($('styleSize').value),color:$('styleColor').value,outlineColor:$('styleOutline').value,outlineWidth:parseInt($('styleOutlineWidth').value)||2,bgColor:'transparent'};
+  return {font:DEFAULT_SUBTITLE_FONT,size:parseInt($('styleSize').value),color:$('styleColor').value,outlineColor:$('styleOutline').value,outlineWidth:parseInt($('styleOutlineWidth').value)||2,bgColor:'transparent'};
 }
 function updatePreview(){
   const p=$('stylePreview');
   const s=_readStyleFromDOM();
   const cmap={white:'#fff',yellow:'#ff0',green:'#0f0',cyan:'#0ff'};
-  p.style.fontFamily=s.font;
+  p.style.fontFamily=DEFAULT_SUBTITLE_FONT;
   p.style.color=cmap[s.color]||'#fff';
   p.style.setProperty('--sub-unit',`calc(100cqw / ${SUB_FRAME.width})`);
-  const k=SUB_FONT_FACTOR[s.font]||SUB_FONT_FACTOR['PingFang SC'];
+  const k=SUB_FONT_FACTOR[DEFAULT_SUBTITLE_FONT];
   p.style.setProperty('--sub-px',String(s.size*k));
   p.style.setProperty('--sub-line',String(1/k));   // 字幕引擎的行距等于字号本身，换算成网页行高是 1 ÷ 系数
   p.style.setProperty('--sub-margin-x',String(SUB_FRAME.marginX));
@@ -1765,7 +1746,7 @@ function closePreviewZoom(){
   $('previewZoomMount').replaceChildren();
 }
 function bindStylePreview(){
-  ['styleFont','styleSize','styleColor','styleOutline','styleOutlineWidth'].forEach(id=>$(id).addEventListener('change',()=>{$('styleConfirmed').style.display='none';updatePreview()}));
+  ['styleSize','styleColor','styleOutline','styleOutlineWidth'].forEach(id=>$(id).addEventListener('change',()=>{$('styleConfirmed').style.display='none';updatePreview()}));
   $('stylePreview').addEventListener('click',openPreviewZoom);
   $('previewZoomOverlay').addEventListener('click',e=>{if(e.target===e.currentTarget||e.target.closest('.preview-zoom-close'))closePreviewZoom()});
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('previewZoomOverlay').classList.contains('active'))closePreviewZoom()});
@@ -1781,7 +1762,7 @@ $('styleConfirmBtn').addEventListener('click',()=>{
 // ============ Config Persistence ============
 let _configSavePromise=Promise.resolve(true);
 function saveConfig(){
-  const cfg={model:State.settings.model,contextAware:State.settings.contextAware,apiKeys:State.settings.apiKeys,style:State.settings.style,outputMode:State.settings.outputMode,subtitles:State.settings.subtitles,savePath:State.settings.savePath,transcriptionTier:State.settings.transcriptionTier};
+  const cfg={model:State.settings.model,apiKeys:State.settings.apiKeys,style:State.settings.style,outputMode:State.settings.outputMode,subtitles:State.settings.subtitles,savePath:State.settings.savePath,transcriptionTier:State.settings.transcriptionTier};
   // localStorage: strip key values, save metadata only
   const safeCfg={...cfg,apiKeys:(cfg.apiKeys||[]).map(k=>({platform:k.platform,name:k.name,model:k.model,api_endpoint:k.api_endpoint}))};
   localStorage.setItem('video-subber-config',JSON.stringify(safeCfg));
@@ -1790,17 +1771,22 @@ function saveConfig(){
   return _configSavePromise;
 }
 function loadConfig(){
+  const applyConfig=c=>{
+    Object.assign(State.settings,c);
+    delete State.settings.contextAware;
+    State.settings.style={...State.settings.style,font:DEFAULT_SUBTITLE_FONT};
+  };
   const raw=localStorage.getItem('video-subber-config');
-  if(raw){try{const c=JSON.parse(raw);if(c.burn!==undefined&&c.outputMode===undefined){c.outputMode=c.burn?'burn':'srt'}delete c.apiKeys;delete c.speakerDetect;Object.assign(State.settings,c)}catch(e){}}
+  if(raw){try{const c=JSON.parse(raw);if(c.burn!==undefined&&c.outputMode===undefined){c.outputMode=c.burn?'burn':'srt'}delete c.apiKeys;delete c.speakerDetect;applyConfig(c)}catch(e){}}
   fetch('/api/config').then(r=>r.json()).then(c=>{
     // 服务器出错时返回的不是设置（没有 model），不能拿来覆盖本地设置。
-    if(c&&typeof c==='object'&&'model' in c)Object.assign(State.settings,c);
+    if(c&&typeof c==='object'&&'model' in c)applyConfig(c);
     syncUI();updateSavePathDisplay();
   }).catch(()=>{syncUI();updateSavePathDisplay()});
 }
 
 // ============ Job ============
-function mergeableJobSettings(config){const blocked=new Set(['source_url','source_dir','video_filename','video_path','force','local_path','apiKeys']);return Object.fromEntries(Object.entries(config||{}).filter(([key])=>!blocked.has(key)))}
+function mergeableJobSettings(config){const blocked=new Set(['source_url','source_dir','video_filename','video_path','force','local_path','apiKeys','contextAware']);return Object.fromEntries(Object.entries(config||{}).filter(([key])=>!blocked.has(key)))}
 async function readJobResponse(response){
   if(response.status===404)return {kind:'missing'};
   if(!response.ok)return {kind:'temporary'};
@@ -2269,13 +2255,11 @@ function unlockUI(){
 function renderSettingsToDOM(){
   document.querySelectorAll('#subToggle button').forEach(b=>{b.classList.toggle('active',b.dataset.v===State.settings.subtitles)});
   const bs=document.getElementById('outputModeSelect');bs.value=State.settings.outputMode||'burn';bs.dispatchEvent(new Event('change'));
-  document.querySelectorAll('#ctxToggle button').forEach(b=>{b.classList.toggle('active',b.dataset.v===String(State.settings.contextAware))});
   document.querySelectorAll('#mainTierToggle button').forEach(b=>{b.classList.toggle('active',b.dataset.v===String(State.settings.transcriptionTier||'standard'))});
   syncMainModelSummary();
   document.getElementById('styleConfirmed').style.display='none';
   if(State.settings.style){
     const s=State.settings.style;
-    const sf=document.getElementById('styleFont');if(sf&&s.font)sf.value=s.font;
     const ss=document.getElementById('styleSize');if(ss&&s.size)ss.value=s.size;
     const sc=document.getElementById('styleColor');if(sc&&s.color)sc.value=s.color;
     const so=document.getElementById('styleOutline');if(so&&s.outlineColor)so.value=s.outlineColor;
@@ -2292,7 +2276,6 @@ function rebuildDynamicWidgets(){
 function syncUI(){
   try{ renderSettingsToDOM(); }catch(e){}
   try{ rebuildDynamicWidgets(); }catch(e){}
-  try{ syncContextAwareBtn(); }catch(e){}
 }
 
 // ── Multi-job ──

@@ -1,7 +1,6 @@
 """汉字口径（用户 2026-10-12 定）：字数 = 去掉标点后的中文汉字个数；读速 = 汉字数 ÷ 这一屏显示的秒数。
 
-只管切点梯子：要不要进梯子、每块上下限、一行 16、读速上限。英文字母、数字、空格、标点一律不算。
-排版阶段（两行屏怎么拆）仍用旧的"字宽"，这里不碰。
+是否超宽、单行目标与拆分读速只数汉字。最小半段按可见文字的阅读单位计算，以免误判中英混排。
 """
 from backend.core import display_timeline as dt
 
@@ -37,25 +36,30 @@ NAMES = "我在Trader Joe's Whole Foods买了很多东西，然后我们回家�
 
 def test_english_names_do_not_make_a_block_too_wide_or_too_fast():
     flat, cuts = dt._segment_cuts(NAMES)
-    p = cuts[0]
+    p = flat.index("，") + 1
+    assert p in cuts
     assert dt._units(flat[:p]) > 16 and dt._han_count(flat[:p]) == 8     # 旧口径嫌宽，汉字口径放得下
-    words = _words(14, 0.0, 4.0)
-    kw = dict(min_units=5, cps=dt.READING_CPS, best=True)
-    assert dt._split_time(0.0, 4.0, flat, words, p, **kw) is None         # 旧口径：切不开
-    assert dt._split_time(0.0, 4.0, flat, words, p, han=True, **kw) is not None   # 汉字口径：切得开
-    r = dt._cut_ladder(0.0, 4.0, NAMES, words, False, False)
-    assert r is not None and len(r) == 2 and r[0][2].startswith("我在Trader")
+    words = _words(14, 0.0, 2.0)
+    cut = dt._pick_single_line_cut(0.0, 2.0, flat, words, False, False, candidates=[p])
+    assert cut is not None and cut[0] == p
+    assert dt._han_speed(0.0, cut[2], flat[:p]) <= dt.READING_CPS
+    assert dt._units(flat[:p]) / cut[2] > dt.READING_CPS
 
 
-def test_han_floor_and_cap_apply_to_han_counts():
-    # 每块至少 5 个汉字：左块只有 3 个汉字（英文再长也不算）→ 不许在这里切
-    text = "好的啊 Trader Joe's Whole Foods，我们去超市买很多东西然后回家做饭了"
-    flat, cuts = dt._segment_cuts(text)
-    assert dt._han_count(flat[:cuts[0]]) == 3
-    kw = dict(min_units=5, cps=dt.READING_CPS, best=True, han=True)
-    assert dt._split_time(0.0, 5.0, flat, _words(14, 0.0, 5.0), cuts[0], **kw) is None
-    # 每块至多 16 个汉字：右块 17 个汉字 → 不许切
-    text2 = "我们先去超市，然后回家做饭再看一会儿电视节目然后睡觉"
-    flat2, cuts2 = dt._segment_cuts(text2)
-    assert dt._han_count(flat2[cuts2[0]:]) > 16
-    assert dt._split_time(0.0, 9.0, flat2, _words(14, 0.0, 9.0), cuts2[0], **kw) is None
+def test_cut_floor_counts_reading_units_and_rebalance_cap_counts_han():
+    text = "好的啊 OK，我们去超市买很多东西然后回家"
+    p = text.index("，") + 1
+    assert dt._han_count(text[:p]) == 3 and dt._units(text[:p]) < 5
+    words = _words(14, 0.0, 5.0)
+    assert dt._pick_single_line_cut(0.0, 5.0, text, words, False, False, candidates=[p]) is None
+    mixed = text.replace("OK", "Trader Joe's Whole Foods")
+    assert dt._pick_single_line_cut(0.0, 5.0, mixed, words, False, False,
+                                    candidates=[mixed.index("，") + 1]) is not None
+
+    text = "我们先去超市，然后回家做饭再看一会儿电视节目然后睡觉"
+    p = text.index("，") + 1
+    assert dt._han_count(text[p:]) > 16
+    words = _words(14, 0.0, 9.0)
+    assert dt._pick_single_line_cut(0.0, 9.0, text, words, False, False, candidates=[p]) is None
+    assert dt._pick_single_line_cut(0.0, 9.0, text, words, False, False,
+                                    candidates=[p], recursive=True) is not None

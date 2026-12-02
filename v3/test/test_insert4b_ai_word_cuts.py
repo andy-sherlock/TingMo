@@ -290,13 +290,23 @@ def test_c18_cut_whose_words_are_not_in_english_is_counted():
     assert rep.ai_cut_sources.get("找不到") == 1
 
 
-def test_c8_inverted_cuts_fall_back_without_marks():
+def test_c8_inverted_cuts_fall_back_without_marks(monkeypatch):
     rep = dt.TimelineReport()
     seg = _aiseg(0, ["我们很乐意说明一下这件事情，", "您预计的出发", "时间是十点二十五分"], WORDS,
                  [("this", "your"), ("happy", "to")])          # 第二刀在第一刀前面
-    _e, _r, drafts, spans = dt._layout_pass_full([seg], dt._Rules())
-    assert all(M not in d[2] for d in drafts) and spans == []
-    dt.build_display_timeline([seg], report=rep)
+    original_zh = seg.zh
+    seen = []
+    segment_to_drafts = dt._segment_to_drafts
+
+    def spy(segment, zh, *args, **kwargs):
+        seen.append(zh)
+        return segment_to_drafts(segment, zh, *args, **kwargs)
+
+    monkeypatch.setattr(dt, "_segment_to_drafts", spy)
+    entries = dt.build_display_timeline([seg], report=rep)
+    assert seen == [original_zh.replace(M, "") + "。"]
+    assert seg.zh == original_zh
+    assert all(M not in e.text for e in entries)
     assert rep.ai_cut_sources.get("整句退回") == 1
 
 
@@ -308,12 +318,12 @@ def test_c8_all_found_means_no_guess():
 
 # ── C16 R2：没有词证据的句子（预拆分）走现在的做法，记号保留 ──
 
-def test_c16_precomputed_split_keeps_marks_and_old_path():
+def test_c16_precomputed_split_uses_marks_without_ai_word_pairs():
     seg = _seg(0, M.join(PARTS), WORDS)          # ai_cut_words 是 None
     rep = dt.TimelineReport()
-    _e, _r, drafts, spans = dt._layout_pass_full([seg], dt._Rules())
-    assert spans == [] and any(M in d[2] for d in drafts)
-    dt.build_display_timeline([seg], report=rep)
+    entries = dt.build_display_timeline([seg], report=rep)
+    assert [e.text for e in entries] == ["我们很乐意说明一下这件事情", "您预计的出发时间是十点二十五分"]
+    assert M in seg.zh
     assert rep.ai_cut_sources == {}
 
 
@@ -349,52 +359,38 @@ def _rows(*rows):
 
 def test_c4_next_screen_is_not_pushed_later():
     rows = _rows((0.0, 0.5, "好的。"), (0.5, 7.4, "我们接下来要去很远的地方看看风景"))
-    for rules in (dt._Rules(pref=False), dt._Rules(pref=True)):
-        dt._RULES = rules
-        out = dt._repair_times(rows, dt.TimelineReport())
-        assert out[1][0] == 0.5
-    dt._RULES = dt._Rules()
-
-
-def test_c4_short_screen_vetoed_by_old_gate_is_merged_in_second_round():
-    rows = _rows((0.0, 0.5, "我们到了机场。"), (0.5, 3.5, "接下来要去办理登机手续"))
-    dt._RULES = dt._Rules(pref=True)
     out = dt._repair_times(rows, dt.TimelineReport())
-    dt._RULES = dt._Rules()
+    assert out[1][0] == 0.5
+
+
+def test_c4_short_screen_is_merged_without_pushing_next_screen():
+    rows = _rows((0.0, 0.5, "我们到了机场。"), (0.5, 3.5, "接下来要去办理登机手续"))
+    out = dt._repair_times(rows, dt.TimelineReport())
     assert len(out) == 1 and out[0][0] == 0.0 and out[0][1] == 3.5
 
 
 # ── C19（2026-10-27 合同增量，D4 例外）：为凑 0.84 秒，最多把下一屏推后 0.15 秒（E1 10-28 由 0.1 改）──
 
-def _repair_both(rows):
-    outs = []
-    for rules in (dt._Rules(pref=False), dt._Rules(pref=True)):
-        dt._RULES = rules
-        outs.append(dt._repair_times([tuple(r) for r in rows], dt.TimelineReport()))
-    dt._RULES = dt._Rules()
-    return outs
-
-
 def test_c19_short_screen_just_under_084_gets_its_own_screen():
     rows = _rows((0.0, 0.80, "谢谢。"), (0.80, 3.0, "天哪，你是怎么学英语的？"))
-    for out in _repair_both(rows):
-        assert [(round(r[0], 2), round(r[1], 2), r[2]) for r in out] == [
-            (0.0, 0.84, "谢谢。"), (0.84, 3.0, "天哪，你是怎么学英语的？")]
+    out = dt._repair_times(rows, dt.TimelineReport())
+    assert [(round(r[0], 2), round(r[1], 2), r[2]) for r in out] == [
+        (0.0, 0.84, "谢谢。"), (0.84, 3.0, "天哪，你是怎么学英语的？")]
 
 
 def test_c19_e1_needs_012_second_gets_its_own_screen():
     # E1（2026-10-28，用户看 ⑩ 试排视频后定）：上限 0.1 → 0.15。英文 0.72 秒的短句（0.08 秒一格的 9 格）
     # 要推 0.12 秒——新西兰 19:42「挺酷的」就是这种
     rows = _rows((0.0, 0.72, "挺酷的。"), (0.72, 3.0, "你会以为这里只是个游客陷阱。"))
-    for out in _repair_both(rows):
-        assert [(round(r[0], 2), round(r[1], 2), r[2]) for r in out] == [
-            (0.0, 0.84, "挺酷的。"), (0.84, 3.0, "你会以为这里只是个游客陷阱。")]
+    out = dt._repair_times(rows, dt.TimelineReport())
+    assert [(round(r[0], 2), round(r[1], 2), r[2]) for r in out] == [
+        (0.0, 0.84, "挺酷的。"), (0.84, 3.0, "你会以为这里只是个游客陷阱。")]
 
 
 def test_c19_needs_more_than_015_second_so_still_merged():
     rows = _rows((0.0, 0.64, "谢谢。"), (0.64, 3.0, "天哪，你是怎么学英语的？"))
-    for out in _repair_both(rows):
-        assert len(out) == 1 and out[0][0] == 0.0
+    out = dt._repair_times(rows, dt.TimelineReport())
+    assert len(out) == 1 and out[0][0] == 0.0
 
 
 def test_c19_pushed_screen_does_not_push_the_next_one():
@@ -411,48 +407,48 @@ def test_c19_pushed_screen_does_not_push_the_next_one():
 
 def test_c19_not_when_next_screen_would_become_too_short():
     rows = _rows((0.0, 0.80, "谢谢。"), (0.80, 1.66, "天哪。"))
-    for out in _repair_both(rows):
-        assert all(abs(r[0] - 0.84) > 1e-9 for r in out)
-
+    out = dt._repair_times(rows, dt.TimelineReport())
+    assert all(abs(r[0] - 0.84) > 1e-9 for r in out)
 
 
 def test_c19_half_sentence_is_not_pushed_out_on_its_own():
     # 第 6 条（用户 2026-10-27 看 A9 视频后定）：识别把一句从中间断开，「朋友」是半截句，
     # 不推后下一屏让它单独成屏，照旧并回前一屏
     rows = _rows((0.0, 1.9, "因为我们就像，我们是班里最好的"), (1.9, 2.70, "朋友"), (2.70, 4.5, "但她走了。"))
-    for out in _repair_both(rows):
-        assert all(r[2] != "朋友" for r in out)
-        assert all(abs(r[0] - 2.74) > 1e-9 for r in out)
+    out = dt._repair_times(rows, dt.TimelineReport())
+    assert all(r[2] != "朋友" for r in out)
+    assert all(abs(r[0] - 2.74) > 1e-9 for r in out)
 
 
 def test_c19_screen_after_an_unfinished_line_is_not_pushed_out():
     # 第 6 条后半（A9 真实情形）：「朋友。」结尾有句号（程序按英文补的），但前一屏「…最好的」话没说完，
     # 它不是完整一句，不推
     rows = _rows((0.0, 1.9, "因为我们就像，我们是班里最好的"), (1.9, 2.70, "朋友。"), (2.70, 4.5, "但她走了。"))
-    for out in _repair_both(rows):
-        assert all(r[2] != "朋友。" for r in out)
-        assert all(abs(r[0] - 2.74) > 1e-9 for r in out)
+    out = dt._repair_times(rows, dt.TimelineReport())
+    assert all(r[2] != "朋友。" for r in out)
+    assert all(abs(r[0] - 2.74) > 1e-9 for r in out)
 
-# ── C12 D16：合并门槛 20、硬上限 25 ──
+# ── C12 D16：P552 合并常规目标 16 字、硬上限 20 字 ──
 
 def _fixed(*rows):
     return [[s, e, t, [_w("x", s, e)]] for s, e, t in rows]
 
 
-def test_c12_old_rule_window_kept_when_at_most_20():
+def test_c12_regular_merge_prefers_a_window_within_16_han():
     f = _fixed((0.0, 2.0, "今天我们一起去了海边，然后"), (2.0, 2.5, "看了日出。"), (2.5, 4.0, "天气特别好，我们"))
     assert dt._best_merge_window(f, 1) == (0, 1)
 
 
-def test_c12_one_side_allowed_when_old_rule_over_20():
+def test_c12_merge_can_choose_the_other_side_when_one_side_exceeds_20_han():
     f = _fixed((0.0, 2.0, "今天早上我们一大早就开车去了很远的海边，然后"), (2.0, 2.5, "看了日出。"),
                (2.5, 4.0, "天气特别好，我们"))
     assert dt._best_merge_window(f, 1) == (1, 2)
 
 
-def test_c12_nothing_over_25():
-    f = _fixed((0.0, 2.0, "今天早上我们一大早就一起开车去了非常非常远的海边，然后"), (2.0, 2.5, "看了日出。"),
-               (2.5, 4.0, "天气特别好我们在海边待了很久很久一直待到了中午，"))
+def test_c12_merge_rejects_both_windows_at_21_han():
+    f = _fixed((0.0, 2.0, "今天早上我们一大早就开车去了海边"), (2.0, 2.5, "看到了日出。"),
+               (2.5, 4.0, "天气特别好我们在海边待到了中午呀，"))
+    assert dt._han_count(f[0][2] + f[1][2]) == dt._han_count(f[1][2] + f[2][2]) == 21
     assert dt._best_merge_window(f, 1) is None
 
 
@@ -470,32 +466,24 @@ def test_c1_program_half_plus_ai_half_screen_is_not_split():
 
 
 def test_c13_ai_screen_keeps_space_only_where_punctuation_was():
-    assert dt._one_line_screen("我们去了海边。然后去吃了午饭还挺好吃") == "我们去了海边 然后去吃了午饭还挺好吃"
-    assert dt._one_line_screen("和住在这里的本地人聊了聊还挺酷的呀") == "和住在这里的本地人聊了聊还挺酷的呀"
+    assert dt._render_line("我们去了海边。然后去吃了午饭还挺好吃") == "我们去了海边 然后去吃了午饭还挺好吃"
+    assert dt._render_line("和住在这里的本地人聊了聊还挺酷的呀") == "和住在这里的本地人聊了聊还挺酷的呀"
 
 
-# ── C14 U1：两趟同一套新规则 ──
+# ── C15 U3：程序屏可平衡重拆，未改动的合格 AI 原块保留 ──
 
-def test_c14_baseline_and_final_pass_place_ai_cuts_the_same():
-    seg = _aiseg(0, PARTS, WORDS, [("this", "your")])
-    base, _ = dt._layout_pass([seg], dt._Rules(pref=False))
-    final, _ = dt._layout_pass([seg], dt._Rules(pref=True))
-    dt._RULES = dt._Rules()
-    assert [(e.start, e.end) for e in base] == [(e.start, e.end) for e in final] == [(0.0, 1.9), (2.4, 4.2)]
+C15_LEFT, C15_RIGHT = "我们今天去了海边，", "然后吃了午饭还挺好吃"
+C15_WORDS = [_w("beach", 0.0, 2.0), _w("lunch", 2.0, 4.0)]
 
 
-# ── C15 U3：程序句合并后照旧重拆；碰到 AI 句的不重拆 ──
-
-LONG3 = "我们今天去了很远很远的地方看了非常多的风景。然后我们又去吃了一顿非常非常好吃的晚饭"
-LONG3_WORDS = [_w(x, i * 0.3, i * 0.3 + 0.25) for i, x in enumerate(
-    "today we went somewhere really far away and saw lots of scenery. then we went and had a really great dinner".split())]
-
-
-def test_c15_program_row_over_two_lines_is_resplit():
-    out = dt._resplit_over_two_lines([[0.0, 6.0, LONG3, LONG3_WORDS]])
-    assert len(out) == 2
+def test_c15_program_screen_is_rebalanced_at_a_legal_cut():
+    row = [0.0, 4.0, C15_LEFT + C15_RIGHT, C15_WORDS]
+    out = dt._rebalance_wide_screens([row])
+    assert [r[2] for r in out] == [C15_LEFT, C15_RIGHT]
+    assert [r[3] for r in out] == [C15_WORDS[:1], C15_WORDS[1:]]
 
 
-def test_c15_row_touching_ai_sentence_is_not_resplit():
-    out = dt._resplit_over_two_lines([[0.0, 6.0, LONG3, LONG3_WORDS]], [(3.0, 6.0)])
-    assert len(out) == 1
+def test_c15_untouched_ai_screen_is_not_rebalanced():
+    row = [0.0, 4.0, C15_LEFT + C15_RIGHT, C15_WORDS]
+    assert dt._han_count(row[2]) == 18
+    assert dt._rebalance_wide_screens([row], [(0.0, 4.0, row[2])]) == [row]

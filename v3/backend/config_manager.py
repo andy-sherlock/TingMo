@@ -1,5 +1,5 @@
 """Persistent user preferences at ~/.video-subber/config.json"""
-import copy, json, sys
+import copy, json
 from pathlib import Path
 
 from .core.safe_archive import write_json_archive
@@ -9,6 +9,7 @@ CONFIG_PATH = Path.home() / ".video-subber" / "config.json"
 # V3.09: Whisper 三模型方案的唯一权威来源。worker 校验白名单也引用这里。
 VALID_MODELS = ("large-v3-turbo", "large-v2", "large-v3")
 DEFAULT_MODEL = "large-v2"
+DEFAULT_FONT = "Sarasa UI SC"
 # 已删除的旧型号——老 config.json / 旧 localStorage 里若残留，加载时兜底为默认。
 LEGACY_MODELS = ("tiny", "base", "small", "medium")
 
@@ -20,10 +21,15 @@ def coerce_model(model):
     return model
 
 
+def normalize_style_font(font: object) -> str:
+    """只使用内置字体，旧字体、空值和其他值都回落到默认字体。"""
+    return font if isinstance(font, str) and font == DEFAULT_FONT else DEFAULT_FONT
+
+
 DEFAULT_CONFIG = {
     "model": DEFAULT_MODEL,
     "style": {
-        "font": "Microsoft YaHei" if sys.platform == "win32" else "PingFang SC",
+        "font": DEFAULT_FONT,
         "size": 72,
         "color": "white",
         "outlineColor": "black",
@@ -36,7 +42,7 @@ DEFAULT_CONFIG = {
     # 缺一个，这一项就又会被当成“用户改过”存盘，以后改默认值老用户收不到（P472）。
     "subtitles": "no",
     "outputMode": "burn",
-    "contextAware": False,
+    "contextAware": True,
     "transcriptionTier": "standard",
 }
 
@@ -62,6 +68,7 @@ def load_config() -> dict:
     if not isinstance(data, dict):
         data = {}
     legacy = data.pop("configVersion", None) is None
+    data.pop("contextAware", None)  # 旧开关不覆盖固定的翻译方式。
     style = data.pop("style", None)
     style = style if isinstance(style, dict) else {}
     if legacy and style.get("size") == _LEGACY_DEFAULT_SIZE:
@@ -70,6 +77,7 @@ def load_config() -> dict:
     config = copy.deepcopy(DEFAULT_CONFIG)
     config.update(data)
     config["style"].update(style)
+    config["style"]["font"] = normalize_style_font(config["style"]["font"])
     # 老配置里残留的已删型号（如 medium）兜底为 large-v2，避免下游校验报错。
     config["model"] = coerce_model(config.get("model"))
     return config
@@ -82,9 +90,11 @@ def save_config(config: dict):
     没改过这一项的用户自动跟上。请求里带来的版本号不算数。
     """
     data = {key: value for key, value in config.items()
-            if key not in ("configVersion", "style") and DEFAULT_CONFIG.get(key, _MISSING) != value}
+            if key not in ("configVersion", "style", "contextAware")
+            and DEFAULT_CONFIG.get(key, _MISSING) != value}
     style = config.get("style")
     if isinstance(style, dict):
+        style = {**style, "font": normalize_style_font(style.get("font"))}
         changed = {key: value for key, value in style.items()
                    if DEFAULT_CONFIG["style"].get(key, _MISSING) != value}
         if changed:

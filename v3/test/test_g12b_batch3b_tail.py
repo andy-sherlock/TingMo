@@ -107,17 +107,14 @@ def test_t1_3_render_line_removes_marker():
     assert dt._render_line(m + "开头" + m) == "开头"
 
 
-def test_t1_3_marker_break_tier_matches_space():
-    """记号的断行等级和原来的空格完全一样：逗号后 2、中文旁 3、英文词间 5。"""
-    m = dt.SPLIT_MARK
-    for with_space, with_mark in (
-        ("不知道多久了， 但租了辆车", "不知道多久了，" + m + "但租了辆车"),
-        ("我们到了之后 然后进去了", "我们到了之后" + m + "然后进去了"),
-        ("乐队是Tame Impala", "乐队是Tame" + m + "Impala"),
+def test_t1_3_marker_and_natural_space_offer_same_cut_position():
+    """中文旁空格或显式断点生成相同候选位置。"""
+    for left, right in (
+        ("不知道多久了，", "但租了辆车"),
+        ("我们到了之后", "然后进去了"),
     ):
-        k = with_space.index(" ")
-        assert dt._break_tier(with_mark, k) == dt._break_tier(with_space, k), with_mark
-        assert dt._break_tier(with_mark, k + 1) == dt._break_tier(with_space, k + 1), with_mark
+        assert dt._segment_cuts(left + " " + right)[1] == \
+            dt._segment_cuts(left + dt.SPLIT_MARK + right)[1] == [len(left) + 1]
 
 
 def test_t1_3_ratio_index_ignores_marker_in_whitespace_round():
@@ -140,10 +137,18 @@ def test_t1_3_ai_break_not_shown_when_line_not_broken():
     assert [e.text for e in entries] == ["其实 我之所以开始练体操"]
 
 
-def test_t1_3_ai_break_still_used_as_line_break():
-    """放不进一行、两个汉字之间没有标点时，记号仍是合法断行处，换行代替记号。"""
-    zh = "我那时候每天放学以后都会去体育馆" + dt.SPLIT_MARK + "练习到很晚才回家吃饭"
-    assert dt.wrap_lines(zh) == "我那时候每天放学以后都会去体育馆\n练习到很晚才回家吃饭"
+def test_t1_3_ai_break_still_used_as_screen_boundary():
+    """长句在合法记号处换屏，观众看不到记号或换行。"""
+    left = "我那时候每天放学以后都会去体育馆"
+    right = "练习到很晚才回家吃饭"
+    en = "I went to the gym every day after school then practiced until late before returning home"
+    seg = _seg(0, 0.0, 5.0, en, left + dt.SPLIT_MARK + right)
+
+    entries = dt.build_display_timeline([seg])
+
+    assert [e.text for e in entries] == [left, right]
+    assert all(e.end - e.start >= dt.MIN_DISPLAY_S for e in entries)
+    dt.assert_timeline_valid(entries, srt=True, ass=True)
 
 
 def test_t1_4_written_files_have_no_marker(tmp_path):
@@ -184,7 +189,7 @@ def _frontend_payload(**changes):
     """照前端 `saveConfig` 发出的键组一份整份设置，值取默认值。"""
     style = {"font": cm.DEFAULT_CONFIG["style"]["font"], "size": 72, "color": "white",
              "outlineColor": "black", "outlineWidth": 2, "bgColor": "transparent"}
-    payload = {"model": "large-v2", "contextAware": False, "apiKeys": [], "style": style,
+    payload = {"model": "large-v2", "apiKeys": [], "style": style,
                "outputMode": "burn", "subtitles": "no", "savePath": "~/Downloads/Video-Subber",
                "transcriptionTier": "standard"}
     style_changes = changes.pop("style", {})
@@ -195,14 +200,15 @@ def _frontend_payload(**changes):
 
 def _legacy_snapshot(size):
     """旧版本整份写盘的形状（无版本号、带一条 Key；旧文件里另有两个已删的翻译键，见 test_d6_p503_step3）。"""
-    return _frontend_payload(apiKeys=[_KEY], style={"size": size})
+    return _frontend_payload(contextAware=False, apiKeys=[_KEY], style={"size": size})
 
 
-def test_t2_1_save_keeps_only_changed_items_with_version(cfg_path):
-    cm.save_config(_frontend_payload(contextAware=True, apiKeys=[_KEY], style={"size": 56}))
+@pytest.mark.parametrize("old_mode", [False, True])
+def test_t2_1_save_keeps_only_changed_items_with_version(cfg_path, old_mode):
+    cm.save_config(_frontend_payload(contextAware=old_mode, apiKeys=[_KEY], style={"size": 56}))
 
     assert json.loads(cfg_path.read_text(encoding="utf-8")) == {
-        "contextAware": True, "apiKeys": [_KEY], "style": {"size": 56},
+        "apiKeys": [_KEY], "style": {"size": 56},
         "configVersion": cm.CONFIG_VERSION,
     }
 
@@ -270,12 +276,21 @@ def test_t2_2_get_config_has_no_version(cfg_path):
     """合同增量 15：设置接口不返回版本号——否则它会随前端整份设置进每个任务的配置。"""
     from backend import main
 
-    cfg_path.write_text(json.dumps({"configVersion": cm.CONFIG_VERSION, "contextAware": True}),
+    assert main.get_config()["contextAware"] is True
+    cfg_path.write_text(json.dumps({"configVersion": cm.CONFIG_VERSION, "contextAware": False}),
                         encoding="utf-8")
     body = main.get_config()
     assert "configVersion" not in body
     assert body["contextAware"] is True
     assert body["style"] == cm.DEFAULT_CONFIG["style"]
+
+
+def test_retired_translation_switch_does_not_change_job_identity():
+    from backend import main
+
+    old = {"model": "large-v2", "contextAware": False}
+    current = {"model": "large-v2", "contextAware": True}
+    assert main._config_hash(old) == main._config_hash(current)
 
 
 def test_t2_3_legacy_snapshot_42_reads_as_72_without_writing(cfg_path):
@@ -287,6 +302,7 @@ def test_t2_3_legacy_snapshot_42_reads_as_72_without_writing(cfg_path):
     assert cfg["style"]["size"] == 72
     assert cfg["style"] == cm.DEFAULT_CONFIG["style"]
     assert cfg["apiKeys"] == [_KEY]
+    assert cfg["contextAware"] is True
     assert cfg_path.read_bytes() == raw, "读取不许改写用户的配置文件"
 
 
@@ -344,17 +360,15 @@ def _frontend_defaults():
 def test_t2_4_frontend_saved_keys_have_same_backend_defaults():
     """合同增量 8：前端保存的每个键，后端都有同样的默认值。
 
-    少一个，这一项就又会被整份存盘、以后改默认值时老用户收不到（P472 复发）。
-    Windows 的默认字体前后端本来就不同（锁定方案变更记录 T2-6，已知残留），只在 Windows 上豁免。"""
+    少一个，这一项就又会被整份存盘、以后改默认值时老用户收不到（P472 复发）。"""
     front, saved_keys = _frontend_defaults()
 
-    assert len(saved_keys) == 8 and set(saved_keys) <= set(front)
+    assert len(saved_keys) == 7 and set(saved_keys) <= set(front)
+    assert "contextAware" not in saved_keys and "contextAware" not in front
     for key in saved_keys:
         assert key in cm.DEFAULT_CONFIG, f"后端默认值缺少 {key}"
         if key == "style":
             for skey, value in front["style"].items():
-                if skey == "font" and sys.platform == "win32":
-                    continue
                 assert cm.DEFAULT_CONFIG["style"].get(skey) == value, f"style.{skey} 前后端默认值不同"
         else:
             assert cm.DEFAULT_CONFIG[key] == front[key], f"{key} 前后端默认值不同"
@@ -451,7 +465,7 @@ function element(id){
     replaceChildren(...kids){this.children=kids}};
 }
 const els={};
-for(const id of ['styleFont','styleSize','styleColor','styleOutline','styleOutlineWidth','stylePreview',
+for(const id of ['styleSize','styleColor','styleOutline','styleOutlineWidth','stylePreview',
                  'styleConfirmed','previewZoomOverlay','previewZoomMount','infoModalOverlay','subToggle'])els[id]=element(id);
 const $=id=>els[id];
 const document=element('document');
@@ -459,8 +473,8 @@ const State={settings:{subtitles:'no'}};
 function refreshStartBtn(){}
 function setInfoModal(){throw new Error('放大预览不许碰失败提示弹窗')}
 function closeInfoModal(){throw new Error('放大预览不许碰失败提示弹窗')}
-function setStyle(font,size,color,outline,width){
-  els.styleFont.value=font;els.styleSize.value=String(size);els.styleColor.value=color;
+function setStyle(size,color,outline,width){
+  els.styleSize.value=String(size);els.styleColor.value=color;
   els.styleOutline.value=outline;els.styleOutlineWidth.value=String(width);
 }
 function snap(){const p=els.stylePreview;return {px:parseFloat(p.style.getPropertyValue('--sub-px')),
@@ -471,22 +485,19 @@ function snap(){const p=els.stylePreview;return {px:parseFloat(p.style.getProper
 
 
 def _preview_env(*extra):
-    return "\n".join([_DOM_STUB, _js_const("SUB_FRAME"), _js_const("SUB_FONT_FACTOR"),
+    return "\n".join([_DOM_STUB, _js_const("SUB_FRAME"), _js_const("DEFAULT_SUBTITLE_FONT"),
+                      _js_const("SUB_FONT_FACTOR"),
                       _js_function("_readStyleFromDOM"), _js_function("updatePreview"), *extra])
 
 
-def test_t3_1_preview_factor_table_covers_every_font_option():
-    """字幕引擎的字号口径随字体不同（实测：苹方 0.708，黑体 / 宋体 / 楷体约 0.99）。
-    字体下拉框里的每一项都要有系数，否则预览大小是错的。"""
-    select = re.search(r'<select id="styleFont">(.*?)</select>', _HTML).group(1)
-    options = re.findall(r"<option>([^<]+)</option>", select)
-    table = _run_node(_js_const("SUB_FONT_FACTOR") + "console.log(JSON.stringify(SUB_FONT_FACTOR))")
+def test_t3_1_preview_uses_only_bundled_font_factor():
+    """唯一内置字体使用 1080p 烧录实测的字号系数。"""
+    font, table = _run_node(_js_const("DEFAULT_SUBTITLE_FONT") + _js_const("SUB_FONT_FACTOR") +
+                            "console.log(JSON.stringify([DEFAULT_SUBTITLE_FONT,SUB_FONT_FACTOR]))")
 
-    assert set(table) == set(options)
-    assert table["PingFang SC"] == 0.708
-    assert table["Noto Sans CJK SC"] == table["PingFang SC"], "本机没装思源黑体，字幕引擎退回苹方"
-    for font in ("Heiti SC", "Songti SC", "Kaiti SC"):
-        assert 0.98 <= table[font] <= 1.0, font
+    assert "styleFont" not in _HTML
+    assert font == "Sarasa UI SC"
+    assert table == {font: 0.822}
 
 
 def test_t3_1_preview_constants_match_ass_writer(tmp_path):
@@ -503,26 +514,24 @@ def test_t3_1_preview_constants_match_ass_writer(tmp_path):
 
 def test_t3_1_update_preview_sets_scaled_size():
     data = _run_node(_preview_env("""
-setStyle('PingFang SC',72,'white','black',2);updatePreview();const pingfang=snap();
-setStyle('Songti SC',72,'yellow','black',2);updatePreview();const songti=snap();
-setStyle('Noto Sans CJK SC',42,'white','black',2);updatePreview();const noto=snap();
-console.log(JSON.stringify({pingfang,songti,noto}));
+setStyle(72,'white','black',2);updatePreview();const defaultStyle=snap();
+setStyle(42,'yellow','black',2);updatePreview();const customStyle=snap();
+console.log(JSON.stringify({defaultStyle,customStyle}));
 """))
-    assert data["pingfang"]["px"] == pytest.approx(72 * 0.708)
-    assert data["pingfang"]["font"] == "PingFang SC"
+    assert data["defaultStyle"]["px"] == pytest.approx(72 * 0.822)
+    assert data["customStyle"]["px"] == pytest.approx(42 * 0.822)
+    assert data["customStyle"]["color"] == "#ff0"
     # 字幕引擎的行距等于字号本身（ASS 字号口径），换算成网页行高就是 1 ÷ 系数
-    assert data["pingfang"]["line"] == pytest.approx(1 / 0.708)
-    assert data["songti"]["line"] == pytest.approx(1 / 0.990, abs=0.01)
-    assert data["songti"]["px"] == pytest.approx(72 * 0.990, abs=0.8)
-    assert data["songti"]["color"] == "#ff0"
-    assert data["noto"]["px"] == pytest.approx(42 * 0.708)
+    for style in data.values():
+        assert style["font"] == "Sarasa UI SC"
+        assert style["line"] == pytest.approx(1 / 0.822)
 
 
 def test_t3_2_subtitles_toggle_moves_preview_to_top():
     """原视频有字幕时成片把中文放顶部（`worker.py:3389`）；切换开关，预览立刻跟着换位置。"""
     toggle = re.search(r"\n(\$\('subToggle'\)\.addEventListener\('click',.*?)\n", _HTML).group(1)
     data = _run_node(_preview_env(toggle, """
-setStyle('PingFang SC',72,'white','black',2);updatePreview();const before=snap().top;
+setStyle(72,'white','black',2);updatePreview();const before=snap().top;
 const button={tagName:'BUTTON',dataset:{v:'yes'},classList:{add(){},remove(){}},parentElement:{querySelectorAll:()=>[]}};
 els.subToggle.fire('click',{target:button});
 const afterYes=snap().top;
@@ -540,7 +549,7 @@ def test_t3_3_preview_outline_follows_ass_rules(tmp_path):
     data = _run_node(_preview_env("""
 const out={};
 for(const [name,outline,width] of [['black','black',2],['white','white',3],['none','none',3]]){
-  setStyle('PingFang SC',72,'white',outline,width);updatePreview();out[name]=snap();
+  setStyle(72,'white',outline,width);updatePreview();out[name]=snap();
 }
 console.log(JSON.stringify(out));
 """))
@@ -610,7 +619,7 @@ def test_t3_6_confirmed_indicator_hidden_only_by_style_change():
     toggle = re.search(r"\n(\$\('subToggle'\)\.addEventListener\('click',.*?)\n", _HTML).group(1)
     data = _run_node(_preview_env(_js_function("openPreviewZoom"), _js_function("closePreviewZoom"),
                                   _js_function("bindStylePreview"), toggle, """
-bindStylePreview();setStyle('PingFang SC',72,'white','black',2);updatePreview();
+bindStylePreview();setStyle(72,'white','black',2);updatePreview();
 els.styleConfirmed.style.display='block';
 const button={tagName:'BUTTON',dataset:{v:'yes'},classList:{add(){},remove(){}},parentElement:{querySelectorAll:()=>[]}};
 els.subToggle.fire('click',{target:button});const afterToggle=els.styleConfirmed.style.display;
@@ -619,7 +628,7 @@ console.log(JSON.stringify({afterToggle,afterStyleChange:els.styleConfirmed.styl
 """))
     assert data["afterToggle"] == "block"
     assert data["afterStyleChange"] == "none"
-    assert data["px"] == pytest.approx(42 * 0.708), "改字号后预览要跟着重画"
+    assert data["px"] == pytest.approx(42 * 0.822), "改字号后预览要跟着重画"
 
 
 # ══════════════════════════════════════════════════════════════════

@@ -52,6 +52,7 @@ class FakeCheckpoint:
 def _run_worker(
     monkeypatch, tmp_path, *, accept=False, retry=False, all_success=False,
     reject_accept=False, terminal_failure=None, translation_summary=None,
+    output_mode="mux", with_voiced_gap=False,
 ):
     job_dir = tmp_path / "job"
     FakeCheckpoint.events = []
@@ -76,7 +77,7 @@ def _run_worker(
         "translationPriority": ["google"],
         "apiKeys": [],
         "contextAware": False,
-        "outputMode": "mux",
+        "outputMode": output_mode,
         "subtitles": "no",
         # 新流程下 Worker 真的会送货，savePath 必须留在 tmp_path 内，
         # 否则测试会往用户的 ~/Downloads/Video-Subber 里写垃圾。
@@ -110,6 +111,8 @@ def _run_worker(
         }), encoding="utf-8")
     cache = job_dir / "cache" / "hash"
     cache.mkdir(parents=True)
+    # Qwen 把第二个词拉长时，源头校时会把它的开头从 1.0 秒收回到 4.0 秒。
+    second_end = 4.2 if with_voiced_gap else 2.0
     segments = [
         SimpleNamespace(
             id=0, start=0.0, end=1.0, text="one", zh="", uncertain=False,
@@ -117,15 +120,16 @@ def _run_worker(
             words=[{"text": "one", "start": 0.0, "end": 1.0}],
         ),
         SimpleNamespace(
-            id=1, start=1.0, end=2.0, text="two", zh="", uncertain=False,
+            id=1, start=1.0, end=second_end, text="two", zh="", uncertain=False,
             speaker_change=False,
-            words=[{"text": "two", "start": 1.0, "end": 2.0}],
+            words=[{"text": "two", "start": 1.0, "end": second_end}],
         ),
     ]
+    primary = "qwen" if with_voiced_gap else "whisper"
     receipt = worker.TranscriptionReceipt(
-        routed_primary="whisper",
-        actual_primary="whisper",
-        word_source="whisper_word_timestamps",
+        routed_primary=primary,
+        actual_primary=primary,
+        word_source=f"{primary}_word_timestamps",
         source_text="one two",
         source_words=[word for segment in segments for word in segment.words],
                   language_decision=locked_decision(),
@@ -175,6 +179,12 @@ def _run_worker(
             "vad_asset_sha256": "b" * 64,
             "vad_parameters": sound_map.canonical_vad_parameters(),
         }
+        if with_voiced_gap:
+            return sound_map.make_map_record(
+                identity, [{"start_sample": 0, "end_sample": 8000},
+                           {"start_sample": 32000, "end_sample": 44000}],
+                total_samples=80000,
+            ), "cache"
         return sound_map.make_map_record(
             identity,
             [],
@@ -189,6 +199,7 @@ def _run_worker(
     monkeypatch.setattr(worker, "_run_transcript_refiner", lambda *args, **kwargs: None)
 
     def fake_translate(*args, **kwargs):
+        assert args[4] is True, "旧任务配置里的 false 不能关掉上下文感知"
         if reject_accept:
             error_type = getattr(worker, "PartialActionRejected", RuntimeError)
             raise error_type("翻译缓存与当前字幕不匹配，不能直接导出")
@@ -221,7 +232,8 @@ def _run_worker(
     def fake_mux(video_path, ass_path, srt_path, video_out, video_out_mux, burn, mux, cfg):
         calls["mux"] += 1
         # 同理，成品视频要 ffprobe 认得（is_valid_media_file）。
-        _write_probe_video(Path(video_out_mux))
+        if mux:
+            _write_probe_video(Path(video_out_mux))
 
     monkeypatch.setattr(worker, "_step_translate", fake_translate)
     monkeypatch.setattr(worker, "_step_subtitle", fake_subtitle)

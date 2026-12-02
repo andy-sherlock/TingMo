@@ -1,11 +1,12 @@
 """插入④ 施工 B「切在哪」：P487、P495-4、P529、P532、P534 + 合并规矩统一（C11）。
 
 方案：pipelines/插入4-在哪切-正式方案-2026-10-23.md；合同增量见 pipelines/bug-pipeline-2026-10-23-插入4-施工B.md
-（C6″ 用户看片后定「有 AI 记号就先试 AI 那一刀」；C3′ 三行拆屏同序；C8/C12 删除；C9′ 原话进 debug.log；
+（C6″ 用户看片后定「有 AI 记号就先试 AI 那一刀」；C8/C12 删除；C9′ 原话进 debug.log；
 C11 合并规矩统一用户看片 1 好 1 差 3 平，2026-10-24 撤掉）。
 """
 import json
 import logging
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -117,15 +118,15 @@ def test_segment_cuts_puts_cut_after_mark_next_to_comma():
     assert dt._segment_cuts("对我来说，开始改变")[1] == [5]       # 没有记号的照旧
 
 
-def test_mark_after_comma_still_splits_at_comma():
+def test_mark_after_comma_does_not_create_a_four_unit_fragment():
     segs = _segs('新片', 1)
     i = next(k for k, s in enumerate(segs) if s.zh == "对我来说，开始改变的时刻是在大学时。")
     segs[i].zh = f"对我来说，{M}开始改变的时刻是在大学时。"
     texts = [s[2] for s in _window(_screens(segs), segs[i].start, segs[i].end)]
-    assert "对我来说" in texts and "开始改变的时刻是在大学时" in texts
+    assert texts == ["对我来说 开始改变的时刻是在大学时"]
 
 
-# ── C6″ 有 AI 记号先试 AI 那一刀（用户看片判「AI 优先更好」的两处，锁 0a 原型的样子） ──
+# ── C6″ 两处 0a 缓存只带断点记号，时间由 P552 单趟排轴决定 ──
 
 def _with_0a(film, n):
     segs = _segs(film, n)
@@ -136,26 +137,30 @@ def _with_0a(film, n):
     return segs
 
 
-AI_FIRST_LOCKED = {
-    ('新西兰', 1, 267.0, 270.9): [(267.3, 269.8, '可以说 游览新西兰最好的方式'), (269.8, 270.82, '就是自驾游')],
-    ('欧洲女孩', 1, 305.5, 311.8): [(305.64, 309.22, '所以我觉得 只要住在一个'), (309.22, 311.8, '必须说英语的地方')],
+LEGACY_MARK_LOCKED = {
+    ('新西兰', 1, 267.0, 270.9): [(267.3, 269.7, '可以说 游览新西兰最好的方式'), (269.8, 270.82, '就是自驾游')],
+    ('欧洲女孩', 1, 305.5, 311.8): [
+        (305.64, 306.76, '所以我觉得'),
+        (306.86, 308.36, '只要住在一个'),
+        (308.44, 312.20, '必须说英语的地方 再加上读书、看电影'),
+    ],
 }
 
 
-@pytest.mark.parametrize("key", list(AI_FIRST_LOCKED))
-def test_ai_cut_first_matches_what_user_watched(key):
+@pytest.mark.parametrize("key", list(LEGACY_MARK_LOCKED))
+def test_legacy_ai_marks_keep_their_one_line_timeline(key):
     film, n, t0, t1 = key
-    assert _window(_screens(_with_0a(film, n)), t0, t1) == AI_FIRST_LOCKED[key]
+    assert _window(_screens(_with_0a(film, n)), t0, t1) == LEGACY_MARK_LOCKED[key]
 
 
-def test_ladder_falls_back_to_nearest_legal_when_ai_cut_illegal():
-    # AI 记号后面只剩「小狗」2 个汉字：那一刀右边不够 3 字，不合法 → 取离它最近的合法刀。
-    # 词缝那一级要求每块 ≥5 个汉字，最近的合法刀在「看到了｜一只可爱小狗」；改前是读速平均的「小路上｜看到了…」
-    text = f"我们骑车在小路上看到了一只可爱{M}小狗"
+def test_long_screen_tries_legal_word_seams_when_ai_mark_would_create_a_fragment():
+    # 没有 AI 词对佐证，末尾「小狗」两字不单独成屏；长块继续试合法词缝。
+    text = f"我们今天早上一起骑车在小路上看到了一只可爱{M}小狗"
     words = _even_words(16, 0.0, 6.0)
     out = dt._cut_ladder(0.0, 6.0, text, words, False, False)
     assert out is not None and len(out) == 2
-    assert out[0][2] == "我们骑车在小路上看到了"
+    assert out == dt._cut_ladder(0.0, 6.0, text.replace(M, ""), words, False, False)
+    assert all(5 <= dt._han_count(text) <= 16 for _, _, text in out)
 
 
 # ── C13 需要三屏以上：继续用剩下的 AI 记号切 ──────────────────────
@@ -167,19 +172,6 @@ def test_three_screens_all_on_ai_marks():
     out = dt._cut_ladder(0.0, 14.0, text, words, False, False)
     assert out is not None
     assert [t for _s, _e, t in out] == [a, b, c]
-
-
-# ── C3′ 三行拆屏：AI 记号排在标点前面 ────────────────────────────
-
-def test_three_line_split_prefers_ai_mark(monkeypatch):
-    text = f"我们今天去了海边，看了日出然后{M}一起回家吃了早饭然后又出门"
-    p_punct, p_ai = text.index("，") + 1, text.index(M) + 1
-    monkeypatch.setattr(dt, "_wrap_break_positions",
-                        lambda t: (["一", "二", "三"], [(p_punct, "标点"), (p_ai, "AI标记")]))
-    monkeypatch.setattr(dt, "_RULES", dt._Rules(pref=False))
-    words = _even_words(20, 0.0, 10.0)
-    out = dt._split_three_line_screen((0.0, 10.0, text, words))
-    assert len(out) == 2 and out[0][2] == text[:p_ai].strip()
 
 
 # ── C10 预拆分通道（当前生产不可达）同样受 C6″ 约束 ───────────────────
@@ -195,28 +187,35 @@ def test_precomputed_splits_marks_are_used_by_layout():
     assert "我觉得有时候最好的旅行决定" in texts
 
 
-# ── C7 没有 AI 记号时：除 C2（「——」）的预期变化外，逐屏和改前一样（C11 用户 2026-10-24 看片后撤掉） ──
-
-# 2026-10-24 实测并逐屏核对：只有 C2（新西兰 6 处「——」及邻屏）
-EXPECTED_CHANGES = {k: ([tuple(x) for x in v['gone']], [tuple(x) for x in v['added']]) for k, v in json.loads(
-    (DATA / '插入4B-预期变化.json').read_text(encoding='utf-8'))['files'].items()}
+# ── C7 没有 AI 记号时：一行排轴可改变分屏，六份成品的正文与顺序仍保留 ──
 
 
 @pytest.mark.parametrize("film,n", [(f, n) for f in ('新片', '新西兰', '欧洲女孩') for n in (1, 2)])
-def test_no_ai_input_only_expected_changes(film, n):
+def test_no_ai_input_preserves_subtitle_content_and_order(film, n):
     before = json.loads((DATA / '改前答案-86e264b.json').read_text(encoding='utf-8'))['files'][f'{film}{n}']['screens']
-    b = {(round(s['start'], 2), round(s['end'], 2), s['text']) for s in before}
-    a = set(_screens(_segs(film, n)))
-    gone, added = sorted(b - a), sorted(a - b)
-    assert (gone, added) == EXPECTED_CHANGES.get(f'{film}{n}', ([], []))
+    segs = _segs(film, n)
+    assert all(M not in s.zh and not getattr(s, 'ai_cut_words', None) for s in segs)
+    report = dt.TimelineReport()
+    entries = dt.build_display_timeline(segs, report=report)
+    assert report.ai_cut_sources == {}
+    assert all('\n' not in e.text for e in entries)
+    dt.assert_timeline_valid(entries, srt=True, ass=True)
+
+    def content(texts):
+        # 断开位置会改变空白及可省略的停顿标点，其余正文和标点依次核对。
+        return ''.join(re.sub(r'[，。、]|(?<=[\u3400-\u9fff])[,.](?![0-9])', '', ''.join(text.split()))
+                       for text in texts).translate(str.maketrans('!?', '？！'))
+
+    assert content(e.text for e in entries) == content(s['text'] for s in before)
 
 
-# ── ⑦.5 Codex 发现：原换行在记号前面时，「原换行位置」与切点候选也要是同一个数 ─────────
+# ── ⑦.5 旧换行先压平，逗号和紧随的 AI 记号仍是同一个断点 ─────────
 
-def test_original_break_matches_cut_when_mark_follows_newline():
+def test_segment_cuts_treats_mark_after_newline_as_the_same_comma_cut():
     text = f"对我来说，\n{M}开始改变的时刻是在大学时。"
     flat, cuts = dt._segment_cuts(text)
-    assert dt._original_break(text, flat) in cuts
+    assert flat == text.replace("\n", "")
+    assert cuts == [flat.index(M) + 1]
 
 
 # ── ⑦.5 #4（Codex + 独立审查员，用户 2026-10-24 定只修这一条）：AI 记号紧跟英文词 / 数字 / 「——」时，

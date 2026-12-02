@@ -58,12 +58,6 @@ def _split_with_reply(zh, reply, caplog=None):
 
 
 
-def _without_jieba(monkeypatch):
-    """G12 第三批 B（排版 §14.3）：分词工具不可用 → 不在两个汉字之间换行（等于原来的换行）。"""
-    for cache in (dt._jieba_bounds, dt._jieba_tokens, dt._pos_tags):
-        cache.cache_clear()
-    monkeypatch.setattr(dt, "_jieba", lambda: None)
-
 def test_d1_deleted_comma_is_accepted_with_original_text(caplog):
     """锁定方案 D1 必测例：模型在断开处删了逗号 → 采用断点，正文仍是原文。
 
@@ -145,7 +139,7 @@ def test_b1_default_size_is_72_in_all_four_places(tmp_path):
     select = re.search(r'<select id="styleSize">(.*?)</select>', html).group(1)
     assert re.findall(r'<option value="(\d+)" selected>', select) == ["72"], \
         f"字号下拉框应当有 72 且只默认选中它：{select}"
-    state_style = re.search(r"style:\{font:\"PingFang SC\",size:(\d+)", html)
+    state_style = re.search(r'style:\{font:"Sarasa UI SC",size:(\d+)', html)
     assert state_style and state_style.group(1) == "72", "前端 State 默认字号不是 72"
 
     assert DEFAULT_CONFIG["style"]["size"] == 72
@@ -168,16 +162,16 @@ def test_b1_styled_ass_margins_are_96_96_46(tmp_path):
     assert style["Fontsize"] == "42", "用户选的字号照样生效"
 
 
-def test_b2_default_font_follows_platform_constant(tmp_path, monkeypatch):
-    """合同增量 #4：B2 让无样式烧录改走样式写出器；默认字体必须沿用
-    `subtitler._DEFAULT_FONT`（Windows 是微软雅黑），不能写死 PingFang SC。"""
+@pytest.mark.parametrize("style", [None, {}, {"font": "PingFang SC"}, {"font": "Microsoft YaHei"}])
+def test_b2_styled_ass_uses_bundled_font(tmp_path, style):
+    """无样式和带旧字体的任务都使用同一套内置字体。"""
+    from backend.config_manager import DEFAULT_CONFIG
     from backend.core import subtitler
     from backend.subtitle_style import build_ass_styled
 
-    monkeypatch.setattr(subtitler, "_DEFAULT_FONT", "Microsoft YaHei")
     ass = tmp_path / "a.ass"
-    build_ass_styled(_two_entries(), str(ass), style=None)
-    assert _style_of(ass)["Fontname"] == "Microsoft YaHei"
+    build_ass_styled(_two_entries(), str(ass), style=style)
+    assert _style_of(ass)["Fontname"] == subtitler._DEFAULT_FONT == DEFAULT_CONFIG["style"]["font"] == "Sarasa UI SC"
 
 
 def _run_step_subtitle(tmp_path, *, style, subtitles):
@@ -248,7 +242,7 @@ def test_a4_short_positive_entry_is_written_and_reported(tmp_path):
 def test_a7_37s_example():
     """锁定方案 A7 必测例（30 分钟 37 秒）。"""
     assert dt._decorate("嗯，有点复杂，但基本上，我妈很多年前嫁给我爸，") == \
-        "嗯 有点复杂 但基本上\n我妈很多年前嫁给我爸"
+        "嗯 有点复杂 但基本上 我妈很多年前嫁给我爸"
 
 
 def test_a7_samara_example():
@@ -305,35 +299,40 @@ def test_a6_reading_need_uses_rendered_text():
     assert dt._reading_need_s([0.0, 1.0, "你好吗？", []]) == pytest.approx(4.0 / 9 + 0.01)
 
 
-# ── A5 与合同增量 #3：换行 ────────────────────────────────────────
+# ── A5 与合同增量 #3：一行渲染、切点和句子关系 ────────────────────────────────────────
 
 def test_a5_one_line_when_rendered_within_16_units():
     """带标点是 17 单位，渲染后 15.5 单位——按渲染后的文字判断，一行。"""
     assert dt._decorate("咱们去机场吧，好吗？太久没穿鞋了。") == "咱们去机场吧 好吗？太久没穿鞋了"
 
 
-def test_a5_prefers_top_line_not_longer_than_bottom():
-    """同一级断点里优先上短下长（以前是挑两行最均衡，会选成上长下短）。"""
-    assert dt._decorate("我们今天去，一个很远的地方，然后吃了饭再回家") == \
-        "我们今天去\n一个很远的地方 然后吃了饭再回家"
+def test_a5_avoids_short_incomplete_screen():
+    """第一处逗号只有两字，仍有合法边界，不得切出短残片。"""
+    zh = "好的，我觉得这里真漂亮，我们下次一定还要再来"
+    seg = _seg(0, 0.0, 5.0, "we thought it was really beautiful here and would like to see it again", zh)
+
+    entries = dt.build_display_timeline([seg])
+
+    assert [e.text for e in entries] == ["好的 我觉得这里真漂亮", "我们下次一定还要再来"]
+    assert all(e.end - e.start >= dt.MIN_DISPLAY_S for e in entries)
 
 
-def test_a5_avoids_one_or_two_unit_top_line():
-    """上一行不能只有一两个字——哪怕只剩上长下短的断点可选。"""
-    assert dt._decorate("好的，我觉得这里真漂亮，我们下次还来吧") == \
-        "好的 我觉得这里真漂亮\n我们下次还来吧"
+def test_a5_sentence_end_beats_comma_to_keep_complete_sentence():
+    """句末先于逗号，避免在换屏时把下一句开头留在上一屏。"""
+    zh = "我觉得这个很好。但是，如果你想要的话我们也可以"
+    seg = _seg(0, 0.0, 6.0, "I really think this is great. But if you want to then we could", zh)
+
+    assert _texts([seg]) == ["我觉得这个很好", "但是 如果你想要的话我们也可以"]
 
 
-def test_a5_sentence_end_tier_beats_comma_tier():
-    """合同增量 #3：句末断点和逗号断点分两级，不许为了上短下长把下一句开头挂到上一行。"""
-    assert dt._decorate("我觉得这个很好。但是，如果你想要的话我们也可以") == \
-        "我觉得这个很好\n但是 如果你想要的话我们也可以"
+def test_a5_never_hard_splits_without_word_seams(monkeypatch):
+    monkeypatch.setattr(dt, "_jieba_bounds", lambda text: frozenset())
+    zh = "一" * 24
+    seg = _seg(0, 0.0, 5.0, "a long source with enough words", zh)
+    rep = dt.TimelineReport()
 
-
-def test_a5_never_hard_breaks_between_two_han_characters(monkeypatch):
-    # G12 第三批 B：排版 §12 起允许在分词词缝上断两个汉字；分词工具不可用时退回原规则（§14.3）
-    _without_jieba(monkeypatch)
-    assert dt._decorate("一" * 20) == "一" * 20
+    assert _texts([seg], rep) == [zh]
+    assert rep.no_safe_boundary_splits == 1
 
 
 # ── A1（P466）：拆、合、重拆共用句子关系判断 ─────────────────────
@@ -354,12 +353,14 @@ def test_a1_two_complete_sentences_may_share_screen():
     assert _texts(segs) == ["好梦 已经吃下去了", "你好吗？"]
 
 
-def test_a1_resplit_prefers_sentence_end():
-    """合并后重拆先试句末：以前只用逗号，会切出“…好吗？太久没穿我的登山靴了，”这种混接。"""
-    text = "咱们去机场吧，好吗？太久没穿我的登山靴了，在纽约街头穿它怪怪的，真的很奇怪"
-    words = [{"word": f"w{i}", "start": i * 0.2, "end": i * 0.2 + 0.2} for i in range(30)]
-    out = dt._resplit_over_two_lines([[0.0, 6.0, text, words]])
-    assert out[0][2] == "咱们去机场吧，好吗？"
+def test_a1_rebalance_prefers_sentence_end():
+    """平衡重拆时先试句末，避免“半句 + 下一句开头”的混接。"""
+    text = "咱们一起去机场吧？太久没穿登山靴了，在纽约也怪怪的。"
+    words = [{"word": f"w{i}", "start": i / 4, "end": (i + 1) / 4} for i in range(24)]
+    out = dt._rebalance_wide_screens([[0.0, 6.0, text, words]])
+
+    assert [row[2] for row in out] == ["咱们一起去机场吧？", "太久没穿登山靴了，在纽约也怪怪的。"]
+    assert out[0][1] <= out[1][0]
 
 
 # ── A2：句末切点的时间锚点在附近真实词里找 ───────────────────────
@@ -390,7 +391,7 @@ def test_a3_reading_time_borrowed_from_next_without_overlap():
     # 插入④ 施工 B D4：不推后下一屏——没有真空白可借，第一屏照原时间交付（读得偏快，由质量检查记）
     assert entries[0].end - entries[0].start == pytest.approx(1.0)
     assert entries[1].start == pytest.approx(1.0), "下一屏不推后"
-    # G12 第三批 B（排版 §12 一行优先）：第二段在逗号处拆成了几个一行的屏，看最后一屏的结束
+    # 第二段可在逗号处拆成多个单行屏，仍应保留最后一屏的结束时间。
     assert entries[-1].end == pytest.approx(6.0)
     assert rep.below_min_display == []
 

@@ -446,13 +446,10 @@ class TestB6TranslationSplit(unittest.TestCase):
         self.assertIn('用 Claude、GPT 这类大模型翻译，更懂上下文和专业词，需要你自己的 API Key。',
                       self.html)
 
-    def test_contextaware_moved_into_smart_section(self):
-        """contextAware(ctxToggle) 必须在智能翻译区，高级模块已经删除。"""
-        i_smart = self.html.index('id="smartTransSection"')
-        # D-3：原书签 subtitleMarkerNote 已删，换成源码里紧跟其后的下一个面板。
-        i_note = self.html.index('id="jobCards"')
-        i_ctx = self.html.index('id="ctxToggle"')
-        self.assertTrue(i_smart < i_ctx < i_note, "ctxToggle 必须落在智能翻译区内")
+    def test_translation_mode_switch_is_removed(self):
+        self.assertNotIn('ctxToggle', self.html)
+        self.assertNotIn('syncContextAwareBtn', self.html)
+        self.assertNotIn('>翻译方式<', self.html)
         self.assertNotIn('id="advCard"', self.html, "高级设置卡片应删除")
         self.assertNotIn('data-acc="advanced"', self.html, "高级手风琴模块应删除")
 
@@ -481,7 +478,7 @@ class TestB6SmartTranslationCompact(unittest.TestCase):
         self.assertNotIn("smartTransExpanded", self.html)
         self.assertNotIn("toggleSmartTransConfig", self.html)
         self.assertIn('id="smartTransConfigBody"', self.html,
-                      "API Key 表单和上下文开关仍放在智能翻译配置体")
+                      "API Key 表单仍放在智能翻译配置体")
         self.assertIn("smart-trans-config", self.html)
         self.assertIn(".smart-trans-config{display:block", self.compact,
                       "智能翻译模块展开后配置体直接可见")
@@ -491,7 +488,7 @@ class TestB6SmartTranslationCompact(unittest.TestCase):
         body_start = self.html.index('id="smartTransConfigBody"')
         body_end = self.html.index('id="jobCards"')
         for element_id in [
-            'id="ctxToggle"', 'id="apiKeyInput"', 'id="apiPlatform"',
+            'id="apiKeyInput"', 'id="apiPlatform"',
             'id="apiModel"', 'id="apiCustomModel"', 'id="apiModelName"',
             'id="apiEndpoint"', 'id="apiName"', 'id="apiAddBtn"',
             'id="apiKeyList"',
@@ -967,10 +964,9 @@ class TestC3VisualQABatch(unittest.TestCase):
         cls.html = _HTML.read_text(encoding="utf-8")
 
     def test_subtitle_style_selects_have_field_names(self):
-        # B（Codex 第 6 条）：字幕样式区 5 个下拉各有字段名（字体/字号/颜色/描边/粗细）。
-        self.assertEqual(self.html.count('class="style-field"'), 5)
-        for name in ("字体", "字号", "颜色", "描边", "粗细"):
-            self.assertIn(f">{name}</span>", self.html, f"字幕样式缺字段名：{name}")
+        fields = re.findall(r'<label class="style-field"><span>([^<]+)</span>', self.html)
+        self.assertEqual(fields, ["字号", "颜色", "描边", "粗细"])
+        self.assertNotIn("styleFont", self.html)
 
     def test_api_config_split_into_multiple_rows(self):
         # C（Codex 第 5 条）：API 配置拆行——Key 行 + 平台/模型行 + 字段/动作行，≥3 个 api-line。
@@ -1071,7 +1067,7 @@ function field(){return {value:'',textContent:'',style:{},options:[],classList:{
 const $=id=>elements[id]||(elements[id]=field()),document={createElement:field};
 const State={settings:{apiKeys:[]},_llmModels:{},_llmModelSigs:{}};
 let _editingKeyIdx=-1,_modelReqSeq=0,saved=0,message='',pending=[];
-const cancelEdit=()=>{},buildKeyList=()=>{},saveConfig=()=>saved++,refreshStartBtn=()=>{},syncContextAwareBtn=()=>{};
+const cancelEdit=()=>{},buildKeyList=()=>{},saveConfig=()=>saved++,refreshStartBtn=()=>{};
 const showToast=s=>message=s,fetch=()=>new Promise((resolve,reject)=>pending.push({
   ok(data){resolve({ok:true,json:async()=>data})},fail(){reject(new Error('offline'))}}));
 """ + "\n".join(functions) + "\nfunction save(){\n" + save + "\n}\n" + """

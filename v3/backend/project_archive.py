@@ -15,7 +15,8 @@ def project_path(project_id):
     return Path(config_manager.CONFIG_PATH).parent / "projects" / f"{project_id}.json"
 
 
-def save_project(project_id, run_id, source_sha256, segments, still_current):
+def save_project(project_id, run_id, source_sha256, segments, still_current, *,
+                 sound_conflicts=None):
     if (
         not project_id
         or Path(project_id).name != project_id
@@ -58,6 +59,7 @@ def save_project(project_id, run_id, source_sha256, segments, still_current):
             "source_sha256": source_sha256,
             "run_id": run_id,
             "sentences": rows,
+            "sound_conflicts": list(sound_conflicts or ()),
         }
 
         def can_publish():

@@ -11,8 +11,11 @@ from .base import (
     TranslationResult,
     FAILED_TRANSLATION,
     SHARED_TRANSLATION_RULES,
+    _english_glossary_words,
+    _is_unchanged_marked_english,
     _is_unchanged_pure_proper_name,
     _is_recorded_unchanged_name,
+    _untranslated_english_word,
     is_clean_translation_text,
 )
 from backend.model_cache import is_retired
@@ -486,8 +489,9 @@ def _is_valid_translation(zh: str) -> bool:
 
 
 def _is_valid_translation_for_source(source: str, translated: str, *,
-                                     name_state=None, candidates=(), observations=(), index=None) -> bool:
-    """Apply the Chinese gate, with the approved unchanged-name exception.
+                                     name_state=None, candidates=(), observations=(), index=None,
+                                     allowed_words=()) -> bool:
+    """检查中文译文和普通英文漏译，允许明确保留的外文。
 
     P404 第五轮试过在这里加一条「译文整段包含源文本 = 回抄原文」的检测，
     用来抓「原文：second source」那种脏内容。**已撤回**——它会误伤真实场景：
@@ -495,8 +499,11 @@ def _is_valid_translation_for_source(source: str, translated: str, *,
     实测直接打红 7 条既有测试。为挡一个构造案例引入一个真实误伤，不划算。
     该形状的漏拦已在 P404 记录中明确接受，见管道文件「明确接受的残留」。
     """
-    return (_is_valid_translation(translated) or _is_unchanged_pure_proper_name(source, translated)
-            or _is_recorded_unchanged_name(source, translated, name_state, candidates, observations, index))
+    return ((_is_valid_translation(translated)
+             or _is_unchanged_pure_proper_name(source, translated)
+             or _is_unchanged_marked_english(source, translated)
+             or _is_recorded_unchanged_name(source, translated, name_state, candidates, observations, index))
+            and _untranslated_english_word(translated, source=source, allowed_words=allowed_words) is None)
 
 
 def _name_reference_for_batch(name_state, batch):
@@ -697,7 +704,7 @@ def _direct_name_observations(name_state, source_text, translated, existing, cur
 
 def _accept_recovered_batch(
     batch, results, failed_local, failure_local, translated, *, offset=0,
-    name_state=None, name_terms=(), name_observations=(),
+    name_state=None, name_terms=(), name_observations=(), allowed_words=(),
 ):
     """把一次恢复调用的结果按原始位置回填。
 
@@ -715,6 +722,7 @@ def _accept_recovered_batch(
                 batch[index], candidate, name_state=name_state, candidates=name_terms,
                 observations=name_observations,
                 index=sum(bool(text.strip()) for text in batch[offset:index]),
+                allowed_words=allowed_words,
             )
         ):
             results[index] = candidate
@@ -728,6 +736,7 @@ def _recover_paid_batch_protocol_failure(
     batch, backend, results, failed_local, failure_local, *, paid, reference=None,
     name_state=None, name_state_callback=None, accepted_observations=None,
     unresolved_by_backend=None, person_candidates=None, persist_accepted=None,
+    allowed_words=(),
 ):
     """P404：编号协议失败后，在同一付费后端上做整批纠正与半批纠正。
 
@@ -812,6 +821,7 @@ def _recover_paid_batch_protocol_failure(
             batch, results, failed_local, failure_local, whole.translated,
             name_state=name_state, name_terms=getattr(whole, "name_terms", []),
             name_observations=getattr(whole, "name_observations", []),
+            allowed_words=allowed_words,
         )
         _capture(whole, batch, 0, before)
         if name_state is not None:
@@ -839,6 +849,7 @@ def _recover_paid_batch_protocol_failure(
                 offset=start,
                 name_state=name_state, name_terms=getattr(half, "name_terms", []),
                 name_observations=getattr(half, "name_observations", []),
+                allowed_words=allowed_words,
             )
             _capture(half, batch[start:end], start, before)
     return tokens
@@ -912,8 +923,10 @@ def _translate_llm_per_batch(
         # ⑦.5 R7：这一批已经整批发过的 Key 不再整批重发（换 Key 后不重复花钱）。
         tried_backends = []
         if reference is not None and name_state is not None:
-            reference.terms.clear()
             reference.terms.update({row["source"]: row["target"] for row in name_state.get("terms", [])})
+        glossary = (reference.terms.items() if reference is not None else
+                    ((row["source"], row["target"]) for row in (name_state or {}).get("terms", [])))
+        allowed_words = _english_glossary_words(phrase for pair in glossary for phrase in pair)
         reference_text = (
             _reference_text_for_batch(
                 reference,
@@ -992,7 +1005,7 @@ def _translate_llm_per_batch(
                 _log.info("逐段翻译：这一批 %d 条条数不对，整批重发", len(batch))
                 recover_tokens = _recover_paid_batch_protocol_failure(
                     batch, backend, batch_results, failed_local, failure_local,
-                    paid=paid, reference=reference_text,
+                    paid=paid, reference=reference_text, allowed_words=allowed_words,
                     **({"name_state": name_state, "name_state_callback": name_state_callback,
                         "accepted_observations": accepted_observations,
                         "unresolved_by_backend": unresolved_by_backend,
@@ -1014,6 +1027,7 @@ def _translate_llm_per_batch(
                             candidates=getattr(initial, "name_terms", []),
                             observations=getattr(initial, "name_observations", []),
                             index=sum(bool(text.strip()) for text in batch[:local_idx]),
+                            allowed_words=allowed_words,
                         )
                     ):
                         batch_results[local_idx] = candidate
@@ -1111,6 +1125,7 @@ def _translate_llm_per_batch(
                         batch[local_idx], candidate, name_state=name_state,
                         candidates=getattr(retry, "name_terms", []),
                         observations=getattr(retry, "name_observations", []), index=0,
+                        allowed_words=allowed_words,
                     )
                 ):
                     batch_results[local_idx] = candidate

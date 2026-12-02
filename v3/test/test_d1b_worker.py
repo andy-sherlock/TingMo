@@ -48,15 +48,17 @@ def test_switching_api_keys_keeps_translated_sentences(tmp_path):
     assert ck.saved == []
 
 
-def test_other_translate_settings_still_invalidate(tmp_path):
+def test_retired_translation_switch_keeps_existing_translation(tmp_path):
     translated, stage_cache = _caches(tmp_path)
     old = {"contextAware": False}
     new = {"contextAware": True}
 
-    worker._invalidate_stale_caches(
-        "subtitle", old, new, worker.SETTING_STAGE, worker.STAGE_ORDER, stage_cache, _Ck())
+    ck = _Ck()
+    stage = worker._invalidate_stale_caches(
+        "subtitle", old, new, worker.SETTING_STAGE, worker.STAGE_ORDER, stage_cache, ck)
 
-    assert not translated.exists(), "翻译方式变了照旧要重翻（不在本批改动范围）"
+    assert stage == "subtitle" and ck.saved == []
+    assert translated.exists(), "旧开关不能让恢复任务重新翻译已有字幕"
 
 
 # ── D2：导出本轮不用付费 AI ──────────────────────────────────────────

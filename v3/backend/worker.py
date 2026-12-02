@@ -7,6 +7,7 @@ Protocol: prints JSON lines to stdout for progress events.
   {"type":"error","message":"...","failed_segments":[...]}
 """
 import sys, os, json, time, builtins, logging, shutil, hashlib, tempfile, subprocess, uuid, copy, re as _re
+import math
 from backend import hf_mirror  # noqa: F401  # 设置 HF 镜像，必须在任何 huggingface 导入前
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -1475,11 +1476,11 @@ def _validate_config(cfg: dict):
 
 # Which setting affects which pipeline stage (earliest impact)
 # D-1 补修 A4：apiKeys 不在表里——换 Key（含换另一家 AI）继续，保留已付费翻好的句子。
+# V3.10-A：旧 contextAware 不再是用户设置，恢复任务时保留已有译文。
 SETTING_STAGE = {
     "subtitles": "extract_audio",
     "model": "transcribe",
     "transcriptionTier": "transcribe",
-    "contextAware": "translate",
     "style": "subtitle",
     "burn": "burn",
     "outputMode": "burn",
@@ -2548,13 +2549,13 @@ def _with_stuck_note(shortfall, note):
 
 
 def _source_checked_words(receipt, map_record, cache_dir):
-    """G12 第三批 B（源头检查 §4、§12）：修好的词时间**只在这里生成一次**。
+    """G12 第三批 B、P575：修好的词时间**只在这里生成一次**。
 
     返回下游共用的那一份：``words``（词）、``text``（与词一致的全文，组句校验用）、
     ``stuck_note``（D-2 P148 任务卡说明，没有则 None）。
     识别收据里的原始词和时间原样保留（不写回），
     恢复任务每次从原始时间重算，不会对修过的时间再修一遍。
-    只在 Qwen 主线（英文）启用；Whisper 主线只记录会改几个词；人声地图不可用时不做。
+    Qwen 主线各语种都应用纠偏。Whisper 主线只记录候选改动。人声地图不可用时跳过检查。
     改动记录写进任务缓存目录，只供复查，程序不读回。
     """
     from backend.core.qwen_asr_runner import _join_segment_texts
@@ -2580,10 +2581,8 @@ def _source_checked_words(receipt, map_record, cache_dir):
     voice = [(i["start_sample"] / rate, i["end_sample"] / rate)
              for i in map_record["intervals"]]
     fixed, changes, skipped = check_word_times(words, voice)
-    # 合同 SC-6：只在 Qwen 主线的英文片启用。Qwen 也跑日语/韩语/中文，那些语言的句末标点
-    # 和「正常词长」按英文字母算都不成立（⑦.5 ②：日语「です。」会被挪后约 5 秒）。
-    applied = (receipt.actual_primary == "qwen"
-               and getattr(receipt.language_decision, "language", None) == "en")
+    # P575：标点和词长按实际字形处理，是否应用纠偏只看实际主引擎。
+    applied = (receipt.actual_primary == "qwen")
     if cache_dir is not None:
         write_json_archive(
             Path(cache_dir) / _SOURCE_CHECK_RECORD_NAME,
@@ -2636,6 +2635,28 @@ def _sound_reference_from_record(receipt, map_record, *, words=None):
         ),
         public_summary=public_summary,
     )
+
+
+def _serialize_sound_conflicts(conflicts, words):
+    """用生成冲突时的那份词时间，还原每个有声空隙的起止秒数。"""
+    rows = []
+    for conflict in conflicts:
+        index = getattr(conflict, "word_index", None)
+        if type(index) is not int or not 0 <= index < len(words) - 1:
+            continue
+        try:
+            values = (words[index]["end"], words[index + 1]["start"],
+                      conflict.gap, conflict.voiced_total)
+            if any(isinstance(value, bool) for value in values):
+                continue
+            start, end, gap, voiced_total = map(float, values)
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if not (0 <= start < end < math.inf and 0 < voiced_total <= gap < math.inf):
+            continue
+        rows.append({"word_index": index, "start": start, "end": end,
+                     "gap": gap, "voiced_total": voiced_total})
+    return rows
 
 
 _SOUND_MAP_TIMEOUT_SECONDS = 1800
@@ -3088,6 +3109,7 @@ def _build_refined_payload(segments, *, source_fingerprint, refiner_status,
             "end": getattr(segment, "end", None),
             "text": getattr(segment, "text", ""),
             "text_sha": _refined_text_sha(getattr(segment, "text", "")),
+            "uncertain": bool(getattr(segment, "uncertain", False)),
         }
         for segment in segments
     ]
@@ -3153,10 +3175,13 @@ def _read_refined_transcript(path, *, source_fingerprint,
     if not isinstance(rows, list):
         _log.warning("G2 润色成品段落格式无效，按缺失处理")
         return None
+    old_fields = {"id", "start", "end", "text", "text_sha"}
+    allowed_fields = (old_fields, old_fields | {"uncertain"})
     for row in rows:
         if (
             not isinstance(row, dict)
-            or set(row) != {"id", "start", "end", "text", "text_sha"}
+            or set(row) not in allowed_fields
+            or ("uncertain" in row and not isinstance(row["uncertain"], bool))
             or _refined_text_sha(row["text"]) != row["text_sha"]
         ):
             _log.warning("G2 润色成品段落内容与校验值不符，按缺失处理")
@@ -3186,6 +3211,8 @@ def _load_refined_into_segments(segments, payload) -> None:
         if segment is None:
             continue
         segment.text = row["text"]
+        if isinstance(row.get("uncertain"), bool):
+            segment.uncertain = row["uncertain"]
 
 
 def _run_transcript_refiner(api_keys, segments, receipt=None, refined_path=None,
@@ -3682,7 +3709,7 @@ def _step_translate(stage, segments, translated_path,
 
 
 def _subtitle_quality_summary(report):
-    """把 TimelineReport 变成用户可见的质量摘要（G5-1 为 6 项）。
+    """把 TimelineReport 变成用户可见的质量摘要。
 
     ⑥ 安全审查要求：只含条数、序号与时间点，**不得含字幕正文**。
     没有任何异常时返回 None——不给用户看一堆全零的字段。
@@ -3705,12 +3732,6 @@ def _subtitle_quality_summary(report):
         items["mapping_failed_splits"] = report.mapping_failed_splits
     if report.no_safe_boundary_splits:
         items["no_safe_boundary_splits"] = report.no_safe_boundary_splits
-    # 合同 A3：切不动而仍超两行的条目照常交付，但必须让用户看得见。
-    if report.over_two_lines:
-        items["over_two_lines"] = {
-            "count": len(report.over_two_lines),
-            "at": [t for _, t, _ in report.over_two_lines[:20]],
-        }
     if report.single_word_over_max:
         items["single_word_over_max"] = report.single_word_over_max
     # U5（G12 第三批 B）：拆不开的「完整句 + 半截」屏照常交付，但必须记账。
@@ -3723,14 +3744,15 @@ def _subtitle_quality_summary(report):
 
 
 def _step_subtitle(segments, api_keys, sub_splits, srt_path, ass_path,
-                   burn_flag, subtitles, style, video_width, video_height):
+                   burn_flag, subtitles, style, video_width, video_height, source_language=None,
+                   sound_map=None):
     """Step 4 (80-90%): 刀①字数拆条 → 唯一显示时间表 → 三个写出器只序列化。
 
     三把刀的顺序在 G5-1 定死（⑤ 走查偏差 2）：
       刀① 字数拆条（llm_split_segments，既有）
-        → 刀③ 拆屏：句末必拆，两行放不下或超 7 秒才在逗号处拆（display_timeline 内）
+        → 刀③ 拆屏：句末优先，其余按一行汉字规则拆到真实词边界（display_timeline 内）
         → 时间修复（0.84 补救 / 合并 / 7 秒封顶 / 补阅读时间 / 借时）
-        → 刀② 每行 16 单位换行 + 标点渲染（display_timeline 内）
+        → 刀② 一行渲染 + 质量记账（display_timeline 内）
 
     时间表**只生成一次**，作为参数传给三个写出器；写出器内部禁止再自行收集条目。
     以前 build_srt / build_ass / build_ass_styled 各调一次 _collect_entries()，
@@ -3747,14 +3769,17 @@ def _step_subtitle(segments, api_keys, sub_splits, srt_path, ass_path,
             pass
     # G12 第三批 B（L-17）：翻译偶尔吐繁体（新西兰片 31:26「開心」），断句前统一转简体
     convert_segments(segments, sub_splits, target="zh-hans")
+    layout_options = {"sound_map": sound_map} if sound_map is not None else {}
+    split_options = {"source_language": source_language} if source_language else {}
     subtitle_segments = llm_split_segments(
         segments, llm_backend=llm_backend, pre_splits=sub_splits,
         on_wait=_paid_wait_reporter("subtitle", 80),
-        on_resume=_paid_resume_reporter("subtitle", 80, "正在拆分长字幕…"))
+        on_resume=_paid_resume_reporter("subtitle", 80, "正在拆分长字幕…"),
+        **split_options, **layout_options)
 
     stderr_progress("subtitle", 85, "正在生成字幕文件…")
     report = TimelineReport()
-    entries = build_display_timeline(subtitle_segments, report=report)
+    entries = build_display_timeline(subtitle_segments, report=report, **layout_options)
     build_srt(entries, srt_path)
 
     if burn_flag:
@@ -4273,7 +4298,8 @@ def _layout_material_hash(payload):
 
 
 def _remember_export_material(job_dir, run_id, source_hash, segments, *,
-                              srt_path=None, sub_splits=None, translation_summary=None):
+                              srt_path=None, sub_splits=None, translation_summary=None,
+                              sound_conflicts=None):
     """在等待选择或交付前，保存一份独立的已定逐句材料。"""
     export_id = run_id if _re.fullmatch(r"[0-9a-f]{32}", run_id or "") else uuid.uuid4().hex
     frozen = copy.deepcopy(segments)
@@ -4288,6 +4314,7 @@ def _remember_export_material(job_dir, run_id, source_hash, segments, *,
         "source_sha256": source_hash, "output_mode": "srt",
         "rows": _export_rows(frozen), "has_original_groups": True,
         "layout_notice": False, "sub_splits": list(frozen_splits.items()),
+        "sound_conflicts": list(sound_conflicts or ()),
         "origin_run_id": run_id, "task_identity": task_meta.get("file_hash"),
     }
     from backend.job_state import translation_summary_snapshot
@@ -4508,7 +4535,8 @@ def _run_pure_export(job_dir, config, run_id):
                      export_layout_notice=bool(payload.get("layout_notice")), **quality_fields)
             return True
         if not save_project(Path(job_dir).name, run_id, source_hash, segments,
-                            lambda: _export_still_current(job_dir, run_id, export_id)):
+                            lambda: _export_still_current(job_dir, run_id, export_id),
+                            sound_conflicts=payload.get("sound_conflicts")):
             return False
         common = {"result_srt": str(srt_path), "result_video": None,
                   "export_layout_notice": bool(payload.get("layout_notice")), **quality_fields}
@@ -4607,7 +4635,7 @@ def main():
     model = coerce_model(config.get("model", DEFAULT_MODEL))
     config["model"] = model
     api_keys = _api_keys_for_run(config)
-    context_aware = config.get("contextAware", False)
+    context_aware = True
     style = config.get("style", None)
     transcription_tier = config.get("transcriptionTier", "standard")
     if transcription_tier == "fast" or transcription_tier is None:
@@ -4749,6 +4777,7 @@ def main():
             map_record,
             words=checked.words,
         )
+        sound_conflicts = _serialize_sound_conflicts(sound_reference.conflicts, checked.words)
         sound_reference_summary = sound_reference.public_summary
         config["sound_reference"] = sound_reference_summary
         ck.save("transcribe", meta=_checkpoint_meta(config))
@@ -4871,7 +4900,7 @@ def main():
                 try:
                     payload["export_id"] = _remember_export_material(
                         job_dir, run_id, input_content_sha256, segments, sub_splits=sub_splits,
-                        translation_summary=translation_summary)
+                        translation_summary=translation_summary, sound_conflicts=sound_conflicts)
                     payload["actual_output_mode"] = "srt"
                 except (FinalExportError, OSError, TypeError, ValueError):
                     _log.warning("未能保存部分结果的逐句定稿；旧缓存仍保留。")
@@ -4899,7 +4928,8 @@ def main():
             stderr_progress("subtitle", 80, "正在生成字幕文件…", retry_status="post_processing")
         subtitle_report = _step_subtitle(
             segments, api_keys, sub_splits, srt_path, ass_path,
-            burn_flag, subtitles, style, video_width, video_height)
+            burn_flag, subtitles, style, video_width, video_height,
+            transcription.receipt.language_decision.language, map_record)
 
         # ── Step 5: Burn / Mux (90-100%) ──
         current_step = "burn"
@@ -4924,14 +4954,15 @@ def main():
                 ready_export_id = _remember_export_material(
                     job_dir, run_id, input_content_sha256, segments,
                     srt_path=srt_path, sub_splits=sub_splits,
-                    translation_summary=translation_summary)
+                    translation_summary=translation_summary, sound_conflicts=sound_conflicts)
             except (FinalExportError, OSError, TypeError, ValueError):
                 _log.warning("未能保存本轮字幕的恢复记录；继续尝试正常交付。")
 
         def _announce_completion():
             """货已确认送达、且确认仍是当前轮之后才会被调用。"""
             if not save_project(job_id, run_id, input_content_sha256, segments,
-                                lambda: _still_current_run(job_dir, run_id)):
+                                lambda: _still_current_run(job_dir, run_id),
+                                sound_conflicts=sound_conflicts):
                 return False
             # A9/P388: 完成状态、本轮身份、明确成品路径一次原子写入。
             # 完成消息若丢失，恢复端只认这份证据，不再按文件名推导。

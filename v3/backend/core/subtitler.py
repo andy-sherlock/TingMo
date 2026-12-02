@@ -1,7 +1,6 @@
 """SRT/ASS subtitle generation and ffmpeg subtitle burning.
 Migrated from V1.3 in V2.08 with cross-platform fixes:
 - burn_subtitles: cross-platform ffmpeg path + Windows ASS path escaping
-- build_ass: platform-conditional default font
 """
 import math
 import subprocess, os, sys, shutil
@@ -9,7 +8,8 @@ from pathlib import Path
 
 from backend.core.display_timeline import assert_timeline_valid
 
-_DEFAULT_FONT = "Microsoft YaHei" if sys.platform == "win32" else "PingFang SC"
+_DEFAULT_FONT = "Sarasa UI SC"
+_FONTS_DIR = Path(__file__).resolve().parents[2] / "frontend" / "fonts"
 _FFMPEG_MUX_TIMEOUT = 1800
 _FFMPEG_BURN_TIMEOUT = 7200
 
@@ -230,6 +230,21 @@ def mux_subtitles(video_path: str, srt_path: str, output_path: str,
         )
 
 
+def _escape_ass_filter_path(path: str | Path) -> str:
+    """转义 ASS 文件或字体目录，供 FFmpeg 的两层解析使用。"""
+    option_path = str(path).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+    # 滤镜图先解析，再解析 ASS 选项，要保住选项层需要的反斜杠。
+    graph_escapes = str.maketrans({char: "\\" + char for char in "\\'[],;"})
+    return option_path.translate(graph_escapes)
+
+
+def _ass_filter_expr(ass_path: str | Path, fonts_dir: str | Path | None = None) -> str:
+    expr = f"ass={_escape_ass_filter_path(ass_path)}"
+    if fonts_dir is not None:
+        expr += f":fontsdir={_escape_ass_filter_path(fonts_dir)}"
+    return expr
+
+
 def burn_subtitles(video_path: str, ass_path: str, output_path: str,
                    audio_path: str | None = None) -> None:
     """Burn ASS subtitles into video via ffmpeg (requires libass).
@@ -256,17 +271,16 @@ def burn_subtitles(video_path: str, ass_path: str, output_path: str,
         os.close(fd)
         _shutil.copy2(ass_path, tmp_ass)
 
-        filter_path = tmp_ass
-        if sys.platform == "win32":
-            filter_path = tmp_ass.replace("\\", "/").replace(":", "\\:")
+        fonts_dir = _FONTS_DIR if _FONTS_DIR.is_dir() else None
+        filter_expr = _ass_filter_expr(tmp_ass, fonts_dir)
 
         if audio_path:
             cmd = [ffmpeg, "-nostdin", "-i", video_path, "-i", audio_path,
-                   "-vf", f"ass={filter_path}",
+                   "-vf", filter_expr,
                    "-map", "0:v", "-map", "1:a", "-c:a", "copy",
                    output_path, "-y"]
         else:
-            cmd = [ffmpeg, "-nostdin", "-i", video_path, "-vf", f"ass={filter_path}",
+            cmd = [ffmpeg, "-nostdin", "-i", video_path, "-vf", filter_expr,
                    "-c:a", "copy", output_path, "-y"]
         try:
             r = subprocess.run(cmd, capture_output=True, text=True,

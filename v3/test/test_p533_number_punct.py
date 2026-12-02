@@ -94,19 +94,29 @@ def test_real_input_keeps_1025_on_one_screen(n, monkeypatch):
     assert any("10:25" in t for t in rejected)
 
 
-# ── 旁路二：两行屏 / 切点梯子用的 `_split_time` ─────────────────────
+# ── 旁路二：选点和映射各自拒绝数字内部切点 ──────────────────────
 
-def test_split_time_refuses_number_inner_cut():
+def test_single_line_picker_refuses_number_inner_cut():
     flat = "我们先去超市买了很多东西在10:25然后回家做一桌好吃的饭菜"
-    words = _words(_even(14, 12.0, 0.25))
+    words = _words(_even(14, 12.0, 0.5))
     p = flat.index(":") + 1
-    assert dt._split_time(12.0, 15.6, flat, words, p, min_units=1) is None
-    assert dt._split_time(12.0, 15.6, flat, words, p, min_units=1, best=True, han=True) is None
+    assert dt._pick_single_line_cut(12.0, 19.0, flat, words, False, False, candidates=[p]) is None
     control = flat.replace("10:25", "说明:好")
-    assert dt._split_time(12.0, 15.6, control, words, control.index(":") + 1, min_units=1) is not None
+    control_p = control.index(":") + 1
+    cut = dt._pick_single_line_cut(12.0, 19.0, control, words, False, False, candidates=[control_p])
+    assert cut is not None and cut[0] == control_p
 
 
-# ── 旁路三：两行屏候选 / 梯子自然切点 `_segment_cuts` ─────────────────
+def test_word_mapping_refuses_number_inner_cut():
+    zh = "我们很乐意向在场的各位旅客说明一下今天预计的起飞时间是10:25然后大家可以先去候机厅里面休息一下等广播通知登机"
+    words = _words(_even(24, 12.0, 0.5))
+    p = zh.index(":") + 1
+    assert dt._legal_cut(12.0, 24.0, zh, words, p, 12, True, None) is None
+    control = zh.replace("10:25", "说明:好")
+    assert dt._legal_cut(12.0, 24.0, control, words, control.index(":") + 1, 12, True, None) is not None
+
+
+# ── 旁路三：自然切点 `_segment_cuts` ───────────────────────────────
 
 def test_segment_cuts_skip_number_inner_punct():
     flat, cuts = dt._segment_cuts("时间是10:25，我们一起走吧")
@@ -120,18 +130,7 @@ def test_segment_cuts_skip_line_break_inside_number():
     assert flat.index(":") + 1 not in cuts
 
 
-# ── 旁路四：三行拆屏 `_english_cut_at` ─────────────────────────────
-
-def test_english_cut_at_refuses_number_inner_cut():
-    zh = "我们很乐意向在场的各位旅客说明一下今天预计的起飞时间是10:25然后大家可以先去候机厅里面休息一下等广播通知登机"
-    words = _words(_even(24, 12.0, 0.5))
-    p = zh.index(":") + 1
-    assert dt._english_cut_at(12.0, 24.0, zh, words, p) is None
-    control = zh.replace("10:25", "说明:好")
-    assert dt._english_cut_at(12.0, 24.0, control, words, control.index(":") + 1) is not None
-
-
-# ── 旁路五：7 秒窄例外 `_every_comma_cut_fragments` ────────────────────
+# ── 旁路四：7 秒窄例外 `_every_comma_cut_fragments` ────────────────────
 
 def test_long_screen_check_does_not_count_number_punct_as_comma():
     zh = "我们很乐意向大家说明预计起飞是10:25然后马上就会开始登机了"
@@ -140,27 +139,12 @@ def test_long_screen_check_does_not_count_number_punct_as_comma():
     assert not dt._every_comma_cut_fragments(control)
 
 
-# ── 无数字标点的屏不许借机变化（六份公开材料整片对照改前答案） ─────────────
-
-P533_CHANGES = {   # 六份材料里 P533 带来的全部变化（2026-10-23 施工 A 实测）；别的屏一屏都不许变
-    # 2026-10-27 插入④施工B 时间错位 D9（每屏在最后一个英文词说完时结束，用户同意）：合起来那屏的结束
-    # 79.886 → 78.206（数字规则本身的效果不变，只是这屏收得早了）。旧值 (75.566, 79.886, …)
-    '新西兰1': ([(75.566, 78.206, '我们很乐意说明预计起飞时间是10:', False), (78.206, 79.886, '25', False)],
-              [(75.566, 78.206, '我们很乐意说明预计起飞时间是10:25', False)]),
-    '新西兰2': ([(75.566, 78.206, '我们很乐意说明预计起飞时间为10:', False), (78.206, 79.886, '25', False)],
-              [(75.566, 78.206, '我们很乐意说明预计起飞时间为10:25', False)]),
-}
-
-
-def test_only_number_screens_change(monkeypatch):
-    """同一份代码，数字保护关掉 / 打开各排一遍：两遍之间只许差 P533_CHANGES 那几屏。
-    （P528 之后改前答案已不是 P533 的对照尺子，所以用「开关这一条规则」来量它单独的影响。）"""
+def test_number_guard_does_not_change_other_screens(monkeypatch):
+    """实际的 10:25 这屏满足一行宽度和时长，关闭单独的数字标点保护也不能改变六份结果。"""
     for film in ('新片', '新西兰', '欧洲女孩'):
         for n in (1, 2):
-            new = [(round(e.start, 3), round(e.end, 3), e.text, e.long_ok) for e in _build(film, n)]
+            with_guard = _build(film, n)
             with monkeypatch.context() as m:
                 m.setattr(dt, "_number_punct_cut", lambda text, p: False)
-                old = [(round(e.start, 3), round(e.end, 3), e.text, e.long_ok) for e in _build(film, n)]
-            gone = [s for s in old if s not in set(new)]
-            added = [s for s in new if s not in set(old)]
-            assert (gone, added) == P533_CHANGES.get(f'{film}{n}', ([], [])), f'{film}{n}'
+                without_guard = _build(film, n)
+            assert with_guard == without_guard, f'{film}{n}'

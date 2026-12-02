@@ -7,6 +7,9 @@ import re
 import socket
 import ssl
 import urllib.error
+import unicodedata
+
+from backend.core.refined_alignment import HAN, HANGUL, has_unspaced_script
 
 
 FAILED_TRANSLATION = "[翻译失败]"
@@ -31,13 +34,15 @@ SHARED_TRANSLATION_RULES = (
     + "clock/watch 在询问时间时通常译为“表”；"
     "只有明确指实体钟、钟楼或报时装置时，才译为“钟”或“钟楼”。"
 )
-# G12 第三批 B（排版方案 §16.1，决定 32）：让译文照顾排版。只有逐段翻译 `translate_batch`
-# 引用；上下文感知路线实测不通过，不加（决定 33）。文字一字不改，别处不许再抄。
+# 翻译小批共用的排版规则。P552 采用一行一屏，字幕换屏由排轴处理。
 LAYOUT_FRIENDLY_RULES = (
-    "字幕翻译完后会按下面的规则排到屏幕上：每行最多 16 个汉字，每屏最多两行，只在意思完整的地方断开。请在不改变意思的前提下，让译文容易排版：\n"
+    "字幕翻译完后会按下面的规则排到屏幕上：每屏一行，最多 16 个汉字，只在意思完整的地方断开。请在不改变意思的前提下，让译文容易排版：\n"
     "- 意思第一：不许漏译、不许删细节，不许把前后条的内容挪进这一条；否定、数字、人名、人物关系必须准确。\n"
+    "- 纯口头禅（如 um、like、you know）删掉后意思和情绪不变时，优先省去。\n"
+    "- 嘴瓢改口：同一人立刻换说法、前半截没有新信息时，只保留改口后的完整意思（如 who lives— She sadly moved away，译为「可惜她搬走了」）。\n"
+    "- 欲言又止或被打断：随后沉默、切镜头或换人接话，本人没有补完时，保留说出的内容，用「……」或「——」标出。\n"
     "- 长句在意思自然停顿的地方用逗号隔开，让每一小段尽量不超过 16 个汉字；超过了就再多断一处，不许为了变短删掉任何意思、细节或程度词（如\"最\"\"之一\"\"非常\"）。\n"
-    "- 不要输出任何分段记号，只输出译文本身。"
+    "- 不要输出任何分段记号，也不要在译文内部自行插入换行符（\\n），只输出单行译文本身，用逗号自然断句。"
 )
 _NUMBERED_TRANSLATION_RE = re.compile(r"^\s*\[(\d+)\]\s*(.*)$")
 _BRACKET_NUMBER_RE = re.compile(r"\[\s*\d+(?:\.\d+)?\s*\]")
@@ -67,6 +72,80 @@ _COMMON_SUBTITLE_NON_NAME_WORDS = frozenset(
         "good", "morning", "afternoon", "evening", "night", "bye", "goodbye",
     }
 )
+_LATIN_LETTERS = "A-Za-zÀ-ÖØ-öø-ÿĀ-ɏ\u1e00-\u1eff"
+_LATIN_TOKEN = re.compile(rf"[{_LATIN_LETTERS}0-9]+(?:[-'’][{_LATIN_LETTERS}0-9]+)*")
+_LATIN_PHRASE = re.compile(rf"{_LATIN_TOKEN.pattern}(?:[ \t]+{_LATIN_TOKEN.pattern})+")
+_ENGLISH_SUBTITLE_ALLOWLIST = frozenset(
+    "ok ai tv op ed bgm vip diy ceo app ffmpeg pc mp usb hd hdmi led "
+    "m km kg g mg cm mm ml l hz khz mhz ghz fps px p s ms h min gb mb kb db am pm".split()
+)
+_QUOTED_TEXT = re.compile(
+    r'“[^”\n]*”|‘(?:[^’\n]|(?<=[A-Za-z])’(?=[A-Za-z]))*’|「[^」\n]*」|『[^』\n]*』|《[^》\n]*》'
+    r'|"[^"\n]*"|(?<![A-Za-z])\'(?:[^\'\n]|(?<=[A-Za-z])\'(?=[A-Za-z]))*\'(?![A-Za-z])'
+)
+_ENGLISH_TITLE = re.compile(
+    r"(?<![A-Za-z0-9])(?:Can[ \t]+you[ \t]+feel|"
+    rf"[A-Z][{_LATIN_LETTERS}]*[ \t]+(?:de|del|van|von|of(?: the)?)[ \t]+[A-Z][{_LATIN_LETTERS}]*)(?![A-Za-z0-9])"
+)
+_TEACHING_PREFIX = re.compile(r"(?:单词|词汇|短语|拼作|读作|念作|英语里的?|英文里的?)\s*$")
+_TEACHING_SUFFIX = re.compile(
+    r"\s*(?:这个(?:单词|词(?:语|汇)?|短语)|(?:的)?(?:意思是|意思为|含义是|发音|拼写|用法)|意为|译为)"
+)
+_SOURCE_DEFINITION = re.compile(
+    r"(?:^|[.!?:;])\s*(?:an?\s+|the\s+)?([a-z]+)\s+(?:means|refers to|stands for|is\s+(?:an?|the))\b",
+    re.IGNORECASE,
+)
+_DEFINITION_SUFFIX = re.compile(r"\s*(?:就是|是指|指的是|等于|是)")
+
+
+def _english_glossary_words(phrases) -> set[str]:
+    return {word.lower() for phrase in phrases for word in _LATIN_TOKEN.findall(phrase)}
+
+
+def _untranslated_english_word(text: str, *, source: str = "", allowed_words=()) -> str | None:
+    """只查中文译文里的小写英文词，完整引语、词例、专名和型号照常保留。"""
+    if not HAN.search(text) or not re.search(r"[a-z]", text):
+        return None
+    text = unicodedata.normalize("NFC", text)
+    cited_words = set()
+
+    def strip_quotation(match):
+        # 引号里的整句中文也可能漏译，只跳过纯外语引语。
+        if HAN.search(match[0]):
+            return match[0]
+        cited = match[0][1:-1].strip(" \t,.;:!?")
+        if _LATIN_TOKEN.fullmatch(cited):
+            cited_words.add(cited.lower())
+        return " "
+
+    text = _QUOTED_TEXT.sub(strip_quotation, text)
+    text = _ENGLISH_TITLE.sub(" ", text)
+    if has_unspaced_script(source) or HANGUL.search(source):
+        # 原句确实夹唱/说了一串英语时，允许原样保留那一串，例如「… Time to go …」。
+        source_phrases = {m[0] for m in _LATIN_PHRASE.finditer(source) if m[0][0].isupper()}
+        text = _LATIN_PHRASE.sub(lambda m: " " if m[0] in source_phrases else m[0], text)
+    defined_words = {word.lower() for word in _SOURCE_DEFINITION.findall(source)}
+    for match in _LATIN_TOKEN.finditer(text):
+        word = match[0]
+        if not (word.isascii() and word.islower() and word.isalpha()):
+            continue
+        if word in allowed_words or word in _ENGLISH_SUBTITLE_ALLOWLIST or word in cited_words:
+            continue
+        if (_TEACHING_PREFIX.search(text[:match.start()]) or _TEACHING_SUFFIX.match(text, match.end())
+                or (word in defined_words and _DEFINITION_SUFFIX.match(text, match.end()))):
+            continue
+        return word
+    return None
+
+
+def _is_unchanged_marked_english(source: str, translated: str) -> bool:
+    """纯外语原话或歌词有明确引号/音符时，允许原样交付。"""
+    source = source.strip()
+    return (source == translated.strip() and not HAN.search(source)
+            and bool(_LATIN_TOKEN.search(source))
+            and (source.startswith(("♪", "♫", "♬")) or bool(_QUOTED_TEXT.fullmatch(source))))
+
+
 _HIGH_CONFIDENCE_REVIEW_PATTERNS = (
     re.compile(r"版本\s*[AB]", re.IGNORECASE),
     re.compile(r"选\s*[AB]", re.IGNORECASE),
@@ -301,6 +380,7 @@ def _batch_target_language_failure_kind(
     target_language_parts: list[str] = []
     for index, (source, translated) in enumerate(zip(source_texts, translated_parts)):
         if (_is_unchanged_pure_proper_name(source, translated)
+                or _is_unchanged_marked_english(source, translated)
                 or _is_recorded_unchanged_name(source, translated, name_state,
                                                candidates, observations, index)):
             continue
@@ -714,7 +794,7 @@ class LLMBackend(TranslationBackend):
             prompt = (
                 f"{ctx_prefix}你是专业视频字幕翻译。将以下字幕逐条翻译成{target_lang}。\n"
                 f"{SHARED_TRANSLATION_RULES}\n{LAYOUT_FRIENDLY_RULES}\n"
-                "上面‘只输出译文本身’只约束每条字幕的 text 字段，整个回复必须按下述 JSON 格式输出。\n"
+                "上面‘只输出单行译文本身’只约束每条字幕的 text 字段，整个回复必须按下述 JSON 格式输出。\n"
                 "同一名称优先按参考中首次确定的写法；本批新名称同一回复内也统一。"
                 "姓名拿不准时可以保留原文，品牌店名按原有规则处理。\n"
                 "只输出一个完整 JSON 对象，不加解释："
@@ -750,6 +830,7 @@ class LLMBackend(TranslationBackend):
                     for index, ((_, source), part) in enumerate(zip(non_empty, parts)):
                         if (source.strip() == part.strip()
                                 and not _is_unchanged_pure_proper_name(source, part)
+                                and not _is_unchanged_marked_english(source, part)
                                 and not _is_recorded_unchanged_name(
                                     source, part, name_state, name_terms, name_observations, index)):
                             parts[index] = FAILED_TRANSLATION

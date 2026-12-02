@@ -174,12 +174,12 @@ def _stem_russian_text(text):
 
 
 def _stem_japanese_korean_text(text, lang):
-    words = re.findall(r'[぀-ゟ゠-ヿ一-龯가-힣]+', text)
+    matches = re.findall(r'[぀-ゟ゠-ヿ一-龯가-힣]|[a-z0-9]+', text)
+    # 假名区也有标点，例如「・」。只把字和数字拿去比对。
+    tokens = {token for token in matches if token.isalnum()}
     if lang == "ja":
-        ja_particles = {'は', 'が', 'を', 'に', 'の', 'で', 'へ', 'と', 'から',
-                        'まで', 'です', 'ます', 'た'}
-        return {w for w in words if w not in ja_particles}
-    return set(words)
+        tokens.difference_update("はがをにのでへともた")
+    return tokens
 
 
 class LightweightStemmer:
@@ -192,7 +192,7 @@ class LightweightStemmer:
       en — strip common suffixes (-ing/-ed/-es/-s/-tion/-ment/-ness/-ly
             -able/-ible/-ful/-ous/-ive/-ize/-ise/-ity/-al)
       ru — manual Snowball-esque suffix list (case/tense/aspect)
-      ja/ko — filter grammatical particles, keep content words
+      ja/ko — individual CJK characters and whole Latin/digit tokens
     """
     @staticmethod
     def clean_and_stem(text, lang):
@@ -212,7 +212,7 @@ class LightweightStemmer:
         if lang == "ru":
             return _stem_russian_text(text)
 
-        # Japanese/Korean: filter grammatical particles
+        # Japanese/Korean: compare unspaced text character by character
         if lang in ("ja", "ko"):
             return _stem_japanese_korean_text(text, lang)
 

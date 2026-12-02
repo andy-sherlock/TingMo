@@ -425,11 +425,11 @@ def test_open_partial_options_stops_when_backend_is_no_longer_partial():
     }
 
 
-def test_task_config_cannot_overwrite_frontend_keys():
+def test_task_config_cannot_overwrite_frontend_keys_or_restore_retired_switch():
     js = "\n".join([
         _function_source("mergeableJobSettings"),
         "const current={apiKeys:[{key:'current-fake'}],model:'large-v2'};",
-        "const task={apiKeys:[{key:'old-fake'}],model:'large-v3',source_dir:'/tmp'};",
+        "const task={apiKeys:[{key:'old-fake'}],model:'large-v3',source_dir:'/tmp',contextAware:false};",
         "const merged={...current,...mergeableJobSettings(task)};",
         "console.log(JSON.stringify(merged));",
     ])
@@ -439,6 +439,34 @@ def test_task_config_cannot_overwrite_frontend_keys():
     assert data["apiKeys"] == [{"key": "current-fake"}]
     assert data["model"] == "large-v3"
     assert "source_dir" not in data
+    assert "contextAware" not in data
+
+
+def test_old_browser_settings_cannot_restore_or_save_translation_switch():
+    js = "\n".join([
+        _function_source("loadConfig"), _function_source("saveConfig"),
+        """const State={settings:{model:'large-v2',apiKeys:[]}};
+const DEFAULT_SUBTITLE_FONT='Sarasa UI SC';
+const syncUI=()=>{},updateSavePathDisplay=()=>{};
+let _configSavePromise=Promise.resolve(true), saved, sent;
+const localStorage={getItem:()=>JSON.stringify({model:'large-v3',contextAware:false}),
+  setItem:(_,value)=>{saved=JSON.parse(value)}};
+const fetch=async(_,request)=>{
+  if(request)sent=JSON.parse(request.body);
+  return {ok:true,json:async()=>({model:'large-v3',contextAware:true})};
+};
+(async()=>{
+  loadConfig();
+  const restoredFromDisk={...State.settings};
+  await new Promise(resolve=>setImmediate(resolve));
+  await saveConfig();
+  console.log(JSON.stringify([restoredFromDisk,State.settings,saved,sent]));
+})();""",
+    ])
+
+    for settings in _run_node(js):
+        assert settings["model"] == "large-v3"
+        assert "contextAware" not in settings
 
 
 def test_closing_partial_card_never_deletes_backend_job():
