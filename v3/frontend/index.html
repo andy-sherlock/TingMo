@@ -36,7 +36,10 @@ body{
 .app-header{text-align:center;margin-bottom:18px}
 .app-header h1{font-size:28px;font-weight:700;margin-bottom:4px}
 .app-header p{font-size:15px;color:var(--sub);font-weight:400}
-.settings-btn{position:fixed;top:22px;left:22px;width:40px;height:40px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--card);color:var(--text);font-size:18px;z-index:60;box-shadow:0 8px 22px rgba(0,0,0,.08)}
+.header-actions{position:fixed;top:22px;left:22px;z-index:60;display:flex;align-items:center;gap:6px}
+.settings-btn{width:40px;height:40px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--card);color:var(--text);font-size:18px;box-shadow:0 8px 22px rgba(0,0,0,.08)}
+#licenseEntryBtn{min-height:32px;padding:4px 8px;border:0;border-radius:var(--r-sm);background:transparent;color:var(--drawer-sub);font-family:inherit;font-size:12px;cursor:pointer}
+#licenseEntryBtn:hover,#licenseEntryBtn:focus-visible{background:var(--surface);color:var(--text)}
 .edge-handle{position:fixed;left:0;top:50%;width:28px;height:72px;border:1px solid var(--border);border-left:0;border-radius:0 var(--r-md) var(--r-md) 0;background:var(--card);color:var(--sub);font-size:22px;z-index:60;transform:translateY(-50%);box-shadow:0 8px 22px rgba(0,0,0,.08)}
 .edge-handle:hover,.settings-btn:hover{color:var(--blue);border-color:var(--blue)}
 .settings-scrim{display:none;position:fixed;inset:0;background:rgba(0,0,0,.24);z-index:70}
@@ -89,7 +92,7 @@ body{
 #licenseModal::backdrop{background:rgba(0,0,0,.48)}
 #licenseModal p{color:var(--drawer-sub)}
 #licenseCodeInput{width:100%;padding:10px;margin-bottom:12px;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:var(--r-sm)}
-#licenseModal #licenseErrorMsg{color:var(--warning-ink);margin:10px 0 0}
+#licenseModal #licenseErrorMsg{color:var(--red);margin:10px 0 0}
 .info-modal{width:min(420px,92vw);background:var(--card);border:1px solid var(--border);border-radius:var(--r-md);padding:22px;box-shadow:0 20px 54px rgba(0,0,0,.18)}
 .info-modal h3{font-size:18px;margin:0 0 8px}
 .info-modal p{font-size:13px;line-height:1.7;color:var(--sub);margin:0 0 16px}
@@ -413,7 +416,10 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 </head>
 <body>
 <div class="app scene-first">
-<button class="settings-btn" id="settingsBtn" type="button" title="设置">⚙</button>
+<div class="header-actions">
+  <button class="settings-btn" id="settingsBtn" type="button" title="设置">⚙</button>
+  <button id="licenseEntryBtn" type="button" hidden>内测激活</button>
+</div>
 <button class="edge-handle" id="edgeHandle" type="button" title="打开设置">›</button>
 <div class="settings-scrim" id="settingsScrim"></div>
 <aside class="settings-drawer" id="settingsDrawer" aria-label="设置抽屉">
@@ -649,11 +655,14 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 </div>
 
 <dialog class="info-modal" id="licenseModal" aria-labelledby="licenseTitle" aria-describedby="licenseDescription">
-  <h3 id="licenseTitle">内测版本激活</h3>
-  <p id="licenseDescription">首次使用请输入内测激活码，激活后可离线使用。</p>
+  <h3 id="licenseTitle">听墨 · 内测激活</h3>
+  <p id="licenseDescription">首次使用请输入内测激活码，激活后可离线使用。如无激活码请联系开发者获取。</p>
   <form id="licenseForm">
     <input id="licenseCodeInput" aria-label="内测激活码" placeholder="内测激活码" maxlength="128" autocomplete="off" required>
-    <div class="info-modal-actions"><button id="licenseSubmitBtn" class="primary" type="submit">激活</button></div>
+    <div class="info-modal-actions">
+      <button id="licenseSubmitBtn" class="primary" type="submit">激活</button>
+      <button id="licenseCancelBtn" type="button">稍后再说</button>
+    </div>
     <p id="licenseErrorMsg" role="alert"></p>
   </form>
 </dialog>
@@ -2125,6 +2134,10 @@ connectCard(d.job_id)
 }
 
 async function startJob(){
+  if (typeof licenseBlocked !== 'undefined' && licenseBlocked) {
+    showLicenseModal();
+    return;
+  }
   if(envRuntimeBlocked()){
     openRuntimeBlockedModal();
     return;
@@ -3074,15 +3087,23 @@ async function restoreActiveJobsAtStartup(){
 
 function showLicenseModal(){
   const modal=$('licenseModal');
-  if(!modal.open){modal.showModal();$('licenseCodeInput').focus()}
+  if(!modal.open){
+    const message=$('licenseErrorMsg');
+    if(message)message.textContent='';
+    modal.showModal();
+    $('licenseCodeInput').focus();
+  }
 }
+
+let licenseBlocked = false;
 
 async function checkLicenseStatus(){
   try{
     const response=await fetch('/api/license/status',{cache:'no-store'});
     if(!response.ok)return;
     const status=await response.json();
-    if(status.enforced&&!status.activated)showLicenseModal();
+    licenseBlocked = !!(status.enforced && !status.activated);
+    $('licenseEntryBtn').hidden = !licenseBlocked;
   }catch(error){console.warn('无法读取本机授权状态')}
 }
 
@@ -3090,20 +3111,33 @@ async function submitLicense(event){
   event.preventDefault();
   const button=$('licenseSubmitBtn'),input=$('licenseCodeInput'),message=$('licenseErrorMsg');
   if(button.disabled)return;
-  button.disabled=true;message.textContent='';
+  button.disabled = true;
+  button.textContent = '激活中…';
+  message.textContent='';
   try{
     const response=await fetch('/api/license/activate',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({activation_code:input.value.trim()})});
     const result=await response.json();
-    if(response.ok&&result.activated){input.value='';$('licenseModal').close()}
-    else message.textContent=result.error||'激活失败，请重试。';
+    if(response.ok&&result.activated){
+      licenseBlocked = false;
+      $('licenseEntryBtn').hidden = true;
+      input.value='';
+      $('licenseModal').close();
+    }else message.textContent=result.error||'激活失败，请重试。';
   }catch(error){message.textContent='无法完成激活，请重试。'}
-  finally{button.disabled=false}
+  finally{
+    button.disabled = false;
+    button.textContent = '激活';
+  }
 }
 
 // ============ Init ============
 document.addEventListener('DOMContentLoaded',()=>{
-  $('licenseModal').addEventListener('cancel',event=>event.preventDefault());
+  $('licenseEntryBtn').addEventListener('click',showLicenseModal);
+  $('licenseCancelBtn').addEventListener('click',()=>$('licenseModal').close());
+  $('licenseCodeInput').addEventListener('input',()=>{
+    $('licenseErrorMsg').textContent = '';
+  });
   $('licenseForm').addEventListener('submit',submitLicense);
   checkLicenseStatus();
 });

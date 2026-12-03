@@ -72,7 +72,7 @@ def activate_license(activation_code: str, app_version: str = "") -> tuple[int, 
                 return exc.code, {"error": messages[exc.code]}
             return 502, {"error": "激活服务暂时不可用，请稍后重试。"}
     except (OSError, http.client.HTTPException):
-        return 503, {"error": "无法连接激活服务器，请检查网络后重试。"}
+        return 503, {"error": "无法连接激活服务器，请检查网络或开启代理后重试。"}
     except (ValueError, RecursionError):
         return 502, {"error": "激活服务地址或响应格式有误。"}
 

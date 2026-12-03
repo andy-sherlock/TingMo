@@ -10,7 +10,9 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _never_read_the_real_settings_file(monkeypatch, tmp_path):
-    from backend import config_manager, license_store
+    from backend import config_manager, license_store, license_verify
 
     monkeypatch.setattr(config_manager, "CONFIG_PATH", tmp_path / "_isolated_settings" / "config.json")
     monkeypatch.setattr(license_store, "LICENSE_FILE_PATH", tmp_path / "_isolated_license" / "license.json")
+    monkeypatch.delenv("VSUB_LICENSE_PUBLIC_KEY", raising=False)
+    monkeypatch.setattr(license_verify, "DEFAULT_PUBLIC_KEY_B64", "")

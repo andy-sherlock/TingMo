@@ -12,7 +12,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 
-DEFAULT_PUBLIC_KEY_B64 = ""
+DEFAULT_PUBLIC_KEY_B64 = "5jEjZDE8r4adfoyDjBQYJoxKEi5xNsN3r3Z4fGIZBUI="
 _FORMAT = "vsub-license-v1"
 _DEVICE = re.compile(r"[0-9a-f]{64}")
 

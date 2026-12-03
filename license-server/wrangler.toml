@@ -8,7 +8,7 @@ vars = { ENVIRONMENT = "dev" }
 [[env.dev.d1_databases]]
 binding = "DB"
 database_name = "video-subber-license-dev-db"
-database_id = "REPLACE_WITH_DEV_D1_ID"
+database_id = "4493f486-3eb9-4f4f-807f-81cdf4f0a125"
 
 [env.prod]
 name = "video-subber-license-prod"
@@ -17,4 +17,4 @@ vars = { ENVIRONMENT = "prod" }
 [[env.prod.d1_databases]]
 binding = "DB"
 database_name = "video-subber-license-prod-db"
-database_id = "REPLACE_WITH_PROD_D1_ID"
+database_id = "e8318b7b-8b79-4a95-a32f-7f8550c12978"

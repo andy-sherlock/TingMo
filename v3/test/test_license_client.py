@@ -15,10 +15,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from fastapi.testclient import TestClient
 
 from backend import device_id, license_client, license_store, license_verify, main
+from backend.license_verify import DEFAULT_PUBLIC_KEY_B64 as EMBEDDED_PUBLIC_KEY_B64
 
 
 CODE = "STEP4-TEST-CODE"
@@ -113,6 +114,25 @@ def test_key_policy_and_invalid_input(monkeypatch):
         raise device_id.DeviceIdError
     monkeypatch.setattr(license_client, "get_device_hash", unavailable)
     assert license_client.get_license_status()["reason"] == "device_id_error"
+
+
+def test_embedded_default_public_key_is_valid_and_enforces_gate(monkeypatch):
+    assert EMBEDDED_PUBLIC_KEY_B64
+    raw_key = base64.b64decode(EMBEDDED_PUBLIC_KEY_B64, validate=True)
+    assert len(raw_key) == 32
+    Ed25519PublicKey.from_public_bytes(raw_key)
+
+    monkeypatch.setattr(license_verify, "DEFAULT_PUBLIC_KEY_B64", EMBEDDED_PUBLIC_KEY_B64)
+    monkeypatch.setattr(license_client, "get_device_hash", lambda: DEVICE)
+    assert not license_store.get_license_path().exists()
+    assert license_client.is_license_enforced() is True
+    status = license_client.get_license_status()
+    assert status["activated"] is False
+    assert status["reason"] == "not_found"
+
+    response = TestClient(main.app).post("/api/jobs", json={})
+    assert response.status_code == 403
+    assert response.json()["error"] == "license_required"
 
 
 @pytest.mark.parametrize("env_url,custom_url,expected_url", [
@@ -262,7 +282,7 @@ def test_network_unavailable(activation):
     with serve():
         pass
     result = client.post("/api/license/activate", json={"activation_code": CODE})
-    assert result.status_code == 503 and result.json()["error"] == "无法连接激活服务器，请检查网络后重试。"
+    assert result.status_code == 503 and result.json()["error"] == "无法连接激活服务器，请检查网络或开启代理后重试。"
     assert not license_store.get_license_path().exists()
 
 
@@ -278,6 +298,8 @@ def test_modal_and_inline_scripts():
     Inputs().feed(modal)
     assert len(inputs) == 1 and inputs[0]["id"] == "licenseCodeInput"
     assert inputs[0].get("type", "text") == "text"
+    assert '<button id="licenseEntryBtn" type="button" hidden>内测激活</button>' in html
+    assert '<button id="licenseCancelBtn" type="button">稍后再说</button>' in modal
     for name in ("licenseSubmitBtn", "licenseErrorMsg"):
         assert f'id="{name}"' in modal
     scripts = re.findall(r"<script\b(?![^>]*\bsrc=)[^>]*>(.*?)</script>", html, re.S)
@@ -286,44 +308,100 @@ def test_modal_and_inline_scripts():
         subprocess.run(["node", "--check"], input=script, text=True, check=True)
 
 
-def test_modal_submit_handles_duplicate_and_displays_plain_text():
+def test_license_entry_job_gate_and_activation():
     html = (Path(__file__).resolve().parents[1] / "frontend/index.html").read_text()
-    functions = html.split("function showLicenseModal()", 1)[1].split("// ============ Init", 1)[0]
-    script = "function showLicenseModal()" + functions + """
+    start_job = html[html.index("async function startJob()"):
+                     html.index("sbtn.addEventListener('click',startJob)")]
+    license_script = html[html.index("function showLicenseModal()"):
+                          html.index("document.addEventListener('DOMContentLoaded',async")]
+    script = """
 const assert = require('node:assert/strict');
-const modal = {open:false,showModal(){this.open=true},close(){this.open=false}};
-const input = {value:' test ',focus(){}}, button = {disabled:false};
+const document = new EventTarget(), form = new EventTarget(), cancel = new EventTarget();
+const entry = Object.assign(new EventTarget(), {hidden:true});
+const modal = Object.assign(new EventTarget(), {open:false,showModal(){this.open=true},close(){this.open=false}});
+const input = Object.assign(new EventTarget(), {value:' test ',focus(){}});
+const button = {disabled:false};
 const message = {set innerHTML(value){throw Error('需要用纯文本显示')}};
-const $ = id => ({licenseModal:modal,licenseCodeInput:input,licenseSubmitBtn:button,licenseErrorMsg:message})[id];
+const box = {}, sbtn = {}, video = {name:'已选视频.mp4'};
+const State = {videoFile:video,settings:{outputMode:'burn'}};
+const $ = id => ({licenseModal:modal,licenseEntryBtn:entry,licenseCancelBtn:cancel,licenseForm:form,
+  licenseCodeInput:input,licenseSubmitBtn:button,licenseErrorMsg:message,vbSub:box})[id];
+const envRuntimeBlocked=()=>false, envNeedsPrepare=()=>false;
+let gateCalls=0;
+const startGate=async()=>{gateCalls++;return null};
+""" + start_job + license_script + """
 (async()=>{
-  let calls=0, finish;
+  let calls=0, requests=0, finish, status={enforced:true,activated:false};
   global.fetch=async(path,opts)=>{
+    requests++;
     if(path==='/api/license/status'){
       assert.equal(opts.cache,'no-store');
-      return {ok:true,json:async()=>({enforced:true,activated:false})};
+      return {ok:true,json:async()=>status};
     }
     assert.equal(path,'/api/license/activate');
-    assert.deepEqual(JSON.parse(opts.body),{activation_code:'test'});
+    assert.deepEqual(JSON.parse(opts.body),{activation_code:calls ? 'retry' : 'test'});
     calls++;
     return new Promise(resolve=>{finish=resolve});
   };
-  await checkLicenseStatus();
+  document.dispatchEvent(new Event('DOMContentLoaded'));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(modal.open,false);
+  assert.equal(entry.hidden,false);
+  assert.equal(licenseBlocked,true);
+  for(const [enforced,activated,blocked] of [[true,true,false],[false,false,false],[true,false,true]]){
+    status={enforced,activated};
+    await checkLicenseStatus();
+    assert.equal(modal.open,false);
+    assert.equal(entry.hidden,!blocked);
+    assert.equal(licenseBlocked,blocked);
+  }
+  entry.dispatchEvent(new Event('click'));
   assert.equal(modal.open,true);
+  assert.equal(modal.dispatchEvent(new Event('cancel',{cancelable:true})),true);
   const event={preventDefault(){}};
   const first=submitLicense(event);
-  await submitLicense(event);
+  assert.equal(button.disabled,true);
+  assert.equal(button.textContent,'激活中…');
+  cancel.dispatchEvent(new Event('click'));
+  assert.equal(modal.open,false);
+  entry.dispatchEvent(new Event('click'));
+  assert.equal(form.dispatchEvent(new Event('submit',{cancelable:true})),false);
   assert.equal(calls,1);
   const text='<b>服务器消息</b>';
   finish({ok:false,json:async()=>({error:text})});
   await first;
   assert.equal(message.textContent,text);
   assert.equal(button.disabled,false);
+  assert.equal(button.textContent,'激活');
   assert.equal(modal.open,true);
+  input.value='retry';
+  input.dispatchEvent(new Event('input'));
+  assert.equal(message.textContent,'');
+  message.textContent=text; // 独立验证重新打开弹窗时也能清除旧报错。
+  cancel.dispatchEvent(new Event('click'));
+  assert.equal(modal.open,false);
+  assert.equal(entry.hidden,false);
+  const beforeStart=requests;
+  await startJob();
+  assert.equal(requests,beforeStart);
+  assert.equal(gateCalls,0);
+  assert.equal(box.videoChoice,undefined);
+  assert.equal(modal.open,true);
+  assert.equal(message.textContent,'');
   const retry=submitLicense(event);
   finish({ok:true,json:async()=>({activated:true})});
   await retry;
+  assert.equal(button.disabled,false);
+  assert.equal(button.textContent,'激活');
   assert.equal(modal.open,false);
+  assert.equal(entry.hidden,true);
+  assert.equal(licenseBlocked,false);
   assert.equal(input.value,'');
+  assert.equal(State.videoFile,video);
+  assert.deepEqual(State.settings,{outputMode:'burn'});
+  await startJob();
+  assert.equal(gateCalls,1);
+  assert.equal(modal.open,false);
 })().catch(err=>{console.error(err);process.exitCode=1});
 """
     subprocess.run(["node"], input=script, text=True, check=True)
