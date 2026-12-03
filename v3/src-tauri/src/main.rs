@@ -114,7 +114,7 @@ fn show_startup_error<R: Runtime>(manager: &impl Manager<R>) -> tauri::Result<()
         "startup-error",
         WebviewUrl::App("desktop-startup-error.html".into()),
     )
-    .title("Video Subber 启动失败")
+    .title("听墨启动失败")
     .inner_size(720.0, 460.0)
     .build()?;
     Ok(())
@@ -153,9 +153,9 @@ fn main() {
             if wait_for_health(port, Duration::from_secs(30)) {
                 let url = url::Url::parse(&format!("http://127.0.0.1:{port}"))?;
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-                    .title("Video Subber")
-                    .inner_size(1100.0, 750.0)
-                    .min_inner_size(800.0, 650.0)
+                    .title("听墨 · TingMo")
+                    .inner_size(1100.0, 620.0)
+                    .min_inner_size(800.0, 560.0)
                     .disable_drag_drop_handler()
                     .on_navigation(move |nav_url| {
                         nav_url.scheme() == "http"

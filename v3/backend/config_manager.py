@@ -37,7 +37,7 @@ DEFAULT_CONFIG = {
         "bgColor": "transparent",
     },
     "apiKeys": [],
-    "savePath": "~/Downloads/Video-Subber",
+    "savePath": "~/Downloads/TingMo",
     # 前端保存的每个键都要在这里有默认值（与 index.html 的 State.settings 相同，测试锁住）：
     # 缺一个，这一项就又会被当成“用户改过”存盘，以后改默认值老用户收不到（P472）。
     "subtitles": "no",

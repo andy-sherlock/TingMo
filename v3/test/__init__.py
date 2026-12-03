@@ -1,6 +1,10 @@
 import json
 
 
+# 只在识别后的付费步骤已被替换或禁用的离线测试中使用。
+OFFLINE_API_KEYS = [{"platform": "deepseek", "key": "offline-test-key"}]
+
+
 def locked_decision(language="en", count=3):
     """G11：测试用的已锁定语言决定。
 

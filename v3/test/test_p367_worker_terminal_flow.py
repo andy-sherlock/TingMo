@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from test import locked_decision
+from test import OFFLINE_API_KEYS, locked_decision
 
 import pytest
 
@@ -75,7 +75,7 @@ def _run_worker(
         "model": "large-v2",
         "translationMode": "speed",
         "translationPriority": ["google"],
-        "apiKeys": [],
+        "apiKeys": OFFLINE_API_KEYS,
         "contextAware": False,
         "outputMode": output_mode,
         "subtitles": "no",

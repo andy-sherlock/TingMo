@@ -195,9 +195,7 @@ def probe_media_streams(media_path: str) -> dict:
 def resolve_output_mode(requested: str, has_video) -> str:
     """按**实际有没有画面**收敛输出方式。
 
-    产品裁决：「只要不是视频文件，最终生成的全部都是字幕文件。」
-    用户即使选了烧录，只要输入没有画面也只给字幕文件
-    ——**不报错、不打断、不弹窗问**。
+    纯音频保留 SRT 或 TXT；只有需要画面的烧录、封装降级为 SRT。
 
     `has_video is None`（探测不出来）时**保持用户的选择**：
     擅自降级会把正常视频的烧录悄悄取消掉。

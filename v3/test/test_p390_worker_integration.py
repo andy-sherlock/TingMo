@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-from test import transcription_envelope_from_raw, locked_decision
+from test import OFFLINE_API_KEYS, transcription_envelope_from_raw, locked_decision
 from backend.transcriber_v2 import (
     ArtifactLanguageMismatch as _real_artifact_mismatch,
     TRANSCRIPTION_WORD_SOURCES_BY_PRIMARY as _real_word_sources,
@@ -644,6 +644,7 @@ def test_model_change_removes_qwen_raw_and_boundary_cache_before_prepare(
         "outputMode": "srt",
         "model": "large-v3",
         "language": "en",
+        "apiKeys": OFFLINE_API_KEYS,
         "transcriptionTier": "standard",
     }), encoding="utf-8")
     cache = job_dir / "cache" / "hash"
@@ -813,7 +814,7 @@ def test_main_standard_and_precise_modes_both_enter_p390_raw_word_path(
             "model": "large-v3",
             "sourceLanguage": "en",
             "transcriptionTier": tier,
-            "apiKeys": ["test-key"],
+            "apiKeys": OFFLINE_API_KEYS,
         }), encoding="utf-8")
         cache = job_dir / "cache" / "hash"
         cache.mkdir(parents=True)
@@ -839,7 +840,7 @@ def test_main_standard_and_precise_modes_both_enter_p390_raw_word_path(
         "model": "large-v3",
         "sourceLanguage": "en",
         "transcriptionTier": "standard",
-        "apiKeys": ["test-key"],
+        "apiKeys": OFFLINE_API_KEYS,
     }), encoding="utf-8")
     url_cache = url_job_dir / "cache" / "hash"
     url_cache.mkdir(parents=True)
@@ -851,11 +852,11 @@ def test_main_standard_and_precise_modes_both_enter_p390_raw_word_path(
 
     assert observed == [
         ("transcribe", "standard", cache_by_job["standard"]),
-        ("prepare", "en", "whisper", ["test-key"]),
+        ("prepare", "en", "whisper", OFFLINE_API_KEYS),
         ("transcribe", "precise", cache_by_job["precise"]),
-        ("prepare", "en", "whisper", ["test-key"]),
+        ("prepare", "en", "whisper", OFFLINE_API_KEYS),
         ("transcribe", "standard", cache_by_job["url"]),
-        ("prepare", "en", "whisper", ["test-key"]),
+        ("prepare", "en", "whisper", OFFLINE_API_KEYS),
     ]
     assert delivered == [1, 1, 1]
     assert map_sources == [

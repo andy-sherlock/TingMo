@@ -241,10 +241,13 @@ def build_public_task_state(job: dict) -> dict:
         phase = "translate"
     if job.get("transcription_phase"):
         phase = "transcribe"
+    needs_key = status == "error" and job.get("failure_kind") == "no_key"
+    if needs_key:
+        phase = "translate"
     message, activity = _display(job, status, phase)
     run_id = safe_public_text(job.get("run_id"), job)
     owns_result = bool(run_id and job.get("result_run_id") == run_id and
-                       (job.get("result_srt") or job.get("result_video")))
+                       (job.get("result_srt") or job.get("result_video") or job.get("result_txt")))
     output_ready = bool(status in {"done", "partial"} and
                         job.get("output_ready") and owns_result)
     partial_action = job.get("partial_resume_action")
@@ -271,5 +274,6 @@ def build_public_task_state(job: dict) -> dict:
                     "can_retry": status == "partial" and (_int(job.get("failed_count")) or 0) > 0,
                     "resume_action": action},
         "result": {"output_ready": output_ready,
+                   **({"failure_kind": "no_key"} if needs_key else {}),
                    "can_show_output_folder": output_ready, "quality": quality},
     }

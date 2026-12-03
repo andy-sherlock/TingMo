@@ -1233,7 +1233,7 @@ console.log(JSON.stringify({{cls:[...bar._cls].join(' ')}}));
 
 
 def _run_effective_mode(video_name, local_path, source_url, settings_mode):
-    """在 node 里真跑 inputIsAudioOnly / effectiveOutputMode。"""
+    """在 node 里运行输入类型判断、实际输出方式和主按钮刷新。"""
     src = f"""
 globalThis.State = {{
   videoFile: {_json.dumps(video_name)} ? {{name: {_json.dumps(video_name)}}} : null,
@@ -1246,7 +1246,12 @@ globalThis.State = {{
 {_js_function('fileKind')}
 {_js_function('inputIsAudioOnly')}
 {_js_function('effectiveOutputMode')}
-console.log(JSON.stringify({{audio: inputIsAudioOnly(), mode: effectiveOutputMode()}}));
+const sbtn = {{}};
+function syncMainModelSummary() {{}}
+function syncOutputModeUI() {{}}
+{_js_function('refreshStartBtn')}
+refreshStartBtn();
+console.log(JSON.stringify({{audio: inputIsAudioOnly(), mode: effectiveOutputMode(), label: sbtn.textContent}}));
 """
     r = _sp.run(["node", "-e", src], text=True, capture_output=True)
     assert r.returncode == 0, r.stderr
@@ -1255,12 +1260,7 @@ console.log(JSON.stringify({{audio: inputIsAudioOnly(), mode: effectiveOutputMod
 
 class TestUiPromisesOnlyWhatItCanDeliver(unittest.TestCase):
     """外审第四轮④（**唯一 100% 会发生的一条**）：
-    **拖 mp3 进来，按钮上写着「开始翻译并烧录」，点下去只得到一个字幕文件。**
-
-    ```
-    index.html  默认 outputMode: "burn"
-    index.html  _modeLabels = {burn:'开始翻译并烧录', ...}
-    ```
+    **拖 mp3 进来，按钮曾显示要烧录，实际只交付一个字幕文件。**
     后端行为是对的（没画面就只出字幕），**但产品当着用户的面承诺了做不到的事**。
     **干净安装的新用户默认就是烧录**，比老用户更容易撞上——
     这一条不依赖 Mac/Windows，也不依赖有没有缓存。
@@ -1279,6 +1279,7 @@ class TestUiPromisesOnlyWhatItCanDeliver(unittest.TestCase):
         got = _run_effective_mode("movie.mp4", None, None, "burn")
         self.assertFalse(got["audio"])
         self.assertEqual(got["mode"], "burn", "换回视频要恢复用户原来的选择")
+        self.assertEqual(got["label"], "开始生成并烧录")
 
     def test_local_audio_path_also_collapses(self):
         """本地路径输入框是独立的一条入口，同样要算。"""
@@ -1288,6 +1289,7 @@ class TestUiPromisesOnlyWhatItCanDeliver(unittest.TestCase):
     def test_local_video_path_keeps_choice(self):
         got = _run_effective_mode(None, "/movies/a.mkv", None, "mux")
         self.assertEqual(got["mode"], "mux")
+        self.assertEqual(got["label"], "开始生成并封装字幕")
 
     def test_url_keeps_user_choice(self):
         """URL 下载前不知道里面是什么——**不许猜**，保持用户选择，后端会收敛。"""
@@ -1407,6 +1409,8 @@ def _run_sync_output_ui(video_name, settings_mode):
 const els = {{}};
 for (const id of ['outputModeSelect','audioOnlyHint','burnWarn','muxHint','styleSubSection'])
   els[id] = {{id, value:'', disabled:false, style:{{display:''}}}};
+globalThis.window = {{_hasFfmpeg:true, _hasLibass:true}};
+els.outputModeSelect.options = ['burn','mux','srt','txt'].map(value=>({{value,disabled:false}}));
 globalThis.$ = (id) => els[id] || null;
 globalThis.State = {{ videoFile: {_json.dumps(video_name)} ? {{name:{_json.dumps(video_name)}}} : null,
   localPath: null, sourceUrl: null, settings: {{outputMode: {_json.dumps(settings_mode)}}} }};
@@ -1420,6 +1424,7 @@ globalThis.State = {{ videoFile: {_json.dumps(video_name)} ? {{name:{_json.dumps
 syncOutputModeUI();
 console.log(JSON.stringify({{
   sel: els['outputModeSelect'].value, disabled: els['outputModeSelect'].disabled,
+  disabledModes: els.outputModeSelect.options.filter(o=>o.disabled).map(o=>o.value),
   audioHint: els['audioOnlyHint'].style.display,
   burnWarn: els['burnWarn'].style.display,
   muxHint: els['muxHint'].style.display,
@@ -1448,7 +1453,8 @@ class TestAudioUiIsConsistentEverywhere(unittest.TestCase):
     def test_audio_input_hides_every_burn_related_hint(self):
         got = _run_sync_output_ui("song.mp3", "burn")
         self.assertEqual(got["sel"], "srt")
-        self.assertTrue(got["disabled"])
+        self.assertFalse(got["disabled"], "纯音频仍可以在 SRT 和纯文稿之间切换")
+        self.assertEqual(got["disabledModes"], ["burn", "mux"])
         self.assertEqual(got["audioHint"], "block")
         self.assertEqual(got["burnWarn"], "none",
                          "按钮说「生成字幕」，底下还挂着「烧录后永久固定在画面上」——自相矛盾")

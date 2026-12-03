@@ -1,7 +1,7 @@
 """D-6 P503：删免费翻译（合同见 pipelines/bug-pipeline-2026-11-04-D6-P503.md ⑤.5 K1-K12）。
 
 用户流程：AI 自动重试后仍翻不出的句子 → 「部分完成」弹窗（手动重试 / 导出）。
-中间不再夹任何免费引擎；没 Key 的人在门口只看到「去拿 Key」。
+外语翻译不调用免费引擎。V3.10-B 在识别出外语且没有可用译文后提示填写 Key。
 """
 from pathlib import Path
 import inspect

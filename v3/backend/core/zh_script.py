@@ -19,6 +19,14 @@ _converter = None
 _load_failed = False
 
 
+def is_chinese_language(language: str) -> bool:
+    """识别收据里的主语言码，兼容地区、字形和常见三字母语码。"""
+    if not isinstance(language, str):
+        return False
+    primary = language.strip().lower().replace("_", "-").partition("-")[0]
+    return primary in {"zh", "zho", "chi", "cmn", "yue", "wuu", "nan", "hak", "gan", "hsn"}
+
+
 def _import_zhconv():
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")      # zhconv 导入 pkg_resources 时的弃用提醒

@@ -124,7 +124,7 @@ class Checkpoint:
         return data.get("stage", "start")
 
     def save(self, stage: str, meta: dict = None, *,
-             run_id: str = None, result_srt=None, result_video=None,
+             run_id: str = None, result_srt=None, result_video=None, result_txt=None,
              output_mode: str = None, translation_warnings=None, translation_counts=None, ai_unused=None,
              export_layout_notice=None, partial_result=None, sentence_result=None):
         """原子写入断点。
@@ -139,6 +139,7 @@ class Checkpoint:
                 "run_id": run_id,
                 "result_srt": str(result_srt) if result_srt else None,
                 "result_video": str(result_video) if result_video else None,
+                **({"result_txt": str(result_txt)} if result_txt else {}),
                 # **实际做出来的**输出方式，不是用户当初选的那个。
                 # 拖 mp3 选烧录时后端会降级成 srt；凭据若记 burn，
                 # 恢复端就会去找一个本来就不会生成的视频，把已完成任务判成没做完。

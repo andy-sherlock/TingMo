@@ -15,12 +15,14 @@ from .env_check import check_all, health_summary_line, missing_checks
 from .ws_manager import ws_manager
 from . import job_state, license_client, model_cache
 from .worker_manager import worker_manager
+from .output_artifacts import DOCUMENT_MODES, document_format, is_valid_document_file
+from .core.zh_script import is_chinese_language
 from .core.sound_map import (
     MAP_REASON_CODES as _SOUND_REFERENCE_REASON_CODES,
     SOUND_REFERENCE_UNAVAILABLE_MESSAGE as _SOUND_REFERENCE_UNAVAILABLE_MESSAGE,
 )
 
-app = FastAPI(title="Video Subber V3")
+app = FastAPI(title="听墨 V3")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -43,9 +45,10 @@ _JOB_INDEX_LOCK = threading.RLock()
 _TRANSLATION_SUMMARY_FIELD = "translation_summary"
 _SOUND_REFERENCE_FIELD = "sound_reference"
 
+_RESULT_FIELDS = ("result_srt", "result_video", "result_txt", "result_run_id", "output_ready")
 _RESTORE_EXCLUDED_FROM_META = frozenset({
     "id", "status", "config",
-    *("result_srt", "result_video", "result_run_id", "output_ready"),
+    *_RESULT_FIELDS,
     "message", "activity", "display_message", "detail", "process_alive",
     "current_state", "engine_status", "transcription_phase",
     "file_hash", "task_key", "last_progress",
@@ -79,13 +82,12 @@ def _job_run_lock(job_id: str):
 
 # ── P388: 成品归属。一次运行只能认领本轮验证过的成品 ──
 
-_RESULT_FIELDS = ("result_srt", "result_video", "result_run_id", "output_ready")
 _TERMINAL_STATUSES = ("done", "partial", "error")
 
 
 def _empty_result_fields() -> dict:
-    """结果四元组的下架状态。新一轮和失败终态都整组写入它。"""
-    return {"result_srt": None, "result_video": None,
+    """开始新一轮或撤销成品资格时，一起清空所有结果路径。"""
+    return {"result_srt": None, "result_video": None, "result_txt": None,
             "result_run_id": None, "output_ready": False}
 
 
@@ -124,38 +126,42 @@ def _owned_result_fields(source: dict, job_dir: Path | None) -> dict:
     result_run_id = source.get("result_run_id") if isinstance(source, dict) else None
     if not run_id or result_run_id != run_id:
         return _empty_result_fields()
-    srt = _result_path_in_job(source.get("result_srt"), job_dir)
-    video = _result_path_in_job(source.get("result_video"), job_dir)
-    if not srt and not video:
+    mode = _actual_output_mode(source)
+    doc_key = f"result_{document_format(mode)}"
+    document = _result_path_in_job(source.get(doc_key), job_dir)
+    video = _result_path_in_job(source.get("result_video"), job_dir) if mode != "txt" else None
+    if not document and not video:
         return _empty_result_fields()
     return {
-        "result_srt": srt,
+        **_empty_result_fields(),
+        doc_key: document,
         "result_video": video,
         # 没有字幕就谈不上"成品就绪"，但视频本身仍可独立判定归属。
-        "output_ready": bool(source.get("output_ready")) and bool(srt),
+        "output_ready": bool(source.get("output_ready")) and bool(document),
         "result_run_id": run_id,
     }
 
 
 def _verified_result_fields(
-    job_id: str, run_id: str | None, candidate: dict, *, output_ready: bool
+    job_id: str, run_id: str | None, candidate: dict, *, output_ready: bool, output_mode=None
 ) -> dict:
     """核对 Worker 候选结果：归属、目录边界、类型、内容都通过才登记。"""
-    from .output_artifacts import is_valid_media_file, is_valid_srt_file
+    from .output_artifacts import is_valid_media_file
 
     if not run_id:
         return _empty_result_fields()
     job_dir = _validate_job_path(job_id)
-    srt = _result_path_in_job(candidate.get("result_srt"), job_dir)
-    if srt and not is_valid_srt_file(Path(srt), job_dir):
-        srt = None
-    if not srt:
+    doc_mode = document_format(output_mode)
+    doc_key = f"result_{doc_mode}"
+    document = _result_path_in_job(candidate.get(doc_key), job_dir)
+    if not document or not is_valid_document_file(Path(document), job_dir, doc_mode):
         return _empty_result_fields()
-    video = _result_path_in_job(candidate.get("result_video"), job_dir)
+    video = _result_path_in_job(candidate.get("result_video"), job_dir) if doc_mode == "srt" else None
     if video and not is_valid_media_file(Path(video), job_dir):
         video = None
     return {
-        "result_srt": srt,
+        **_empty_result_fields(),
+        doc_key: document,
         "result_video": video,
         "result_run_id": run_id,
         "output_ready": bool(output_ready),
@@ -317,27 +323,27 @@ def _output_mode_of(config) -> str:
     return mode
 
 
+def _actual_output_mode(source: dict) -> str:
+    return source.get("actual_output_mode") or _output_mode_of(source.get("config"))
+
+
 def _is_pure_export(meta: dict) -> bool:
     """只识别已确认的纯字幕保存，不把普通错误或补翻当作保存。"""
     if not isinstance(meta, dict):
         return False
-    actual_mode = meta.get("actual_output_mode") or _output_mode_of(meta.get("config"))
-    if actual_mode != "srt":
+    if _actual_output_mode(meta) not in DOCUMENT_MODES:
         return False
     if meta.get("partial_resume_action") == "accept" or meta.get("resume_action") == "save":
         return True
-    if (meta.get("status") == "interrupted" and meta.get("partial_resume_action") != "retry"
-            and meta.get("stage") in {"subtitle", "validate", "copy"}):
-        return True
+    # 中文直出若在定稿前中断，仅有识别缓存；仍走通常的缓存继续入口。
+    if is_chinese_language(meta.get("recognized_language")):
+        return False
+    interrupted_save = (meta.get("status") == "interrupted" and meta.get("partial_resume_action") != "retry"
+                        and meta.get("stage") in {"subtitle", "validate", "copy"})
     error = meta.get("error") or ""
-    return bool(
-        meta.get("status") == "error"
-        and isinstance(error, str)
-        and (
-            error.startswith("保存成品到目标文件夹失败")
-            or error.startswith("字幕成品已保存，本机项目档未能更新")
-        )
-    )
+    failed_save = (meta.get("status") == "error" and isinstance(error, str)
+                   and error.startswith(("保存成品到目标文件夹失败", "字幕成品已保存，本机项目档未能更新")))
+    return interrupted_save or failed_save
 
 
 def _delivery_candidates(
@@ -348,10 +354,10 @@ def _delivery_candidates(
     burn / mux 的视频候选必须配一份可信、同 run、且在任务目录内的 SRT——
     没有字幕就谈不上"带字幕的成品"，视频不得单独进入交付事务。"""
     mode = _output_mode_of(config)
-    if mode not in ("srt", "burn", "mux"):
+    if mode not in (*DOCUMENT_MODES, "burn", "mux"):
         return None
-    verified = _verified_result_fields(job_id, run_id, candidate, output_ready=True)
-    if not verified["result_srt"]:
+    verified = _verified_result_fields(job_id, run_id, candidate, output_ready=True, output_mode=mode)
+    if not verified["output_ready"]:
         return None
     if mode in ("burn", "mux") and not verified["result_video"]:
         return None
@@ -1069,24 +1075,18 @@ def _persist_job_status(
 
 def _has_valid_final_outputs(job_dir: Path, meta: dict) -> bool:
     """P388: 结果必须先属于当前轮次，才轮得到检查文件是否有效。"""
-    from .output_artifacts import is_valid_media_file, is_valid_srt_file
+    from .output_artifacts import is_valid_media_file
 
     owned = _owned_result_fields(meta, job_dir)
-    if not owned["result_srt"]:
+    mode = _actual_output_mode(meta)
+    doc_mode = document_format(mode)
+    document = owned[f"result_{doc_mode}"]
+    if not document or not is_valid_document_file(Path(document), job_dir, doc_mode):
         return False
-
-    config = meta.get("config")
-    if not isinstance(config, dict):
-        config = {}
-    output_mode = config.get("outputMode")
-    if output_mode is None:
-        output_mode = "burn" if config.get("burn", True) else "srt"
-
-    srt_ok = is_valid_srt_file(Path(owned["result_srt"]), job_dir)
-    if output_mode == "srt":
-        return srt_ok
-    if output_mode in ("burn", "mux"):
-        return srt_ok and is_valid_media_file(
+    if mode in DOCUMENT_MODES:
+        return True
+    if mode in ("burn", "mux"):
+        return is_valid_media_file(
             Path(owned["result_video"] or ""), job_dir
         )
     return False
@@ -1096,11 +1096,11 @@ def _matches_export_checkpoint(job_dir: Path, meta: dict, data: dict, input_hash
     """纯保存完成凭据须与同一任务的定稿、字幕和原始内容身份一致。"""
     from .core.checkpoint import is_safe_cache_path
     from .core.safe_archive import LARGE_ARCHIVE_MAX_BYTES, read_json_archive
-    from .output_artifacts import is_valid_srt_file
 
     export_id = meta.get("export_id")
     url = (meta.get("config") or {}).get("source_url")
-    if (data.get("stage") != "done" or data.get("output_mode") != "srt"
+    mode = data.get("output_mode")
+    if (data.get("stage") != "done" or mode not in DOCUMENT_MODES
             or data.get("run_id") != _authoritative_run_id(meta)
             or not isinstance(export_id, str) or not re.fullmatch(r"[0-9a-f]{32}", export_id)):
         return False
@@ -1116,10 +1116,10 @@ def _matches_export_checkpoint(job_dir: Path, meta: dict, data: dict, input_hash
     if (not isinstance(record, dict) or record.get("version") != 1
             or record.get("job_id") != job_dir.name or record.get("export_id") != export_id
             or record.get("task_identity") != meta.get("file_hash")
-            or record.get("output_mode") != "srt"):
+            or record.get("output_mode") != mode):
         return False
-    content_hash, expected, name = (record.get("source_sha256"), record.get("srt_sha256"),
-                                    record.get("srt_name"))
+    content_hash, expected, name = (record.get("source_sha256"), record.get(f"{mode}_sha256"),
+                                    record.get(f"{mode}_name"))
     if (not isinstance(content_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", content_hash)
             or not content_hash.startswith(input_hash)
             or (not url and content_hash != meta.get("file_hash"))
@@ -1127,8 +1127,8 @@ def _matches_export_checkpoint(job_dir: Path, meta: dict, data: dict, input_hash
             or not isinstance(name, str) or Path(name).name != name):
         return False
     path = folder / name
-    if (str(path) != data.get("result_srt") or not is_safe_cache_path(path)
-            or not is_valid_srt_file(path, job_dir)):
+    if (str(path) != data.get(f"result_{mode}") or not is_safe_cache_path(path)
+            or not is_valid_document_file(path, job_dir, mode)):
         return False
     try:
         return _hash_local_file(str(path)) == expected
@@ -1218,18 +1218,21 @@ def _recover_completed_checkpoint(job_dir: Path, meta: dict) -> dict | None:
     checkpoint_path, data = match
     if data.get("run_id") != run_id:
         return None
-    from .output_artifacts import is_valid_media_file, is_valid_srt_file
+    from .output_artifacts import is_valid_media_file
 
     config = meta.get("config", {})
     # 优先认凭据里记的**实际**交付方式；老凭据没这个字段时才回落到 config。
     # 拖 mp3 选烧录的任务实际只出 srt，按 config 判会去找不存在的视频成品，
     # 于是一个已经做完的任务被判成没做完，用户重开软件要白跑一遍。
     output_mode = data.get("output_mode") or _output_mode_of(config)
-    if output_mode not in ("srt", "burn", "mux"):
+    if output_mode not in (*DOCUMENT_MODES, "burn", "mux"):
         return None
-
-    result_srt = _result_path_in_job(data.get("result_srt"), job_dir)
-    if not result_srt or not is_valid_srt_file(Path(result_srt), job_dir):
+    if (output_mode == "txt") != (_output_mode_of(config) == "txt"):
+        return None
+    doc_mode = document_format(output_mode)
+    doc_key = f"result_{doc_mode}"
+    document = _result_path_in_job(data.get(doc_key), job_dir)
+    if not document or not is_valid_document_file(Path(document), job_dir, doc_mode):
         return None
     result_video = None
     if output_mode in ("burn", "mux"):
@@ -1242,7 +1245,8 @@ def _recover_completed_checkpoint(job_dir: Path, meta: dict) -> dict | None:
 
     recovered = {
         "status": "done",
-        "result_srt": result_srt,
+        **_empty_result_fields(),
+        doc_key: document,
         "result_video": result_video,
         "result_run_id": run_id,
         "output_ready": True,
@@ -1314,6 +1318,8 @@ def _recover_completed_checkpoint(job_dir: Path, meta: dict) -> dict | None:
         if notes:
             summary["ai_unused"] = notes
     summary.update(job_state.translation_run_counts(data.get("translation_counts")))
+    if is_chinese_language(data["meta"].get("recognized_language")):
+        summary = {}
     if summary or previous:
         recovered[_TRANSLATION_SUMMARY_FIELD] = summary
     checkpoint_meta = data.get("meta")
@@ -1341,7 +1347,6 @@ def _recover_interrupted_export(job_dir: Path, meta: dict) -> dict:
     """进程在字幕记录落盘后退出时，只认同一运行事先记下的完整字幕。"""
     from .core.checkpoint import is_safe_cache_path
     from .core.safe_archive import LARGE_ARCHIVE_MAX_BYTES, read_json_archive
-    from .output_artifacts import is_valid_srt_file
 
     run_id = _authoritative_run_id(meta)
     if not run_id or not re.fullmatch(r"[0-9a-f]{32}", run_id):
@@ -1352,23 +1357,24 @@ def _recover_interrupted_export(job_dir: Path, meta: dict) -> dict:
     if not is_safe_cache_path(job_dir, root, folder, record_path):
         return {}
     record = read_json_archive(record_path, max_bytes=LARGE_ARCHIVE_MAX_BYTES)
+    mode = document_format(_output_mode_of(meta.get("config")))
     if (not isinstance(record, dict) or record.get("version") != 1
             or record.get("job_id") != job_dir.name or record.get("export_id") != run_id
-            or record.get("origin_run_id") != run_id or record.get("output_mode") != "srt"
+            or record.get("origin_run_id") != run_id or record.get("output_mode") != mode
             or record.get("task_identity") != meta.get("file_hash")):
         return {}
-    name, expected = record.get("srt_name"), record.get("srt_sha256")
+    name, expected = record.get(f"{mode}_name"), record.get(f"{mode}_sha256")
     if not isinstance(name, str) or Path(name).name != name or not isinstance(expected, str):
         return {}
     path = folder / name
-    if not is_safe_cache_path(path) or not is_valid_srt_file(path, job_dir):
+    if not is_safe_cache_path(path) or not is_valid_document_file(path, job_dir, mode):
         return {}
     try:
         if _hash_local_file(str(path)) != expected:
             return {}
     except OSError:
         return {}
-    recovered = {"export_id": run_id, "resume_action": "save", "actual_output_mode": "srt"}
+    recovered = {"export_id": run_id, "resume_action": "save", "actual_output_mode": mode}
     summary = job_state.translation_summary_snapshot(record.get("translation_summary"))
     if summary is not None:
         recovered[_TRANSLATION_SUMMARY_FIELD] = summary
@@ -1408,7 +1414,7 @@ def _reconcile_job_status_on_disk(job_dir: Path, meta: dict, *, require_persist=
         # 的提醒仍须恢复。仅当凭据与已认领成品是同一组路径时才使用它。
         completed = _recover_completed_checkpoint(job_dir, meta)
         if (completed and all(completed.get(key) == recovered.get(key)
-                              for key in ("result_srt", "result_video", "result_run_id"))):
+                              for key in ("result_srt", "result_video", "result_txt", "result_run_id"))):
             for key in (_TRANSLATION_SUMMARY_FIELD, _SOUND_REFERENCE_FIELD, "export_layout_notice",
                         "status", "segment_count", "success_count", "failed_count", "failed_keys",
                         "failure_kind_counts", "primary_failure_kind", *_RETRY_COUNTER_FIELDS):
@@ -1518,10 +1524,11 @@ def _is_recoverable_active_job(job_id: str, entry: dict) -> bool:
         # 但那句「已处理到 20:00，模型加载失败」是他唯一的行动线索——
         # **等了半小时看到的话，不能刷一下就没了。**
         # 没有说明的普通失败仍然排除：留在列表里只是噪音。
-        if (entry.get("partial_resume_action") == "accept" or _is_pure_export(entry)
+        if (entry.get("failure_kind") == "no_key"
+                or entry.get("partial_resume_action") == "accept" or _is_pure_export(entry)
                 or isinstance(entry.get("transcription_shortfall"), dict)):
             return True
-        return bool(owned["result_srt"])
+        return bool(owned["result_srt"] or owned["result_txt"])
     if status != "interrupted":
         return False
     if _is_pure_export(entry):
@@ -1812,7 +1819,8 @@ def _resume_cache_problem(job_dir: Path, meta: dict) -> str | None:
                 raise ValueError("invalid transcript")
         except Exception:
             return "语音识别缓存缺失或损坏，请重新提交原视频"
-    if stage_order[stage] >= stage_order["translate"]:
+    if (stage_order[stage] >= stage_order["translate"]
+            and not is_chinese_language(data["meta"].get("recognized_language"))):
         try:
             rows = json.loads((cache_dir / "translated.json").read_text(encoding="utf-8"))
             if not isinstance(rows, list):
@@ -2006,7 +2014,7 @@ def _round_fields(*, config: dict, run_id: str, run_kind: str, revision: int,
     fields = {
         "status": "running", "config": config,
         "run_id": run_id, "run_kind": run_kind, "revision": revision,
-        "resume_action": None, "actual_output_mode": None,
+        "resume_action": None, "actual_output_mode": None, "failure_kind": None, "recognized_language": None,
         "export_layout_notice": None,
         **_empty_run_state(), **(extra or {}),
     }
@@ -2455,14 +2463,17 @@ def _saved_output_target(source: dict, fields: dict, job_dir: Path) -> Path | No
 
     config = source.get("config") if isinstance(source, dict) else None
     config = config if isinstance(config, dict) else {}
-    srt = fields.get("result_srt")
-    if not srt:
-        return None
-    video = fields.get("result_video")
-    mode = source.get("actual_output_mode") or _output_mode_of(config)
-    artifacts = {"srt": Path(srt),
-                 "burn": Path(video or srt),
-                 "mux": Path(video or srt)}
+    mode = _actual_output_mode(source)
+    if mode == "txt":
+        if not fields.get("result_txt"):
+            return None
+        artifacts = {"txt": Path(fields["result_txt"])}
+    else:
+        srt = fields.get("result_srt")
+        if not srt:
+            return None
+        video = fields.get("result_video") or srt
+        artifacts = {"srt": Path(srt), "burn": Path(video), "mux": Path(video)}
     selected_dir = source.get("export_save_path")
     if selected_dir:
         config = {**config, "savePath": selected_dir}
@@ -2616,8 +2627,7 @@ def partial_action(job_id: str, payload: dict):
         video_path = _source_video(meta)  # P516：只看任务记录里那一个地址
         if video_path is None:
             stored_source = meta.get("source_path")
-            if (action == "accept" and (meta.get("actual_output_mode") == "srt"
-                    or _output_mode_of(meta.get("config")) == "srt")
+            if (action == "accept" and _actual_output_mode(meta) in DOCUMENT_MODES
                     and isinstance(stored_source, str) and stored_source):
                 video_path = Path(stored_source)
             else:
@@ -2667,7 +2677,7 @@ def partial_action(job_id: str, payload: dict):
             run_config["_partial_retry"] = True
         else:
             run_config["_accept_partial"] = True
-            if _output_mode_of(authoritative_config) == "srt" or meta.get("actual_output_mode") == "srt":
+            if _actual_output_mode(meta) in DOCUMENT_MODES:
                 run_config["_export_only"] = True
                 run_config["_export_id"] = run_id
                 run_config["_export_source_run_id"] = meta.get("run_id")
@@ -2826,7 +2836,7 @@ def download_video_endpoint(payload: dict | None = None):
     from .core.video_downloader import download_video, is_ytdlp_available
     if not is_ytdlp_available():
         return JSONResponse({"error": "yt-dlp 未安装，无法下载视频"}, status_code=500)
-    dl_dir = str(Path.home() / "Downloads" / "Video-Subber")
+    dl_dir = str(Path.home() / "Downloads" / "TingMo")
     Path(dl_dir).mkdir(parents=True, exist_ok=True)
     result = download_video(url, dl_dir)
     if not result:
@@ -2889,12 +2899,12 @@ _RUNNING_MESSAGE_TYPES = frozenset({
 
 _RUNNING_MESSAGE_EXCLUDED = frozenset({
     "type", "percent", "detail",
-    *("result_srt", "result_video", "result_run_id", "output_ready"),
+    *_RESULT_FIELDS,
     "delivery", "is_delivering", "can_show_output_folder",
 })
 
 _RUNNING_DURABLE_FIELDS = frozenset({
-    "run_id", "stage", "retry_started_at", "retry_initial_failed_count",
+    "run_id", "stage", "recognized_language", "retry_started_at", "retry_initial_failed_count",
     "retry_processed_count", "retry_new_success_count", "retry_status",
 })
 
@@ -2927,7 +2937,7 @@ def _running_fields_from_message(message: dict) -> dict:
 _TERMINAL_MESSAGE_EXCLUDED = frozenset({
     "type", "status", "action_error", "percent", "detail", "message",
     "technical_detail",
-    *("result_srt", "result_video", "result_run_id", "output_ready"),
+    *_RESULT_FIELDS,
 })
 
 
@@ -2995,6 +3005,7 @@ def _sync_current_job_message(job_id: str, j: dict, message: dict) -> None:
     fields.update(_verified_result_fields(
         job_id, _authoritative_run_id(j), message,
         output_ready=message_type == "done" or bool(message.get("output_ready")),
+        output_mode=_actual_output_mode(j),
     ))
     fields["revision"] = revision
     if message_type == "error":
@@ -3167,7 +3178,7 @@ def _parse_run_args(argv=None):
 def run(argv=None):
     args = _parse_run_args(argv)
     reload_flag = not args.no_reload
-    print(f"Video Subber V3 -> http://localhost:{args.port}  (reload={'on' if reload_flag else 'off'})")
+    print(f"{app.title} -> http://localhost:{args.port}  (reload={'on' if reload_flag else 'off'})")
     uvicorn.run(
         "backend.main:app" if reload_flag else app,
         host=args.host, port=args.port,

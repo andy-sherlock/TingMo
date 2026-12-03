@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from test import OFFLINE_API_KEYS
 
 
 def _recognition_for_tier(worker, segment, tier):
@@ -327,6 +328,7 @@ def test_worker_entry_reuses_new_transcript_and_distinguishes_changed_input(
     config_path.write_text(json.dumps({
         "video_path": str(video),
         "outputMode": "srt",
+        "apiKeys": OFFLINE_API_KEYS,
         "model": "large-v2",
         "transcriptionTier": tier,
     }), encoding="utf-8")

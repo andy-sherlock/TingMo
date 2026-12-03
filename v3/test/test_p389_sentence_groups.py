@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-from test import locked_decision
+from test import OFFLINE_API_KEYS, locked_decision
 
 import pytest
 
@@ -512,6 +512,7 @@ def test_worker_main_standard_and_precise_hit_one_shared_group_entry(
         "video_path": str(video_path),
         "video_filename": "input.mp4",
         "outputMode": "srt",
+        "apiKeys": OFFLINE_API_KEYS, "aiTranslateOnly": True,
         "language": "en",
         "transcriptionTier": tier,
     }), encoding="utf-8")

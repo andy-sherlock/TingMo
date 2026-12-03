@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
-<title>Video Subber</title>
+<title>听墨 · TingMo</title>
 <style>
 @font-face{font-family:"Sarasa UI SC";src:url("fonts/SarasaUiSC-Regular.ttf") format("truetype");font-weight:400;font-style:normal;font-display:swap}
 /* ════════════════════════════════════════════════════
@@ -77,8 +77,8 @@ body{
 .mode-row button:first-child{border-radius:var(--r-md) 0 0 var(--r-md)}
 .mode-row button:last-child{border-radius:0 var(--r-md) var(--r-md) 0;border-left:0}
 .mode-row button.active{background:var(--blue);border-color:var(--blue);color:#fff}
-.mode-hint{margin:0;color:var(--sub);font-size:12px;text-align:center;line-height:1.45}
-.main-model-summary{font-size:12px;color:var(--sub);text-align:center}
+.mode-hint{margin:0;color:var(--drawer-sub);font-size:12px;text-align:center;line-height:1.45}
+.main-model-summary{font-size:12px;color:var(--drawer-sub);text-align:center}
 .main-model-summary button{border:0;background:none;color:var(--blue);font-size:12px;cursor:pointer;padding:0 0 0 4px}
 .dropzone.pulse{animation:dzPulse .55s ease-in-out 2}
 @keyframes dzPulse{0%,100%{box-shadow:0 0 0 rgba(0,113,227,0);border-color:var(--border)}50%{box-shadow:0 0 0 5px rgba(0,113,227,.14);border-color:var(--blue)}}
@@ -130,7 +130,7 @@ body{
 #videoBox .vb-name{font-size:15px;font-weight:600;max-width:90%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #videoBox .vb-sub{font-size:12px;color:var(--sub)}
 .video-change{border:1px solid var(--border);background:var(--card);color:var(--blue);border-radius:var(--r-sm);padding:5px 14px;font-size:12px;cursor:pointer;margin-top:4px}
-.video-replace-hint{font-size:11px;color:var(--sub)}
+.video-replace-hint{font-size:11px;color:var(--drawer-sub)}
 
 /* ── C3: 任务卡里程碑圆点 ── */
 .milestones{display:flex;justify-content:space-between;margin:8px 2px 2px}
@@ -164,7 +164,7 @@ body{
 .dropzone:hover,.dropzone.active{border-color:var(--blue);background:rgba(0,113,227,.04)}
 .dropzone .dz-icon svg{width:36px;height:36px;margin-bottom:8px;color:var(--sub)}
 .dropzone .dz-title{font-size:16px;font-weight:600}
-.dropzone .dz-hint{font-size:12px;color:var(--sub);margin-top:4px}
+.dropzone .dz-hint{font-size:12px;color:var(--drawer-sub);margin-top:4px}
 .dropzone .dz-file{font-size:13px;color:var(--blue);font-weight:500;margin-top:6px;display:none}
 .local-path-row{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:12px;color:var(--sub)}
 .local-path-row input{flex:1;border:1px solid var(--border);border-radius:var(--r-sm);padding:6px 10px;font-size:12px;background:var(--card);color:var(--text)}
@@ -172,7 +172,7 @@ body{
 .local-path-guide{font-size:11px;color:var(--sub);margin-top:6px;cursor:pointer;user-select:none}
 .local-path-guide .expand{display:none;margin-top:4px;line-height:1.8;padding:8px 12px;background:var(--surface);border-radius:var(--r-sm)}
 .local-path-guide.open .expand{display:block}
-.url-input-row{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:12px;color:var(--sub)}
+.url-input-row{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:12px;color:var(--drawer-sub)}
 .url-input-row input{flex:1;border:1px solid var(--border);border-radius:var(--r-sm);padding:6px 10px;font-size:12px;background:var(--card);color:var(--text)}
 .url-input-row input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 3px rgba(0,113,227,.12)}
 
@@ -397,6 +397,17 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 .job-card-error-terminal .job-card-stop{display:none}
 .job-card-interrupted .job-card-stop{display:none}
 
+/* 矮窗口选片后，给开始按钮留出底部空间。 */
+@media (max-height: 640px){
+  .app.scene-selected{padding-block:16px 28px}
+  .scene-selected .app-header{margin-bottom:12px}
+  .scene-selected .env-status-line{margin-bottom:10px}
+  .scene-selected .main-input-card{padding-block:14px}
+  .scene-selected #videoBox{padding-block:22px;min-height:156px}
+  .scene-selected .main-action-panel{gap:8px}
+  .scene-selected #startBtn{margin-top:8px}
+}
+
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:0.01ms!important;animation-iteration-count:1!important;transition-duration:0.01ms!important}}
 </style>
 </head>
@@ -434,7 +445,7 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 
 <!-- ═══════════════ Header ═══════════════ -->
 <header class="app-header">
-  <h1>Video Subber</h1>
+  <h1>听墨</h1>
   <p>拖进去，等一会，就能看懂 <span style="font-size:10px;color:var(--sub);opacity:.5" id="versionTag"></span></p>
 </header>
 
@@ -469,11 +480,11 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 
   <!-- V3.09: 本地路径框暂时关闭，Tauri 桌面版用真拖拽替代（拖入即读路径、免上传）。后端 local_path 逻辑保留备用。 -->
   <div class="local-path-row" style="display:none">
-    <span style="flex-shrink:0;opacity:.7">或输入本地路径</span>
+    <span style="flex-shrink:0">或输入本地路径</span>
     <input type="text" id="localPathInput" placeholder="/Users/andy/Movies/video.mp4 或 D:\Movies\video.mp4">
   </div>
   <div class="url-input-row">
-    <span style="flex-shrink:0;opacity:.7">或粘贴视频链接</span>
+    <span style="flex-shrink:0">或粘贴视频链接</span>
     <input type="text" id="urlInput" placeholder="https://www.youtube.com/watch?v=... 或 https://www.bilibili.com/video/...">
   </div>
   <div class="local-path-guide" id="localPathGuide" style="display:none" onclick="this.classList.toggle('open')">
@@ -513,14 +524,15 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
       <option value="burn">烧录字幕到视频</option>
       <option value="mux">封装字幕到视频 (可开关)</option>
       <option value="srt">仅生成 SRT 文件</option>
+      <option value="txt">仅导出纯文稿 (.txt)</option>
     </select>
   </div>
-  <div id="audioOnlyHint" style="display:none;font-size:12px;color:var(--sub);margin-top:4px">音频文件没有画面，只会生成字幕文件</div>
+  <div id="audioOnlyHint" style="display:none;font-size:12px;color:var(--sub);margin-top:4px">音频文件可导出 SRT 字幕或纯文稿</div>
   <div class="burn-warn" id="burnWarn">烧录后字幕将永久固定在视频画面上，无法更改或去除。</div>
   <div class="info-note" id="muxHint" style="display:none">封装后可在播放器中开关字幕，视频画质不变，处理速度极快。</div>
   <div class="row" style="font-size:12px;color:var(--sub);margin-top:4px">
     <span style="min-width:80px">保存位置</span>
-    <span id="savePathDisplay">~/Downloads/Video-Subber</span>
+    <span id="savePathDisplay">~/Downloads/TingMo</span>
     <button id="savePathBtn" style="font-size:11px;background:none;border:none;color:var(--blue);cursor:pointer;padding:0">更改</button>
   </div>
 </div>
@@ -679,7 +691,7 @@ const State={
   availableBackends:{llm:[]},
   settings:{
     subtitles:"no",outputMode:"burn",model:DEFAULT_MODEL,
-    apiKeys:[],savePath:"~/Downloads/Video-Subber",
+    apiKeys:[],savePath:"~/Downloads/TingMo",
     transcriptionTier:"standard",
     style:{font:"Sarasa UI SC",size:72,color:"white",outlineColor:"black",bgColor:"transparent"}
   }
@@ -767,24 +779,16 @@ function renderEnv(d){
   }
   _envCheckedOnce=true;
   // Fix #9: disable burn when libass missing; disable burn+mux when ffmpeg missing
-  window._hasFfmpeg=ff.installed;
-  window._hasLibass=ff.installed&&ff.has_libass;
+  window._hasFfmpeg=Boolean(ff.installed);
+  window._hasLibass=Boolean(ff.installed&&ff.has_libass);
   const bs=document.getElementById('outputModeSelect');
   if(bs){
-    const burnOpt=bs.querySelector('option[value="burn"]');
-    const muxOpt=bs.querySelector('option[value="mux"]');
     if(!window._hasFfmpeg){
-      if(burnOpt)burnOpt.disabled=true;
-      if(muxOpt)muxOpt.disabled=true;
       if(bs.value==='burn'||bs.value==='mux'){bs.value='srt';bs.dispatchEvent(new Event('change'));}
     }else if(!window._hasLibass){
-      if(burnOpt)burnOpt.disabled=true;
-      if(muxOpt)muxOpt.disabled=false;
       if(bs.value==='burn'){bs.value='mux';bs.dispatchEvent(new Event('change'));}
-    }else{
-      if(burnOpt)burnOpt.disabled=false;
-      if(muxOpt)muxOpt.disabled=false;
     }
+    syncOutputModeUI();
   }
 }
 reloadEnv();
@@ -933,11 +937,12 @@ function inputIsAudioOnly(){
   return name?fileKind(name)==='audio':false;
 }
 // 界面**只承诺做得到的事**。拖 mp3 时后端必然降级成只出字幕（P462），
-// 界面若还写着「开始翻译并烧录」，就是当着用户的面说一句做不到的话。
+// 音频没有可供烧录的画面，按钮也要随之显示「开始生成字幕」。
 // 注意只改**显示**，不动 State.settings.outputMode——那是用户的设置，
 // 换回视频文件时要原样恢复。
 function effectiveOutputMode(){
-  return inputIsAudioOnly()?'srt':State.settings.outputMode;
+  const mode=State.settings.outputMode;
+  return inputIsAudioOnly()&&(mode==='burn'||mode==='mux')?'srt':mode;
 }
 // 输出方式相关的界面显隐**全部在这里**，别处只准调用它。
 // 外审第五轮②：这段显隐原本散在三处（下拉框 change、加载配置、这里），
@@ -949,7 +954,10 @@ function syncOutputModeUI(){
   const audioOnly=inputIsAudioOnly();
   const mode=effectiveOutputMode();
   sel.value=mode;
-  sel.disabled=audioOnly;
+  for(const option of sel.options){
+    if(option.value==='burn')option.disabled=audioOnly||window._hasFfmpeg===false||window._hasLibass===false;
+    if(option.value==='mux')option.disabled=audioOnly||window._hasFfmpeg===false;
+  }
   const hint=$('audioOnlyHint');
   if(hint)hint.style.display=audioOnly?'block':'none';
   const burnWarn=$('burnWarn');
@@ -963,17 +971,17 @@ function refreshStartBtn(){
   sbtn.disabled=false;
   syncMainModelSummary();
   syncOutputModeUI();
-  if(!State.videoFile&&!State.localPath&&!State.sourceUrl){sbtn.textContent='开始生成字幕';return}
-  sbtn.disabled=false;
-  const _modeLabels={burn:'开始翻译并烧录',mux:'开始翻译并封装字幕',srt:'开始生成字幕'};
-  sbtn.textContent=_modeLabels[effectiveOutputMode()]||'开始生成字幕'
+  const mode=effectiveOutputMode();
+  if(!State.videoFile&&!State.localPath&&!State.sourceUrl&&mode!=='txt'){sbtn.textContent='开始生成字幕';return}
+  const _modeLabels={burn:'开始生成并烧录',mux:'开始生成并封装字幕',srt:'开始生成字幕',txt:'开始导出纯文稿'};
+  sbtn.textContent=_modeLabels[mode]||'开始生成字幕'
 }
 
 // ============ Save Path ============
 let _savePathChangedForResume=Boolean(localStorage.getItem('resumeSavePathChoice'));
 $('savePathBtn').addEventListener('click',()=>{
   const display=$('savePathDisplay');
-  const current=State.settings.savePath||'~/Downloads/Video-Subber';
+  const current=State.settings.savePath||'~/Downloads/TingMo';
   const input=document.createElement('input');
   input.type='text';input.value=current;
   input.style.cssText='margin-left:8px;padding:4px 8px;border:1px solid var(--blue);border-radius:var(--r-sm);font-size:12px;width:240px;background:var(--card);color:var(--text)';
@@ -981,7 +989,7 @@ $('savePathBtn').addEventListener('click',()=>{
   input.addEventListener('keydown',e=>{if(e.key==='Enter')input.blur();if(e.key==='Escape'){input.value=current;input.blur()}});
   display.style.display='none';display.parentNode.insertBefore(input,display.nextSibling);input.focus();input.select();
 });
-function updateSavePathDisplay(){$('savePathDisplay').textContent=State.settings.savePath||'~/Downloads/Video-Subber'}
+function updateSavePathDisplay(){$('savePathDisplay').textContent=State.settings.savePath||'~/Downloads/TingMo'}
 
 // ============ Subtitle ============
 $('subToggle').addEventListener('click',e=>{if(e.target.tagName!=='BUTTON')return;e.target.parentElement.querySelectorAll('button').forEach(b=>b.classList.remove('active'));e.target.classList.add('active');State.settings.subtitles=e.target.dataset.v;refreshStartBtn();updatePreview()});
@@ -1448,7 +1456,7 @@ function askTranslateOnly(platform,panel){
   });
 }
 function openKeyGuide(){
-  // D-6 P503：没 Key 的人只有这一条路。还没填 Key 时平台预选 DeepSeek（引导里推荐的那家），
+  // 还没填 Key 时平台预选 DeepSeek（引导里推荐的那家），
   // 触发 change 让模型列表跟上；粘贴 Key 后由 scheduleKeyGate 自动检测（与平时同一条路）。
   const guide=$('keyGuide');if(!guide)return;
   guide.hidden=false;
@@ -1485,6 +1493,10 @@ async function startGate(button,onChoice){
   const started=Date.now();
   const res=await testGate();
   await _gateMinShown(started);
+  if(res.kind==='no_key'&&!res.translate_only){
+    btn.style.width='';btn.textContent=label;
+    return {};
+  }
   if(res.ok){
     gateMark($('startGateMk'),'ok');
     await new Promise(r=>setTimeout(r,300));
@@ -1495,11 +1507,6 @@ async function startGate(button,onChoice){
   if(res.translate_only){
     onChoice?.();
     return await askTranslateOnly(res.platform,panel);
-  }
-  if(res.kind==='no_key'){
-    // D-6 P503：翻译只用付费 AI，没 Key 不开始，只给「去拿 Key」一条路。
-    openGatePanel('翻译要用你自己的 API Key。软件免费，一部 30 分钟片约一毛钱。',[{text:'去拿 Key',primary:true,onclick:()=>{closeGatePanel(panel);if($('infoModalOverlay').classList.contains('active'))closeInfoModal();openSettingsDrawer('api');openKeyGuide()}}],panel);
-    return null;
   }
   btn.classList.remove('d1-shake');void btn.offsetWidth;btn.classList.add('d1-shake');
   openGatePanel(gateReasonText(res.kind),[{text:'去设置',onclick:()=>{closeGatePanel(panel);if($('infoModalOverlay').classList.contains('active'))closeInfoModal();openSettingsDrawer('api')}}],panel);
@@ -1798,6 +1805,7 @@ function hasNameWarning(summary){
 function taskStateView(state,details={}){
   const result=(state&&state.result)||{},quality=result.quality||{},actions=(state&&state.actions)||{},counts=(state&&state.progress)||{};
   return {status:state&&state.status,stage:state&&state.phase,progress:state&&state.percent,
+    failure_kind:result.failure_kind,
     message:state&&state.display_message,detail:state&&state.activity,
     output_ready:Boolean(result.output_ready),can_show_output_folder:Boolean(result.can_show_output_folder),
     resume_action:actions.resume_action,can_resume:Boolean(actions.can_resume),can_retry:Boolean(actions.can_retry),
@@ -1856,7 +1864,7 @@ function reconnectJobs(){
         applyTaskState(jid,state);connectCard(jid)}
       else if(state.status==='done'){addJobCard(jid,filename);activeJobs[jid].config={...(details.config||{})};markRestoredCard(jid,'done');renderCardDone(jid,view);showTranscriptionShortfall(view,true,jid);if(nameWarning||view.export_layout_notice){addActiveJobIds([jid]);delete activeJobs[jid]}else removeActiveJobId(jid)}
       else if(state.status==='partial'){if(isPartialIgnored(jid,view)&&!view.export_layout_notice){removeActiveJobId(jid);return}addJobCard(jid,filename);markRestoredCard(jid,'partial');handlePartialState(jid,view,mayShow||$('vbSub')?.videoChoice?.jobId===jid)}
-      else if(state.status==='error'){addJobCard(jid,filename);markRestoredCard(jid,'error');renderCardError(jid,view);showTranscriptionShortfall(view,true,jid);if(!state.actions.resume_action)removeActiveJobId(jid)}
+      else if(state.status==='error'){addJobCard(jid,filename);markRestoredCard(jid,'error');renderCardError(jid,view);showTranscriptionShortfall(view,true,jid);if(!state.actions.resume_action&&view.failure_kind!=='no_key')removeActiveJobId(jid)}
       else if(state.status==='model_missing'){showRecoveryModelMissingModal({config:details.config||{}},filename);removeActiveJobId(jid)}
       else if(state.status==='interrupted'){if(!['accept','save'].includes((state.actions||{}).resume_action)&&!isOriginalModelReady(details.config||{})){showRecoveryModelMissingModal({config:details.config||{}},filename);removeActiveJobId(jid);return}addJobCard(jid,filename);markRestoredCard(jid,'interrupted');renderInterruptedCard(jid,(state.actions||{}).resume_action);delete activeJobs[jid]}
       else{removeActiveJobId(jid)}
@@ -2098,7 +2106,7 @@ function handleFoundJob(d,filename,showCurrent=true){
   if(d.status==='error'){
     if(!card)addJobCard(d.job_id,d.video_filename||filename,d.config);
     renderCardError(d.job_id,{...d,message:d.error||d.message});
-    if(!d.output_ready&&!d.resume_action)removeActiveJobId(d.job_id);
+    if(!d.output_ready&&!d.resume_action&&d.failure_kind!=='no_key')removeActiveJobId(d.job_id);
     if(showCurrent){checkAllDone();refreshStartBtn()}return
   }
   if(!card){if(showCurrent){State.settings={...State.settings,...mergeableJobSettings(d.config)};syncUI();showToast('已检测到后台任务，正在恢复…')}addJobCard(d.job_id,d.video_filename||filename,d.config);connectCard(d.job_id)}
@@ -2395,6 +2403,7 @@ function terminalVideoSubtitle(message){
   return terminalJobReason(message)==='interrupted'?'任务已中断':'处理失败';
 }
 function errorStageText(stage,failureKind){
+  if(failureKind==='no_key')return '等待填写翻译 API Key';
   const stageLabel={download:'下载视频',extract:'分析视频',transcribe:'识别语音',translate:'翻译字幕',subtitle:'生成字幕文件',burn:'生成带字幕的视频'}[stage]||'处理任务';
   if(['output_mux_failed','output_mux_timeout','output_burn_failed','output_burn_timeout','output_identity_unknown','ffmpeg_not_installed'].includes(failureKind))return '生成带字幕的视频失败';
   return stageLabel+'失败';
@@ -2492,6 +2501,11 @@ function renderCardError(jid,msg){
   failMilestones(jid,msg.stage);
   const errorMessage=msg.message||'处理失败，请稍后重试。';
   if(err){err.textContent=msg.failure_kind?errorMessage:formatJobErrorText(errorMessage);err.classList.add('show');renderErrorActions(err,err.textContent);if(typeof document!=='undefined'&&err.appendChild){
+    if(msg.failure_kind==='no_key'){
+      const keyButton=document.createElement('button');keyButton.className='job-error-action';
+      keyButton.textContent='去填写 API Key';
+      keyButton.onclick=()=>{openSettingsDrawer('api');openKeyGuide()};err.appendChild(keyButton)
+    }
     // A8：上一轮动作没启动起来时给一条应用内的出路，复用 /resume 继续同一动作。
     if(msg.resume_action==='retry'||msg.resume_action==='accept'||msg.resume_action==='save'){
       const resume=document.createElement('button');resume.className='job-error-action';
@@ -2501,7 +2515,7 @@ function renderCardError(jid,msg){
       // D-1 补修 C2（用户 2026-10-02 定）：重拖出错任务只显示原卡片，所以一般出错也要给一个能点的出口；
       // 与中断卡「一键继续」同一条路（先门口检测，接着用已有的中间结果）。
       const restart=document.createElement('button');restart.className='job-error-action';
-      restart.textContent='重新开始';restart.onclick=()=>resumeInterruptedJob(jid,restart);err.appendChild(restart)
+      restart.textContent=msg.failure_kind==='no_key'?'继续':'重新开始';restart.onclick=()=>resumeInterruptedJob(jid,restart);err.appendChild(restart)
     }
     const logButton=document.createElement('button');logButton.className='job-error-action';logButton.textContent='打开日志文件';logButton.onclick=()=>openJobLog(jid,logButton);err.appendChild(logButton)}}
   renderOutputFolder(jid,msg);
@@ -2797,7 +2811,7 @@ function applyTaskState(jid,state){
     const view=taskStateView(state,job.pendingDetails||{});job.pendingDetails=null;
     renderCardError(jid,view);showTranscriptionShortfall(view,false,jid);
     if(job.ws)try{job.ws.close()}catch(e){};clearTimeout(job.pollTimer);delete activeJobs[jid];
-    if(!state.result.output_ready&&!state.actions.resume_action)removeActiveJobId(jid);
+    if(!state.result.output_ready&&!state.actions.resume_action&&view.failure_kind!=='no_key')removeActiveJobId(jid);
     checkAllDone(terminalJobReason(view.message));return true;
   }
   if(status==='interrupted'){

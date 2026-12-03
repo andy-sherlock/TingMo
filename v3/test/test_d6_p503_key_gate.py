@@ -1,4 +1,4 @@
-"""D-6 P503 第 2 步：没 Key 的人门口只给「去拿 Key」；后台「选了翻译、真要翻、且没 Key」明确报错。
+"""P503 / V3.10-B：先识别；确认外语需要翻译时给出填写 Key 的入口。
 
 合同 K3、K4、K5（pipelines/bug-pipeline-2026-11-04-D6-P503.md ⑤.5）。
 """
@@ -12,7 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from backend.translation import orchestrator
-from test.test_d1b_frontend import HTML, _function_source, _run_node
+from test.test_d1b_frontend import HTML, _error_card_js, _function_source, _run_node
 from test.test_d1c_batch2_frontend import _gate_js
 
 
@@ -56,23 +56,21 @@ def test_export_of_partial_result_is_not_blocked_by_missing_key(monkeypatch, tmp
     )
 
 
-# ── K4：门口没 Key 不再放行，只给「去拿 Key」 ─────────────────────────
+# ── K4：门口放行识别；拿 Key 指南移到确认需要翻译的任务卡。 ───────────
 
-def _no_key_gate(tail):
-    js = _gate_js(tail, "{ok:false,translate_only:false,kind:'no_key'}")
-    return js.replace("const closeInfoModal=", "let guided=0;const openKeyGuide=()=>{guided++};const closeInfoModal=")
-
-
-def test_gate_without_key_does_not_start_the_task():
-    data = _run_node(_no_key_gate(
-        "startGate(sbtn).then(r=>console.log(JSON.stringify({r,labels:panels[0].map(a=>a.text)})));"))
-    assert data["r"] is None, "没 Key 不得开始任务"
-    assert data["labels"] == ["去拿 Key"], "门口只给一条路"
+def test_gate_without_key_allows_language_recognition():
+    data = _run_node(_gate_js(
+        "startGate(sbtn).then(r=>console.log(JSON.stringify({r,panels})));",
+        "{ok:false,translate_only:false,kind:'no_key'}"))
+    assert data == {"r": {}, "panels": []}
 
 
 def test_get_key_button_opens_the_guide():
-    data = _run_node(_no_key_gate(
-        "startGate(sbtn).then(r=>{panels[0][0].onclick();console.log(JSON.stringify({drawer,guided}))});"))
+    data = _run_node(_error_card_js({"stage": "translate", "failure_kind": "no_key"}, """
+let drawer=[],guided=0;function openSettingsDrawer(tab){drawer.push(tab)}function openKeyGuide(){guided++}
+allButtons(els['err-J']).find(b=>b.textContent==='去填写 API Key')?.onclick();
+console.log(JSON.stringify({drawer,guided}));
+"""))
     assert data == {"drawer": ["api"], "guided": 1}
 
 

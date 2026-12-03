@@ -15,6 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from test import OFFLINE_API_KEYS
 from test.test_p390_worker_integration import (  # noqa: E402
     _empty_transcription_envelope,
     _load_worker_without_audio_models,
@@ -31,6 +32,7 @@ def _build_job(tmp_path, config_extra=None, checkpoint_meta=None):
         "video_path": str(video_path),
         "video_filename": "input.mp4",
         "outputMode": "srt",
+        "apiKeys": OFFLINE_API_KEYS,
         "model": "large-v3",
         "language": "en",
         "transcriptionTier": "standard",

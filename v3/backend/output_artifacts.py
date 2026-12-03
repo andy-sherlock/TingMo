@@ -11,6 +11,12 @@ _SRT_TIMELINE = re.compile(
 )
 _FFPROBE_TIMEOUT = 30
 _COMPARE_CHUNK_SIZE = 1024 * 1024
+DOCUMENT_MODES = ("srt", "txt")
+
+
+def document_format(output_mode: str | None) -> str:
+    """烧录和封装在任务内也保留 SRT，只有纯文稿使用 TXT。"""
+    return "txt" if output_mode == "txt" else "srt"
 
 
 def derive_output_identity(video_path: str) -> tuple[str, str]:
@@ -28,6 +34,7 @@ def output_paths(job_dir: Path, config: dict, video_path: str) -> dict[str, Path
     root = Path(job_dir)
     return {
         "srt": root / f"{stem}.srt",
+        "txt": root / f"{stem}.txt",
         "burn": root / f"{stem}_zh.mp4",
         "mux": root / f"{stem}_zh_sub{suffix}",
     }
@@ -56,14 +63,14 @@ def saved_output_paths(
         save_dir = Path(source).parent
     else:
         save_dir = Path(
-            config.get("savePath", "~/Downloads/Video-Subber")
+            config.get("savePath", "~/Downloads/TingMo")
         ).expanduser()
     if output_mode == "burn":
         keys = ("burn",)
     elif output_mode == "mux":
         keys = ("mux", "srt")
-    elif output_mode == "srt":
-        keys = ("srt",)
+    elif output_mode in DOCUMENT_MODES:
+        keys = (output_mode,)
     else:
         return {}
     return {key: save_dir / artifacts[key].name for key in keys}
@@ -110,6 +117,23 @@ def is_valid_srt_file(path: Path, job_dir: Path) -> bool:
     except (OSError, UnicodeError):
         return False
     return bool(_SRT_TIMELINE.search(text))
+
+
+def is_valid_txt_file(path: Path, job_dir: Path) -> bool:
+    candidate = _contained_file(path, job_dir)
+    if candidate is None or candidate.suffix.lower() != ".txt":
+        return False
+    try:
+        text = candidate.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+    return bool(text.strip()) and "\x00" not in text
+
+
+def is_valid_document_file(path: Path, job_dir: Path, mode: str) -> bool:
+    if mode == "txt":
+        return is_valid_txt_file(path, job_dir)
+    return mode == "srt" and is_valid_srt_file(path, job_dir)
 
 
 def is_valid_media_file(path: Path, job_dir: Path) -> bool:

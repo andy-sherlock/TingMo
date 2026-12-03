@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-from test import locked_decision, stamp_request_fingerprint
+from test import OFFLINE_API_KEYS, locked_decision, stamp_request_fingerprint
 
 import pytest
 
@@ -142,6 +142,7 @@ def test_worker_main_catches_structured_output_error_without_crash_snapshot(
     config_path.write_text(json.dumps({
         "video_path": str(job_dir / "watch.mp4"),
         "outputMode": "mux",
+        "apiKeys": OFFLINE_API_KEYS, "aiTranslateOnly": True,
     }), encoding="utf-8")
     cache = job_dir / "cache" / "hash"
     cache.mkdir(parents=True)

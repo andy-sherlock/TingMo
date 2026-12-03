@@ -6,7 +6,9 @@ import math
 import subprocess, os, sys, shutil
 from pathlib import Path
 
-from backend.core.display_timeline import assert_timeline_valid
+from backend.core.checkpoint import ensure_no_symlink
+from backend.core.display_timeline import SPLIT_MARK, assert_timeline_valid
+from backend.core.zh_script import convert_segments, to_script
 
 _DEFAULT_FONT = "Sarasa UI SC"
 _FONTS_DIR = Path(__file__).resolve().parents[2] / "frontend" / "fonts"
@@ -62,6 +64,46 @@ def build_srt(entries: list, output_path: str) -> None:
         lines.append("")
     with open(output_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
+
+
+_TXT_PARAGRAPH_PAUSE = 1.5
+
+
+def build_txt(segments: list, output_path: str) -> None:
+    """保留原标点连写逐句正文，遇到长停顿才另起一段。"""
+    convert_segments(segments)
+    paragraphs = []
+    fragments = []
+    previous_end = None
+    for seg in segments:
+        text = seg.zh
+        if not text.strip() or text == "[翻译失败]":
+            original = to_script(seg.text).strip()
+            if not original:
+                continue
+            text = "【未翻译】" + original
+        text = " ".join(text.replace(SPLIT_MARK, "").split())
+        if not text:
+            continue
+        # 消除小数秒相减的浮点误差，例如 8.7 - 7.2 实际略小于 1.5。
+        if fragments and round(seg.start - previous_end, 9) >= _TXT_PARAGRAPH_PAUSE:
+            paragraphs.append("".join(fragments))
+            fragments.clear()
+        if fragments and text[0].isalnum():
+            last = fragments[-1][-1]
+            # 中文句末也可能是半角标点，后接中文时直接连写。
+            if (last.isascii() and last.isalnum()) or (
+                text[0].isascii() and (last.isalnum() or last in ".,!?")
+            ):
+                fragments.append(" ")
+        fragments.append(text)
+        previous_end = seg.end
+    if fragments:
+        paragraphs.append("".join(fragments))
+    if not paragraphs:
+        raise ValueError("缺少可导出的文稿正文")
+    ensure_no_symlink(output_path)
+    Path(output_path).write_text("\n\n".join(paragraphs) + "\n", encoding="utf-8")
 
 
 def build_sentence_srt(segments: list, output_path: str) -> None:

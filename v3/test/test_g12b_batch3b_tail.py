@@ -190,7 +190,7 @@ def _frontend_payload(**changes):
     style = {"font": cm.DEFAULT_CONFIG["style"]["font"], "size": 72, "color": "white",
              "outlineColor": "black", "outlineWidth": 2, "bgColor": "transparent"}
     payload = {"model": "large-v2", "apiKeys": [], "style": style,
-               "outputMode": "burn", "subtitles": "no", "savePath": "~/Downloads/Video-Subber",
+               "outputMode": "burn", "subtitles": "no", "savePath": "~/Downloads/TingMo",
                "transcriptionTier": "standard"}
     style_changes = changes.pop("style", {})
     payload.update(changes)
@@ -200,7 +200,8 @@ def _frontend_payload(**changes):
 
 def _legacy_snapshot(size):
     """旧版本整份写盘的形状（无版本号、带一条 Key；旧文件里另有两个已删的翻译键，见 test_d6_p503_step3）。"""
-    return _frontend_payload(contextAware=False, apiKeys=[_KEY], style={"size": size})
+    return _frontend_payload(contextAware=False, apiKeys=[_KEY], style={"size": size},
+                             savePath="~/Downloads/Video-Subber")
 
 
 @pytest.mark.parametrize("old_mode", [False, True])
