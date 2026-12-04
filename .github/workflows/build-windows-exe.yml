@@ -1,10 +1,10 @@
-name: 听墨 Windows x64 安装包
+name: 构建听墨 Windows 64 位安装包
 
 "on":
   workflow_dispatch:
     inputs:
       create_draft_release:
-        description: 同时创建草稿预发布（仓库写权限仅限管理员时可用）
+        description: 将安装包附在内测发布草稿中（仅限管理员拥有写权限的仓库）
         type: boolean
         default: false
 
@@ -109,4 +109,4 @@ jobs:
           $exe = @(Get-ChildItem -LiteralPath installer -Filter '*.exe' -File)
           if ($exe.Count -ne 1) { throw '预期取得一个 Windows 安装包' }
           $tag = "windows-build-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
-          gh release create $tag ($exe[0].FullName) --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --draft --prerelease --title ($exe[0].BaseName) --notes '听墨 Windows x64 安装包，待真机验收。'
+          gh release create $tag ($exe[0].FullName) --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --draft --prerelease --title ($exe[0].BaseName) --notes '听墨 Windows 64 位内测版。请下载下方的 .exe 文件，双击安装。首次打开听墨后，点击「一键准备」下载语音模型。'

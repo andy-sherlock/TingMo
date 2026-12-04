@@ -22,14 +22,14 @@ _trash/
 snapshots/
 _local_archive/
 
-# Local previews, screenshots, and promotional drafts.
+# 界面预览与宣传草稿
 .claude/
-V3.09-C3-UI-preview-*.html
-V3.09-界面草图.html
+V[0-9]*-UI-preview-*.html
+V[0-9]*-界面草图.html
 v3/final-*.png
 v3/promo/
 
-# Internal planning, reviews, and handoff records are local-only.
+# 内部计划、评审与交接材料
 *.md
 !README.md
 !/v3/BUILD.md
@@ -44,21 +44,24 @@ v3/promo/
 /v3/src-tauri/target/
 /v3/src-tauri/resources/
 v1/
-v1.1/
-v1.2/
-v1.3/
+v1.[0-9]*/
 vs/
 
-# Local backups and competitor research material (2026-10-04).
+# 桌面安装包从版本发布页分发
+TingMo.app/
+TingMo_*.dmg
+TingMo_*-setup.exe
+
+# 本机备份与调研资料
 _backup*/
 research_*/
 
-# 目录整理（2026-10-04）：备份、测试视频、本机记录仓库与其脚本都不进公开仓库。
+# 本机开发记录和测试素材
 /备份/
 /测试素材/
 /记录存档.sh
 
-# 公开仓库只放软件代码（2026-11-29）：QA 截图、真实视频测试数据与本地辅助脚本不进仓库。
+# 验收材料与本地辅助工具
 /evidence/
 v3/test/display_data/
 /启动最新桌面版.command

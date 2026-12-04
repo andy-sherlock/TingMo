@@ -1,38 +1,15 @@
-# Video Subber
+# 听墨 · TingMo
 
-本仓库当前公开入口是 `v3/`。
+听墨把视频或音频里的对白做成中文字幕，也能整理成一份方便阅读的简体中文文稿。
 
-## 当前版本
+**[Windows 和 macOS 安装包发布页](https://github.com/andy-sherlock/TingMo/releases)**
 
-- 版本：V3.09
-- 状态：本地开发版，待验收
-- 代码目录：`v3/`
-- 后端：FastAPI
-- 前端：HTML/CSS/JavaScript
-- 功能：视频转录、字幕翻译、字幕生成、字幕封装
+桌面版目前处于内测阶段，公开安装包会列在发布页。Windows 版支持 64 位 Intel 和 AMD 电脑，Mac 版支持苹果芯片。
 
-## 本地运行
+- **导出字幕**　生成带时间的 SRT 文件，方便在播放器或剪辑软件中使用。
+- **制作字幕视频**　可以把字幕直接烧录到画面，也可以把字幕作为能开关的轨道放进视频。
+- **导出文稿**　生成纯文字 TXT。处理中文素材时，可以直接听写；处理外语素材时，可以翻译成中文。
 
-```bash
-cd v3
-.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8766
-```
+安装后打开听墨，点击「一键准备」下载所需的语音模型。
 
-打开：
-
-```text
-http://127.0.0.1:8766
-```
-
-## 测试
-
-```bash
-cd v3
-.venv/bin/python -m pytest test/ -q
-```
-
-本机热修以隔离环境的离线回归为准。实际模型加载类测试需要本机已有模型。
-
-## 说明
-
-旧版本快照、问题库、审查报告、开发流水线记录只保留在本机开发环境，不作为 GitHub 当前公开目录展示。
+[从源代码运行和构建听墨](v3/BUILD.md) · [维护者 @andy-sherlock](https://github.com/andy-sherlock)

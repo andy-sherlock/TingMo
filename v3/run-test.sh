@@ -1,5 +1,5 @@
 #!/bin/bash
-# Video Subber V3 真实长视频测试入口
+# 听墨长视频测试服务
 # 固定使用 v3/.venv，且不启用 uvicorn reload。
 set -e
 cd "$(dirname "$0")"
@@ -11,7 +11,7 @@ if [ ! -f "$VENV_PYTHON" ]; then
     exit 1
 fi
 
-echo "Video Subber V3 test server -> http://localhost:8766"
+echo "听墨 · TingMo 测试服务  http://localhost:8766"
 exec "$VENV_PYTHON" -m uvicorn backend.main:app \
     --host 0.0.0.0 \
     --port 8766

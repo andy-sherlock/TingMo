@@ -10,6 +10,7 @@ export async function hashCode(normalizedCode) {
 }
 
 export function buildLicensePayload(label, deviceHash, activatedAt, issuedAt) {
+  // 听墨客户端会校验已签名的 product 字段，已有激活凭证使用同一固定代号。
   return {
     version: 1, product: "video-subber", code_label: label, device_hash: deviceHash,
     activated_at: activatedAt, issued_at: issuedAt,

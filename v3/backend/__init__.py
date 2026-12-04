@@ -1,1 +1,1 @@
-"""Video Subber V3 — Web UI backend."""
+"""听墨（TingMo）桌面应用的本地服务。"""

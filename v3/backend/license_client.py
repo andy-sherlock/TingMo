@@ -58,7 +58,7 @@ def activate_license(activation_code: str, app_version: str = "") -> tuple[int, 
     body = {"activation_code": code, "device_hash": device, "app_version": app_version}
     try:
         request = urllib.request.Request(api_url + "/v1/activate", method="POST",
-                                         headers={"Content-Type": "application/json", "User-Agent": "VideoSubber"},
+                                         headers={"Content-Type": "application/json", "User-Agent": "TingMo"},
                                          data=json.dumps(body).encode())
         with urllib.request.urlopen(request, timeout=12) as response:
             if response.status != 200:

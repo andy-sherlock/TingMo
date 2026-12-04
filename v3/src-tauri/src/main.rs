@@ -218,7 +218,7 @@ fn main() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("failed to build Video Subber desktop shell");
+        .expect("听墨桌面窗口初始化失败");
 
     app.run(|app_handle, event| {
         if matches!(

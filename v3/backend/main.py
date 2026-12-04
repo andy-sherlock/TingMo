@@ -961,7 +961,7 @@ def list_llm_models(payload: dict):
     url = base
     try:
         while True:
-            req = urllib.request.Request(url, headers={**headers, "User-Agent": "VideoSubber"})
+            req = urllib.request.Request(url, headers={**headers, "User-Agent": "TingMo"})
             with urllib.request.urlopen(req, timeout=10) as response:
                 data = json.load(response)
             if platform == "gemini":
@@ -1680,7 +1680,7 @@ async def _prepare_upload_job(request: Request):
         return JSONResponse({"error": "请选择视频文件或输入本地路径"}, status_code=400)
 
     jid, job_dir = _new_job_dir()
-    # P516：按原名存，只交出这个文件的地址（V3.10-B1 接上桌面拖拽后整个入口删除）
+    # 将安全处理后的文件名保留在当前任务目录中。
     video_path = job_dir / _safe_upload_name(file.filename)
 
     # 流式写入 + SHA256（8MB 分块，恒定内存）

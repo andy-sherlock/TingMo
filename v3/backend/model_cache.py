@@ -96,7 +96,7 @@ def refresh_catalog():
     try:
         if load_catalog() and time.time() - CATALOG_PATH.stat().st_mtime < 86400:
             return
-        req = urllib.request.Request("https://models.dev/api.json", headers={"User-Agent": "VideoSubber"})
+        req = urllib.request.Request("https://models.dev/api.json", headers={"User-Agent": "TingMo"})
         with urllib.request.urlopen(req, timeout=12) as response:
             raw = json.load(response)
         if not isinstance(raw, dict):

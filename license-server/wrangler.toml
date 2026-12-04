@@ -1,6 +1,7 @@
 main = "src/worker.js"
 compatibility_date = "2026-01-01"
 
+# Worker 名称决定线上地址。现有听墨安装包通过生产地址验证激活凭证。
 [env.dev]
 name = "video-subber-license-dev"
 vars = { ENVIRONMENT = "dev" }
