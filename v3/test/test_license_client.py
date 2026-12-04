@@ -27,12 +27,19 @@ DEVICE = "cd" * 32
 ROUTES = ("/api/jobs", "/api/jobs/abc/resume", "/api/download-video")
 
 
-@pytest.mark.parametrize("platform,tag", [("darwin", "macos"), ("win32", "windows")])
-def test_native_identifiers(monkeypatch, platform, tag):
+@pytest.mark.parametrize("platform,tag,expected_ioreg", [
+    ("darwin", "macos", "/usr/sbin/ioreg"),
+    ("darwin", "macos", "ioreg"),
+    ("win32", "windows", None),
+])
+def test_native_identifiers(monkeypatch, platform, tag, expected_ioreg):
     monkeypatch.setattr(sys, "platform", platform)
     if tag == "macos":
+        monkeypatch.setenv("PATH", "/usr/bin:/bin")
+        monkeypatch.setattr(os.path, "isfile", lambda path: path == expected_ioreg)
+
         def run(command, **kwargs):
-            assert command == ["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]
+            assert command == [expected_ioreg, "-rd1", "-c", "IOPlatformExpertDevice"]
             return SimpleNamespace(stdout=b'    "IOPlatformUUID" = "  AB-CD  "')
         monkeypatch.setattr(subprocess, "run", run)
     else:

@@ -42,6 +42,7 @@ v3/promo/
 /v3/node_modules/
 /v3/src-tauri/gen/
 /v3/src-tauri/target/
+/v3/src-tauri/resources/
 v1/
 v1.1/
 v1.2/

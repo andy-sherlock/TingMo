@@ -3,6 +3,8 @@ import json
 import subprocess
 from pathlib import Path
 
+from backend.runtime_paths import subprocess_no_window_kwargs
+
 # P346: 外部进程超时护栏。ffprobe 只读元数据，应秒级；ffmpeg 抽音频是 I/O 型，
 # 30 分钟是纯安全网——只兜真卡死，不会误杀正常长视频。stdin 一并隔离，
 # 避免 ffmpeg/ffprobe 在管道环境里等输入而挂住。
@@ -41,7 +43,8 @@ def extract_audio(video_path: str, output_path: str) -> str:
     try:
         r = subprocess.run(cmd, capture_output=True, text=True,
                            encoding="utf-8", errors="replace",
-                           stdin=subprocess.DEVNULL, timeout=_FFMPEG_AUDIO_TIMEOUT)
+                           stdin=subprocess.DEVNULL, timeout=_FFMPEG_AUDIO_TIMEOUT,
+                           **subprocess_no_window_kwargs())
     except subprocess.TimeoutExpired:
         _remove_quietly(tmp)
         raise RuntimeError(
@@ -67,7 +70,8 @@ def get_video_resolution(video_path: str) -> tuple[int, int]:
     try:
         r = subprocess.run(cmd, capture_output=True, text=True,
                            encoding="utf-8", errors="replace",
-                           stdin=subprocess.DEVNULL, timeout=_FFPROBE_TIMEOUT)
+                           stdin=subprocess.DEVNULL, timeout=_FFPROBE_TIMEOUT,
+                           **subprocess_no_window_kwargs())
         data = json.loads(r.stdout)
         stream = data["streams"][0]
         return int(stream["width"]), int(stream["height"])
@@ -86,7 +90,8 @@ def get_video_duration(video_path: str) -> float:
     try:
         r = subprocess.run(cmd, capture_output=True, text=True,
                            encoding="utf-8", errors="replace",
-                           stdin=subprocess.DEVNULL, timeout=_FFPROBE_TIMEOUT)
+                           stdin=subprocess.DEVNULL, timeout=_FFPROBE_TIMEOUT,
+                           **subprocess_no_window_kwargs())
         data = json.loads(r.stdout)
         return float(data["format"]["duration"])
     except (ValueError, KeyError, json.JSONDecodeError, subprocess.TimeoutExpired):
@@ -111,6 +116,7 @@ def probe_audio_track_identity(media_path) -> dict:
             errors="replace",
             stdin=subprocess.DEVNULL,
             timeout=_FFPROBE_TIMEOUT,
+            **subprocess_no_window_kwargs(),
         )
         payload = json.loads(result.stdout or "{}")
         stream = payload["streams"][0]
@@ -172,6 +178,7 @@ def probe_media_streams(media_path: str) -> dict:
             cmd, capture_output=True, text=True,
             encoding="utf-8", errors="replace",
             stdin=subprocess.DEVNULL, timeout=_FFPROBE_TIMEOUT,
+            **subprocess_no_window_kwargs(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return {"has_audio": None, "has_video": None}
@@ -219,6 +226,7 @@ def has_audio_stream(video_path: str) -> str:
             cmd, capture_output=True, text=True,
             encoding="utf-8", errors="replace",
             stdin=subprocess.DEVNULL, timeout=_FFPROBE_TIMEOUT,
+            **subprocess_no_window_kwargs(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return "unknown"

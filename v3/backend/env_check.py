@@ -3,6 +3,8 @@ import importlib.util
 import subprocess, shutil, os, sys
 from pathlib import Path
 
+from .runtime_paths import bundled_bin_dirs, subprocess_no_window_kwargs
+
 
 def check_ffmpeg() -> dict:
     """Check if ffmpeg is installed and has libass support.
@@ -11,7 +13,9 @@ def check_ffmpeg() -> dict:
     - Yellow: installed=True, has_libass=False
     - Red: installed=False
     """
-    possible = []
+    name = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
+    possible = [str(directory / name) for directory in bundled_bin_dirs()
+                if (directory / name).is_file()]
     if sys.platform == "win32":
         for prefix in [
             r"C:\ffmpeg\bin",
@@ -39,6 +43,7 @@ def check_ffmpeg() -> dict:
                 r = subprocess.run(
                     [ff, "-version"], capture_output=True, text=True,
                     timeout=5, encoding="utf-8", errors="replace",
+                    **subprocess_no_window_kwargs(),
                 )
                 has_libass = "libass" in r.stdout
                 return {"installed": True, "has_libass": has_libass, "path": ff}

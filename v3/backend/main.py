@@ -16,12 +16,14 @@ from .ws_manager import ws_manager
 from . import job_state, license_client, model_cache
 from .worker_manager import worker_manager
 from .output_artifacts import DOCUMENT_MODES, document_format, is_valid_document_file
+from .runtime_paths import frontend_dir, prepend_bundled_bin_to_path, pyproject_path, read_app_version
 from .core.zh_script import is_chinese_language
 from .core.sound_map import (
     MAP_REASON_CODES as _SOUND_REFERENCE_REASON_CODES,
     SOUND_REFERENCE_UNAVAILABLE_MESSAGE as _SOUND_REFERENCE_UNAVAILABLE_MESSAGE,
 )
 
+prepend_bundled_bin_to_path(os.environ)
 app = FastAPI(title="听墨 V3")
 app.add_middleware(
     CORSMiddleware,
@@ -678,13 +680,7 @@ def hardware():
 
 def _detect_version() -> str:
     """Read version from pyproject.toml (single source of truth)."""
-    try:
-        import tomllib
-        ppt = Path(__file__).parent.parent / "pyproject.toml"
-        data = tomllib.loads(ppt.read_text())
-        return data.get("project", {}).get("version", "dev")
-    except Exception:
-        return "dev"
+    return read_app_version(pyproject_path())
 
 
 @app.get("/api/env")
@@ -3150,7 +3146,7 @@ worker_manager.set_terminal_callback(_handle_worker_terminal)
 def api_not_found(unmatched_path: str):
     return JSONResponse({"error": "not found"}, status_code=404)
 
-FRONTEND = Path(__file__).parent.parent / "frontend"
+FRONTEND = frontend_dir()
 if FRONTEND.exists():
     app.mount("/", StaticFiles(directory=str(FRONTEND), html=True), name="frontend")
 
@@ -3183,7 +3179,7 @@ def run(argv=None):
         "backend.main:app" if reload_flag else app,
         host=args.host, port=args.port,
         reload=reload_flag,
-        reload_dirs=[str(Path(__file__).parent.parent / "frontend"), str(Path(__file__).parent)] if reload_flag else None,
+        reload_dirs=[str(FRONTEND), str(Path(__file__).parent)] if reload_flag else None,
     )
 
 

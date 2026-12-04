@@ -1,0 +1,112 @@
+name: 听墨 Windows x64 安装包
+
+"on":
+  workflow_dispatch:
+    inputs:
+      create_draft_release:
+        description: 同时创建草稿预发布（仓库写权限仅限管理员时可用）
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: v3
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: 安装 Rust stable
+        run: rustup toolchain install stable --profile minimal
+
+      - name: 安装锁定的 Python 依赖和 PyInstaller
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          uv sync --frozen --no-dev --python "$env:pythonLocation\python.exe"
+          uv pip install --python .\.venv\Scripts\python.exe 'pyinstaller>=6,<7'
+          uv pip uninstall --python .\.venv\Scripts\python.exe typing
+
+      - name: 校验并提取 Windows x64 静态 FFmpeg 和 ffprobe
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $name = 'ffmpeg-master-latest-win64-gpl.zip'
+          $release = Invoke-RestMethod 'https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest'
+          $asset = @($release.assets | Where-Object name -eq $name)
+          if ($asset.Count -ne 1 -or $asset[0].digest -notmatch '^sha256:[a-f0-9]{64}$') {
+            throw "上游缺少 $name 或其 SHA-256 校验值"
+          }
+          $zip = Join-Path $env:RUNNER_TEMP $name
+          Invoke-WebRequest -Uri ($asset[0].browser_download_url) -OutFile $zip
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+          if ("sha256:$hash" -ne $asset[0].digest) { throw 'FFmpeg 下载校验失败' }
+          $unpacked = Join-Path $env:RUNNER_TEMP 'tingmo-ffmpeg'
+          Expand-Archive -LiteralPath $zip -DestinationPath $unpacked
+          $bin = New-Item -ItemType Directory -Path 'src-tauri/resources/bin' -Force
+          foreach ($name in 'ffmpeg.exe', 'ffprobe.exe') {
+            $files = @(Get-ChildItem -LiteralPath $unpacked -Recurse -File -Filter $name)
+            if ($files.Count -ne 1) { throw "压缩包里应有一份 $name" }
+            Copy-Item -LiteralPath ($files[0].FullName) -Destination $bin.FullName
+          }
+          $version = & .\src-tauri\resources\bin\ffmpeg.exe -version
+          if (($version -join ' ') -notmatch '--enable-libass\b') { throw 'FFmpeg 缺少 libass' }
+          $version
+          & .\src-tauri\resources\bin\ffprobe.exe -version
+
+      - name: 构建独立后端
+        run: .\.venv\Scripts\python.exe scripts\build_backend.py
+      - name: 隔离启动包内后端并检查依赖
+        run: python -I -X utf8 scripts/check_bundled_backend.py src-tauri/resources
+      - name: 安装桌面构建依赖
+        run: npm ci
+      - name: 生成 NSIS 安装包
+        run: npx tauri build --config src-tauri/tauri.bundle.conf.json --bundles nsis
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TingMo-Windows-x64
+          path: v3/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  draft:
+    if: ${{ inputs.create_draft_release == true }}
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: TingMo-Windows-x64
+          path: installer
+      - name: 创建草稿预发布并附上安装包
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          # GitHub 允许所有具有推送权限的协作者查看草稿，建草稿前核对当前授权。
+          $writers = gh api --paginate "repos/$env:GITHUB_REPOSITORY/collaborators?affiliation=all&per_page=100" --jq '.[] | select(.permissions.admin != true and .permissions.push != false) | .login'
+          if ($writers) { throw '仓库有非管理员写入者或权限无法确认，已保留 Actions 产物并停止创建草稿。' }
+          $exe = @(Get-ChildItem -LiteralPath installer -Filter '*.exe' -File)
+          if ($exe.Count -ne 1) { throw '预期取得一个 Windows 安装包' }
+          $tag = "windows-build-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          gh release create $tag ($exe[0].FullName) --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --draft --prerelease --title ($exe[0].BaseName) --notes '听墨 Windows x64 安装包，待真机验收。'

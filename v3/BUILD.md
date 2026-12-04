@@ -1,6 +1,6 @@
 # Video Subber Build Notes
 
-## 当前阶段
+## Mac 开发态
 
 V3.09-B1 只验证 Mac 开发态 Tauri 壳：
 
@@ -67,12 +67,15 @@ V3.09-B2 后置到 V3.10 打包阶段。只有打出 Windows EXE 或安装包后
 - [ ] 中文路径、空格路径、本地视频路径正常。
 - [ ] Windows 防火墙或杀软没有阻断本地通信。
 
-## 后续打包态
+## V3.10 独立后端与安装包
 
-V3.10 再做正式打包链：
+Mac 和 Windows 各自在目标系统构建。在项目 Python 环境装好对应平台依赖及 PyInstaller 6 后，从 `v3/` 运行打包脚本。
 
-```
-PyInstaller 双入口 sidecar -> Tauri build -> Windows 真机验收
-```
+| 目标系统 | 构建独立后端的命令 | 可执行文件 |
+|---|---|---|
+| macOS | `.venv/bin/python scripts/build_backend.py` | `src-tauri/resources/backend-dist/tingmo-backend` |
+| Windows | `.\.venv\Scripts\python.exe scripts\build_backend.py` | `src-tauri/resources/backend-dist/tingmo-backend.exe` |
 
-不要把 B1 的 Mac 开发态通过写成 Windows 已通过。
+交付时保留整个 `backend-dist/`。它的 `_internal/` 包含 Python 运行库、前端、字幕字体、字体许可和版本文件。将对应平台的 `ffmpeg`、`ffprobe` 放入同级 `src-tauri/resources/bin/`，Windows 使用带 `.exe` 的文件，macOS 需要可执行权限。
+
+进入整包阶段后，从 `v3/` 运行 `npm run desktop:build`。这个命令会加载正式打包专用的资源配置，把 `backend-dist/` 和 `bin/` 放进安装包。日常开发和 `cargo check --offline` 可以在资源尚未生成时运行。

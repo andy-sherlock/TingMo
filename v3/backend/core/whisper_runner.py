@@ -13,6 +13,8 @@ import tempfile
 from dataclasses import dataclass
 from contextlib import contextmanager
 
+from backend.runtime_paths import subprocess_no_window_kwargs
+
 _log = logging.getLogger("whisper_runner")
 
 _LANGUAGE_PROBE_FFMPEG_TIMEOUT = 60
@@ -584,6 +586,7 @@ def _create_language_probe_clip(
             stdin=subprocess.DEVNULL,
             timeout=_LANGUAGE_PROBE_FFMPEG_TIMEOUT,
             check=True,
+            **subprocess_no_window_kwargs(),
         )
     except subprocess.TimeoutExpired as exc:
         try:

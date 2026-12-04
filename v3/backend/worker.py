@@ -12,6 +12,7 @@ from backend import hf_mirror  # noqa: F401  # 设置 HF 镜像，必须在任�
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from types import SimpleNamespace
+from backend.runtime_paths import bundle_root, is_frozen, pyproject_path, read_app_version, subprocess_no_window_kwargs
 
 # 模块级保存子进程的真实 stdout。main() 内会把 sys.stdout 重定向到 sys.stderr 以保护
 # JSON IPC 协议；模块级函数（如 stderr_progress）写入 _real_stdout 直达父进程的 PIPE。
@@ -2807,10 +2808,9 @@ def _acquire_task_sound_map(
         ):
             raise RuntimeError("声音地图请求无法落盘")
         os.chmod(result_path, 0o600)
+        entry = ["--sound-map"] if is_frozen() else ["-m", "backend.core.sound_map"]
         command = [
-            sys.executable,
-            "-m",
-            "backend.core.sound_map",
+            sys.executable, *entry,
             "--request",
             str(request_path),
             "--result",
@@ -2822,7 +2822,8 @@ def _acquire_task_sound_map(
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            cwd=str(Path(__file__).parent.parent),
+            cwd=str(bundle_root()),
+            **subprocess_no_window_kwargs(),
         )
         try:
             return_code = process.wait(timeout=_SOUND_MAP_TIMEOUT_SECONDS)
@@ -4658,13 +4659,7 @@ def main():
     logging.getLogger("worker").info("Worker started — 用户日志: %s  调试日志: %s",
                                      user_log_path, debug_log_path)
     # ── 版本号写入日志 ──
-    try:
-        import tomllib
-        _ppt = Path(__file__).parent.parent / "pyproject.toml"
-        _ver = tomllib.loads(_ppt.read_text()).get("project", {}).get("version", "dev")
-    except Exception:
-        _ver = "dev"
-    logging.getLogger("worker").info("版本: %s", _ver)
+    logging.getLogger("worker").info("版本: %s", read_app_version(pyproject_path()))
     if config.get("_export_only"):
         try:
             _run_pure_export(job_dir, config, run_id)

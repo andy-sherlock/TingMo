@@ -1,9 +1,12 @@
 """读取设备标识，只对外使用加盐后的哈希。"""
 
 import hashlib
+import os
 import re
 import subprocess
 import sys
+
+from .runtime_paths import subprocess_no_window_kwargs
 
 
 DEVICE_HASH_SALT = "video-subber:v3.09.5:device-v1:"
@@ -16,9 +19,12 @@ class DeviceIdError(RuntimeError):
 def get_raw_device_id() -> tuple[str, str]:
     try:
         if sys.platform == "darwin":
+            system_ioreg = "/usr/sbin/ioreg"
+            ioreg = system_ioreg if os.path.isfile(system_ioreg) else "ioreg"
             result = subprocess.run(
-                ["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
+                [ioreg, "-rd1", "-c", "IOPlatformExpertDevice"],
                 capture_output=True, check=True, timeout=5,
+                **subprocess_no_window_kwargs(),
             )
             match = re.search(rb'"IOPlatformUUID"\s*=\s*"([^"]+)"', result.stdout)
             raw = match.group(1).decode("ascii") if match else ""

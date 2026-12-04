@@ -1,7 +1,9 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -9,6 +11,8 @@ use std::{
 
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 use tauri::{Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 
@@ -53,26 +57,53 @@ fn wait_for_health(port: u16, timeout: Duration) -> bool {
     false
 }
 
-fn spawn_backend(port: u16) -> std::io::Result<Child> {
-    let root = project_root();
-    let python = root.join(".venv/bin/python");
-    let mut command = Command::new(python);
+fn spawn_backend(resource_dir: Option<&Path>, port: u16) -> std::io::Result<Child> {
+    let name = if cfg!(windows) {
+        "tingmo-backend.exe"
+    } else {
+        "tingmo-backend"
+    };
+    let bundled = resource_dir.map(|dir| (dir, dir.join("backend-dist").join(name)));
+    let mut command = if let Some((dir, backend)) = bundled.filter(|(_, exe)| exe.is_file()) {
+        let mut command = Command::new(backend);
+        command.current_dir(dir);
+        let bin = dir.join("bin");
+        if bin.is_dir() {
+            command.env("VSUB_BUNDLED_BIN_DIR", bin);
+        }
+        // 正式窗口可能没有控制台，给 Python 日志提供可写的标准输出和错误流。
+        #[cfg(windows)]
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+        command
+    } else {
+        let root = project_root();
+        let python = if cfg!(windows) {
+            root.join(".venv/Scripts/python.exe")
+        } else {
+            root.join(".venv/bin/python")
+        };
+        let mut command = Command::new(python);
+        command
+            .arg("-m")
+            .arg("backend.main")
+            .current_dir(root)
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit());
+        command
+    };
     command
-        .arg("-m")
-        .arg("backend.main")
         .arg("--host")
         .arg("127.0.0.1")
         .arg("--port")
         .arg(port.to_string())
         .arg("--no-reload")
-        .current_dir(root)
-        .env("VSUB_PORT", port.to_string())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
+        .env("VSUB_PORT", port.to_string());
     #[cfg(unix)]
     {
         command.process_group(0);
     }
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
     command.spawn()
 }
 
@@ -103,7 +134,18 @@ fn terminate_backend(child: &mut Child) {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn terminate_backend(child: &mut Child) {
+    let status = Command::new("taskkill")
+        .args(["/PID", &child.id().to_string(), "/T", "/F"])
+        .creation_flags(0x08000000)
+        .status();
+    if !status.is_ok_and(|result| result.success()) {
+        let _ = child.kill();
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn terminate_backend(child: &mut Child) {
     let _ = child.kill();
 }
@@ -139,7 +181,8 @@ fn main() {
         .manage(state)
         .setup(move |app| {
             let port = find_port(8766);
-            match spawn_backend(port) {
+            let resources = app.path().resource_dir().ok();
+            match spawn_backend(resources.as_deref(), port) {
                 Ok(child) => {
                     *backend_child.lock().expect("backend mutex poisoned") = Some(child);
                 }

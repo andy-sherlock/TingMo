@@ -22,6 +22,7 @@ from pathlib import Path
 from backend.core.checkpoint import UnsafeCachePath, ensure_no_symlink
 
 from backend.core.safe_archive import write_json_archive
+from backend.runtime_paths import subprocess_no_window_kwargs
 
 _log = logging.getLogger("qwen_asr_runner")
 
@@ -529,6 +530,7 @@ def _get_audio_duration(audio_path: str) -> float:
             text=True,
             stdin=subprocess.DEVNULL,
             timeout=_FFPROBE_DURATION_TIMEOUT,
+            **subprocess_no_window_kwargs(),
         )
         if result.returncode != 0:
             raise ValueError(result.stderr)
@@ -617,6 +619,7 @@ def _extract_audio_chunk(audio_path: str, start_s: float, end_s: float,
             stdin=subprocess.DEVNULL,
             timeout=_FFMPEG_CHUNK_TIMEOUT,
             check=True,
+            **subprocess_no_window_kwargs(),
         )
     except subprocess.TimeoutExpired as exc:
         try:

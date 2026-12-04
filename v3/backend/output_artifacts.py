@@ -6,6 +6,8 @@ import subprocess
 import os
 from pathlib import Path
 
+from .runtime_paths import subprocess_no_window_kwargs
+
 _SRT_TIMELINE = re.compile(
     r"\d{2}:\d{2}:\d{2},\d{3}\s+-->\s+\d{2}:\d{2}:\d{2},\d{3}"
 )
@@ -149,6 +151,7 @@ def is_valid_media_file(path: Path, job_dir: Path) -> bool:
             cmd, capture_output=True, text=True,
             encoding="utf-8", errors="replace",
             stdin=subprocess.DEVNULL, timeout=_FFPROBE_TIMEOUT,
+            **subprocess_no_window_kwargs(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return False

@@ -9,9 +9,10 @@ from pathlib import Path
 from backend.core.checkpoint import ensure_no_symlink
 from backend.core.display_timeline import SPLIT_MARK, assert_timeline_valid
 from backend.core.zh_script import convert_segments, to_script
+from backend.runtime_paths import bundled_bin_dirs, fonts_dir, subprocess_no_window_kwargs
 
 _DEFAULT_FONT = "Sarasa UI SC"
-_FONTS_DIR = Path(__file__).resolve().parents[2] / "frontend" / "fonts"
+_FONTS_DIR = fonts_dir()
 _FFMPEG_MUX_TIMEOUT = 1800
 _FFMPEG_BURN_TIMEOUT = 7200
 
@@ -175,6 +176,11 @@ def build_ass(entries: list, output_path: str, alignment: int = 8,
 
 def _find_ffmpeg() -> str:
     """Locate ffmpeg binary. Prefers full builds (with libass) on macOS."""
+    name = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
+    for directory in bundled_bin_dirs():
+        candidate = directory / name
+        if candidate.is_file():
+            return str(candidate)
     if sys.platform == "win32":
         for path in [
             r"C:\ffmpeg\bin\ffmpeg.exe",
@@ -240,7 +246,8 @@ def mux_subtitles(video_path: str, srt_path: str, output_path: str,
     try:
         r = subprocess.run(cmd, capture_output=True, text=True,
                            encoding="utf-8", errors="replace",
-                           stdin=subprocess.DEVNULL, timeout=_FFMPEG_MUX_TIMEOUT)
+                           stdin=subprocess.DEVNULL, timeout=_FFMPEG_MUX_TIMEOUT,
+                           **subprocess_no_window_kwargs())
     except subprocess.TimeoutExpired as exc:
         Path(output_path).unlink(missing_ok=True)
         raise SubtitleOutputError(
@@ -327,7 +334,8 @@ def burn_subtitles(video_path: str, ass_path: str, output_path: str,
         try:
             r = subprocess.run(cmd, capture_output=True, text=True,
                                encoding="utf-8", errors="replace",
-                               stdin=subprocess.DEVNULL, timeout=_FFMPEG_BURN_TIMEOUT)
+                               stdin=subprocess.DEVNULL, timeout=_FFMPEG_BURN_TIMEOUT,
+                               **subprocess_no_window_kwargs())
         except subprocess.TimeoutExpired as exc:
             Path(output_path).unlink(missing_ok=True)
             raise SubtitleOutputError(

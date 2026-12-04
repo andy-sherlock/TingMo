@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .core.safe_archive import write_json_archive
 from .env_check import check_ffmpeg
+from .runtime_paths import bundle_root, is_frozen, prepend_bundled_bin_to_path, subprocess_no_window_kwargs
 
 _log = logging.getLogger(__name__)
 _POPEN_TYPE = subprocess.Popen
@@ -38,7 +39,7 @@ def _worker_env(run_id: str | None = None, run_kind: str = "normal") -> dict:
         parts = [p for p in current_path.split(os.pathsep) if p]
         if ffmpeg_dir not in parts:
             env["PATH"] = os.pathsep.join([ffmpeg_dir, *parts])
-    return env
+    return prepend_bundled_bin_to_path(env)
 
 
 class WorkerManager:
@@ -140,18 +141,23 @@ class WorkerManager:
         # 先定下本轮身份，再启动进程，让 Worker 从环境里拿到同一个编号。
         actual_run_id = run_id or uuid.uuid4().hex
         worker_module = "backend.worker"
+        if is_frozen():
+            command = [sys.executable, "--worker", str(config_path)]
+        else:
+            command = [sys.executable, "-m", worker_module, str(config_path)]
         new_session = os.name != "nt"
         proc = subprocess.Popen(
-            [sys.executable, "-m", worker_module, str(config_path)],
+            command,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
             bufsize=1,
-            cwd=str(Path(__file__).parent.parent),
+            cwd=str(bundle_root()),
             env=_worker_env(actual_run_id, run_kind),
             stdin=subprocess.DEVNULL,
             start_new_session=new_session,
+            **subprocess_no_window_kwargs(),
         )
         if new_session and issubclass(type(proc), _POPEN_TYPE):
             proc._video_subber_owns_process_group = True
