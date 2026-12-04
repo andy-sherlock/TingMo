@@ -1,6 +1,7 @@
 """听墨独立后端的路径、命令行和打包布局。使用临时素材，不下载模型或启动打包器。"""
 
 import ast
+import getpass
 import importlib.util
 import json
 import logging
@@ -15,7 +16,7 @@ import wave
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -468,6 +469,19 @@ def smoke_script(monkeypatch):
     monkeypatch.syspath_prepend(str(V3 / "scripts"))
     import check_bundled_backend
     return check_bundled_backend
+
+
+def test_windows_smoke_has_an_isolated_username_for_pytorch(smoke_script, tmp_path, monkeypatch):
+    host_env = {"SystemRoot": str(tmp_path / "Windows"), "USERNAME": "build-runner"}
+    monkeypatch.setattr(smoke_script, "os", SimpleNamespace(name="nt", pathsep=";", environ=host_env))
+    env = smoke_script.isolated_env(tmp_path / "resources", tmp_path, 18966)
+
+    # Windows 没有 Unix 的 pwd 模块。PyTorch 在加载千问时用 getuser() 生成缓存路径。
+    monkeypatch.setitem(sys.modules, "pwd", None)
+    with patch.dict(os.environ, env, clear=True):
+        username = getpass.getuser()
+    assert username and username != host_env["USERNAME"]
+    assert env["USERPROFILE"] == str(tmp_path)
 
 
 @pytest.mark.parametrize("target,machine,device,force,required", [

@@ -20,6 +20,8 @@ def isolated_env(resources, home, port):
            if k in os.environ}
     path = "/usr/bin:/bin"
     if os.name == "nt":
+        # PyTorch 在加载千问时用 getpass.getuser() 生成缓存路径，给隔离环境一个临时用户名。
+        env["USERNAME"] = "tingmo-smoke"
         windows = Path(env["SystemRoot"])
         path = os.pathsep.join(map(str, (windows / "System32", windows)))
         for key, folder in (("APPDATA", "Roaming"), ("LOCALAPPDATA", "Local")):
