@@ -1,4 +1,4 @@
-"""Keep the Tauri NSIS template, replacing only its upgrade and uninstall entry points."""
+"""Prepare the pinned Tauri NSIS template for TingMo."""
 
 import argparse
 import hashlib
@@ -39,6 +39,9 @@ def prepare(raw):
     if hashlib.sha256(raw).hexdigest() != SHA256:
         raise ValueError("Tauri NSIS 模板校验失败")
     source = raw.decode("utf-8")
+    # Solid mode stages all uncompressed resources in a size-limited NSIS block.
+    source = replace_once(source, 'SetCompressor /SOLID "{{compression}}"',
+                          'SetCompressor "{{compression}}"')
     source = replace_section(source, "; 4. Custom page to ask user", "; 5. Choose install directory page", "")
     # Keep an installed copy on the same disk, including when the installer is opened by hand.
     source = replace_once(source, "!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive\n!insertmacro MUI_PAGE_DIRECTORY",
