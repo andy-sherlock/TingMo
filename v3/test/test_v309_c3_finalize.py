@@ -282,14 +282,14 @@ class TestA1FrontendSourceGating(unittest.TestCase):
                       "修复发起必须标记 repair 来源")
 
     def test_start_prepare_uses_prepare_source(self):
-        body = self._fn_body("startPrepareNow")
-        self.assertIn("pollPrepareUntilDone(null,'prepare')", body,
+        body = self._fn_body("submitPrepare")
+        self.assertIn("pollPrepareUntilDone(null,'prepare',", body,
                       "一键准备发起必须标记 prepare 来源，不读 repair.error")
 
     def test_recovery_poll_uses_repair_source_when_repairing(self):
         """收口点①：页面刷新恢复轮询，正在修复时也要按 repair 来源，否则真失败被吞。"""
         self.assertIn(
-            "pollPrepareUntilDone(null,(p.repair&&p.repair.repairing)?'repair':'prepare')",
+            "pollPrepareUntilDone(null,(p.repair&&p.repair.repairing)?'repair':'prepare',",
             self.compact,
             "恢复轮询必须按 p.repair.repairing 决定来源")
 
@@ -339,9 +339,10 @@ class TestA2LockInversion(unittest.TestCase):
                       "deleteKey 必须先判 settingsLocked")
 
     def test_savepath_save_guarded_by_settingslocked(self):
-        """收口点④：已打开的保存路径输入框 blur 触发 saveConfig 前判 settingsLocked。"""
-        self.assertIn("v!==current&&!settingsLocked", self.compact,
-                      "savePath 保存必须被 settingsLocked 兜底")
+        """已经打开的保存目录对话框也要挡住处理中的保存。"""
+        body = self._fn_body("chooseDataDirectory")
+        self.assertIn("if(settingsLocked)", body)
+        self.assertLess(body.index("if(settingsLocked)"), body.index("State.settings.savePath=result.savePath"))
 
     def test_drawer_lock_banner_visible_only_while_locked(self):
         """任务运行中打开抽屉时，抽屉内部也要解释为什么设置改不了。"""

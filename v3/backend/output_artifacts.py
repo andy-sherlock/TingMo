@@ -1,12 +1,15 @@
 """Shared output naming and validation for worker and crash recovery."""
 from __future__ import annotations
 
-import re
-import subprocess
+import json
 import os
+import re
+import stat
+import subprocess
 from pathlib import Path
 
-from .runtime_paths import subprocess_no_window_kwargs
+from .core.safe_archive import read_json_archive, write_json_archive
+from .runtime_paths import LEGACY_OUTPUT, direct_path_stat, output_directory, subprocess_no_window_kwargs
 
 _SRT_TIMELINE = re.compile(
     r"\d{2}:\d{2}:\d{2},\d{3}\s+-->\s+\d{2}:\d{2}:\d{2},\d{3}"
@@ -14,6 +17,45 @@ _SRT_TIMELINE = re.compile(
 _FFPROBE_TIMEOUT = 30
 _COMPARE_CHUNK_SIZE = 1024 * 1024
 DOCUMENT_MODES = ("srt", "txt")
+CUSTOM_OUTPUT_NAME = "听墨成品"
+_OWNERSHIP_FILE = ".tingmo-output.json"
+
+
+def _folder_identity(folder: Path, info: os.stat_result) -> dict:
+    return {"schema_version": 1, "path": str(folder), "device": info.st_dev, "file_id": info.st_ino}
+
+
+def output_folder_identity(folder: Path) -> dict | None:
+    """核对创建记录和当前目录的身份，防止把搬过来或换掉的同名目录当成原目录。"""
+    try:
+        info = direct_path_stat(folder)
+        marker = folder / _OWNERSHIP_FILE
+        if not stat.S_ISDIR(info.st_mode):
+            return None
+        direct_path_stat(marker)
+        identity = _folder_identity(folder, info)
+        if read_json_archive(marker, max_bytes=8192) == identity:
+            return identity
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None
+
+
+def ensure_output_folder(folder: Path, *, dedicated: bool = False) -> None:
+    """只给本次新创建的目录写入归属记录。旧默认目录仍照常使用。"""
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        folder.mkdir()
+    except FileExistsError:
+        if dedicated and output_folder_identity(folder) is None:
+            raise ValueError("所选位置已有同名文件夹，请改选其他位置。") from None
+        if not folder.is_dir():
+            raise
+        return
+    info = direct_path_stat(folder)
+    if not write_json_archive(folder / _OWNERSHIP_FILE, _folder_identity(folder, info), chmod=0o600):
+        if dedicated:
+            raise OSError("无法记录成品目录，请检查磁盘空间和文件权限。")
 
 
 def document_format(output_mode: str | None) -> str:
@@ -54,19 +96,21 @@ def is_inside(path, folder) -> bool:
 
 
 def saved_output_paths(
-    config: dict, artifacts: dict[str, Path], output_mode: str, *, source_path, job_dir
+    config: dict, artifacts: dict[str, Path], output_mode: str, *,
+    source_path=None, job_dir=None, export_dir=None, legacy=False,
 ) -> dict[str, Path]:
-    """Return the final user-facing destinations for this output mode.
-
-    P516：保存位置从任务唯一的原视频地址现算——用户自己的视频（在任务文件夹之外）
-    成品存它旁边；开发期上传、链接下载的视频在任务文件夹里，存设置的保存位置。"""
-    source = str(source_path or "")
-    if source and not is_inside(source, job_dir) and Path(source).parent.is_dir():
-        save_dir = Path(source).parent
+    """统一交付目录。旧任务重开文件夹时才沿用旧分流方式。"""
+    if legacy:
+        source = str(source_path or "")
+        if source and not is_inside(source, job_dir) and Path(source).parent.is_dir():
+            save_dir = Path(source).parent
+        else:
+            save_dir = Path(config.get("savePath") or LEGACY_OUTPUT).expanduser()
     else:
-        save_dir = Path(
-            config.get("savePath", "~/Downloads/TingMo")
-        ).expanduser()
+        save_dir = (
+            Path(export_dir).expanduser().resolve() if export_dir
+            else output_directory(config.get("savePath"))
+        )
     if output_mode == "burn":
         keys = ("burn",)
     elif output_mode == "mux":
@@ -76,6 +120,28 @@ def saved_output_paths(
     else:
         return {}
     return {key: save_dir / artifacts[key].name for key in keys}
+
+
+def record_output_folder(job_dir: Path, run_id: str, folder: Path) -> bool:
+    return write_json_archive(job_dir / "delivered-output.json",
+                              {"run_id": run_id, "folder": str(folder)})
+
+
+def delivered_output_folder(job_dir: Path, run_id: str | None) -> Path | None:
+    if not run_id:
+        return None
+    try:
+        receipt = job_dir / "delivered-output.json"
+        if receipt.is_symlink():
+            return None
+        data = json.loads(receipt.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("run_id") == run_id:
+            path = data.get("folder")
+            if isinstance(path, str) and Path(path).is_absolute():
+                return Path(path)
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def files_match(source: Path, destination: Path) -> bool:
@@ -95,6 +161,32 @@ def files_match(source: Path, destination: Path) -> bool:
                     return False
                 if not source_chunk:
                     return True
+    except OSError:
+        return False
+
+
+def has_matching_output(artifact: Path, folder: Path, *, direct: bool = False, file_allowed=None) -> bool:
+    """迁移时用任务内副本确认成品，也识别同名避让后带序号的文件。"""
+    numbered = re.compile(
+        re.escape(artifact.stem) + r" \((?:[2-9]|[1-9][0-9]+)\)" + re.escape(artifact.suffix)
+    )
+
+    def matches(path):
+        if direct:
+            try:
+                if not stat.S_ISREG(direct_path_stat(path).st_mode):
+                    return False
+            except (OSError, ValueError):
+                return False
+        if file_allowed is not None and not file_allowed(path):
+            return False
+        return files_match(artifact, path)
+
+    try:
+        if matches(folder / artifact.name):
+            return True
+        return any(numbered.fullmatch(path.name) and matches(path)
+                   for path in folder.iterdir())
     except OSError:
         return False
 

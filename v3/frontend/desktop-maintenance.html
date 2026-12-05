@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>听墨维护</title>
+  <style>
+    *{box-sizing:border-box}
+    :root{color-scheme:light dark;--page:#f5f5f7;--card:#fff;--ink:#1d1d1f;--muted:#555960;--edge:#d9dce1;--blue:#0865bd;--red:#b42318;--warning:#fff4e1;--warning-text:#71390c}
+    @media(prefers-color-scheme:dark){:root{--page:#1c1c1e;--card:#2c2c2e;--ink:#f5f5f7;--muted:#bcbec4;--edge:#4b4d52;--blue:#0a6bcb;--red:#a82b25;--warning:#45321e;--warning-text:#ffcc89}}
+    body{margin:0;background:var(--page);color:var(--ink);font:15px/1.6 system-ui,"Segoe UI","Microsoft YaHei UI",sans-serif}
+    main{max-width:670px;margin:auto;padding:22px 26px}
+    h1{margin:0 0 4px;font-size:23px;line-height:1.4}
+    h2{margin:0;font-size:16px}
+    p{margin:0 0 10px;color:var(--muted)}
+    p:last-child{margin-bottom:0}
+    fieldset{min-inline-size:0;margin:14px 0;padding:12px 14px;background:var(--card);border:1px solid var(--edge);border-radius:12px}
+    legend{padding:0 5px;font-weight:600}
+    label{display:flex;align-items:center;gap:8px;width:fit-content;cursor:pointer}
+    input{width:18px;height:18px;flex:none;margin:0}
+    .actions{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 10px}
+    button{min-height:40px;padding:6px 15px;border:1px solid var(--edge);border-radius:9px;background:var(--card);color:var(--ink);font:inherit;cursor:pointer}
+    button:disabled{opacity:.5;cursor:default}
+    .primary,.danger{color:#fff;border-color:transparent}
+    .primary{background:var(--blue)}
+    .danger{background:var(--red)}
+    .warning{background:var(--warning);color:var(--warning-text);border-radius:8px;padding:8px 10px;margin:8px 0}
+    .paths{max-height:125px;overflow:auto;overflow-wrap:anywhere;margin:6px 0 0;padding-inline-start:25px}
+    #error{max-height:125px;overflow:auto;white-space:pre-line;overflow-wrap:anywhere}
+    .footnote{font-size:13px}
+    a{color:inherit;text-decoration:underline;text-underline-offset:3px}
+    [hidden]{display:none!important}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>听墨维护</h1>
+    <section id="options">
+      <p>更新后会重新打开听墨。卸载会清理已核实的模型、任务缓存、设置和本机激活信息。</p>
+      <fieldset>
+        <legend>成品</legend>
+        <label><input id="deleteOutputs" type="checkbox" disabled>同时删除听墨成品</label>
+        <p id="inventoryStatus" role="status">正在读取本机目录清单…</p>
+        <section id="outputDetails" hidden>
+          <p class="warning" id="outputWarning">以下文件夹会整个删除，包括里面的所有文件和子文件夹，也包括你放进去的原片和其他个人文件。</p>
+          <ul class="paths" id="outputPaths" aria-label="将删除的专用成品文件夹"></ul>
+        </section>
+      </fieldset>
+      <div class="actions" id="mainActions">
+        <button class="primary" id="update" type="button">一键更新</button>
+        <button class="danger" id="uninstall" type="button" disabled>卸载</button>
+        <button id="cancel" type="button">取消</button>
+      </div>
+      <section id="confirm" hidden>
+        <h2>确认卸载听墨</h2>
+        <p id="confirmText"></p>
+        <div class="actions">
+          <button class="danger" id="confirmUninstall" type="button">确认卸载</button>
+          <button id="back" type="button">返回</button>
+        </div>
+      </section>
+      <p class="footnote" id="feedbackLine">遇到问题可以<span id="feedback">向我们反馈</span>。</p>
+    </section>
+    <section id="report" hidden>
+      <h2>请查看保留的用户数据</h2>
+      <p id="reportText"></p>
+      <ul class="paths" id="reportPaths" aria-label="未清理的数据位置"></ul>
+      <div class="actions"><button class="primary" id="done" type="button">继续卸载</button></div>
+    </section>
+    <p id="error" role="alert" class="warning" hidden></p>
+  </main>
+  <script>
+    const $=id=>document.getElementById(id);
+    const invoke=window.__TAURI_INTERNALS__?.invoke;
+    let panel=null;
+    let processing=false;
+
+    function error(message){
+      $('error').textContent=typeof message==='string'?message:'操作失败，请重新打开维护面板再试。';
+      $('error').hidden=false;
+    }
+
+    function fillPaths(id,items){
+      const list=$(id);
+      list.replaceChildren();
+      for(const text of items){const item=document.createElement('li');item.textContent=text;list.append(item)}
+    }
+
+    function showOutputDetails(){
+      $('outputDetails').hidden=!$('deleteOutputs').checked;
+      fillPaths('outputPaths',$('deleteOutputs').checked?panel.output_dirs:[]);
+    }
+
+    async function loadInventory(){
+      $('deleteOutputs').checked=false;
+      $('deleteOutputs').disabled=true;
+      $('uninstall').disabled=true;
+      showOutputDetails();
+      try{
+        panel=await invoke('maintenance_inventory');
+        $('inventoryStatus').textContent=panel.available
+          ? (panel.output_dirs.length?'默认保留成品。':'默认保留成品，目前没有可整删的专用成品文件夹。')
+          : '无法核对卸载清单。继续卸载只会移除程序，用户数据会保留。';
+        $('deleteOutputs').disabled=!panel.available||panel.output_dirs.length===0;
+        $('uninstall').disabled=false;
+        if(panel.feedback_email&&$('feedback').tagName!=='A'){
+          const link=document.createElement('a');
+          link.id='feedback';link.textContent='向我们反馈';link.href='mailto:'+panel.feedback_email;
+          link.addEventListener('click',event=>{event.preventDefault();invoke('maintenance_feedback').catch(error)});
+          $('feedback').replaceWith(link);
+        }
+      }catch(e){$('inventoryStatus').textContent='无法读取卸载状态。';error(e)}
+    }
+
+    function confirmation(open){
+      $('confirm').hidden=!open;
+      $('mainActions').hidden=open;
+      $('deleteOutputs').disabled=open||!panel.available||panel.output_dirs.length===0;
+      if(!open)return;
+      $('confirmText').textContent=$('deleteOutputs').checked?'已勾选删除上方列出的整个成品文件夹。':
+        (panel.available?'成品将保留。':'无法核对目录，用户数据将保留。');
+      $('back').focus();
+    }
+
+    async function performCleanup(){
+      if(processing)return;
+      processing=true;
+      $('confirmUninstall').disabled=true;
+      $('back').disabled=true;
+      $('error').hidden=true;
+      $('confirmText').textContent='正在重新核对目录并清理…';
+      try{
+        const result=await invoke('maintenance_cleanup',{deleteOutputs:$('deleteOutputs').checked});
+        if(result.available){
+          try{localStorage.clear()}catch(e){}
+        }
+        if(result.available&&result.notices.length===0){await invoke('maintenance_finish');return}
+        $('options').hidden=true;
+        $('report').hidden=false;
+        $('reportText').textContent=result.available?'下列位置已保留或清理未完成。':'无法核对卸载清单，用户数据已保留。';
+        fillPaths('reportPaths',result.notices.map(item=>`${item.path}　${item.reason}`));
+        $('done').focus();
+      }catch(e){
+        error(e);
+        confirmation(false);
+        await loadInventory();
+      }finally{
+        processing=false;
+        $('confirmUninstall').disabled=false;
+        $('back').disabled=false;
+      }
+    }
+
+    $('deleteOutputs').onchange=showOutputDetails;
+    $('uninstall').onclick=()=>confirmation(true);
+    $('back').onclick=()=>confirmation(false);
+    $('confirmUninstall').onclick=performCleanup;
+    $('cancel').onclick=()=>invoke('maintenance_cancel').catch(error);
+    $('update').onclick=()=>invoke('maintenance_update').catch(error);
+    $('done').onclick=()=>invoke('maintenance_finish').catch(error);
+    loadInventory();
+  </script>
+</body>
+</html>

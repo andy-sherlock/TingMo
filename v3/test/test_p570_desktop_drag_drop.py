@@ -1,4 +1,4 @@
-"""P570：Mac/桌面窗口关闭 Tauri 默认拖放接管 + 原生导航保护 + 前端空白处防跳转回归测试。"""
+"""P570：桌面原生拖放、导航保护和浏览器文件落点的回归测试。"""
 
 import json
 import re
@@ -32,7 +32,7 @@ def _extract_upload_drag_script(html: str) -> str:
     return svb_match.group(0) + "\n" + block
 
 
-def _run_drag_scenario(scenario_js: str) -> dict:
+def _run_drag_scenario(scenario_js: str, desktop_setup: str = "") -> dict:
     html = _read_index_html()
     real_code = _extract_upload_drag_script(html)
     harness = r"""
@@ -126,7 +126,7 @@ const setScene = s => { scene = s; };
 const refreshStartBtn = () => {};
 const showToast = msg => { toasts.push(msg); };
 """
-    script = "\n".join([harness, real_code, scenario_js])
+    script = "\n".join([harness, desktop_setup, real_code, scenario_js])
     result = subprocess.run(["node", "-e", script], text=True, capture_output=True)
     assert result.returncode == 0, f"Node 执行失败:\n{result.stderr}"
     return json.loads(result.stdout.strip().splitlines()[-1])
@@ -135,7 +135,7 @@ const showToast = msg => { toasts.push(msg); };
 # ---------- C1: 桌面外壳窗口开关与原生导航保护精确断言 ----------
 
 
-def test_main_window_disables_tauri_drag_drop_handler_and_blocks_external_navigation():
+def test_main_window_keeps_native_drop_handler_and_blocks_external_navigation():
     source = _read_main_rs()
     main_match = re.search(
         r'WebviewWindowBuilder::new\s*\(\s*app\s*,\s*"main".*?\.build\(\)\?;',
@@ -144,21 +144,17 @@ def test_main_window_disables_tauri_drag_drop_handler_and_blocks_external_naviga
     )
     assert main_match, '未找到 "main" 主窗口构建代码块'
     block = main_match.group(0)
-    assert ".disable_drag_drop_handler()" in block, (
-        '主窗口 "main" 必须调用 .disable_drag_drop_handler() 放行 HTML5 拖放'
-    )
+    assert ".disable_drag_drop_handler()" not in block
     assert ".on_navigation(" in block, (
         '主窗口 "main" 必须通过 .on_navigation(...) 物理阻断 file:// 等非本机导航跳转'
     )
-    assert 'Some("127.0.0.1")' in block and "Some(port)" in block, (
-        '主窗口 .on_navigation 必须仅放行当前本地后端 127.0.0.1:<port>'
-    )
+    assert 'local_desktop_page(url, "/index.html")' in block
 
 
 def test_startup_error_window_keeps_default_drag_drop_handler():
     source = _read_main_rs()
     err_match = re.search(
-        r'WebviewWindowBuilder::new\s*\(\s*manager\s*,\s*"startup-error".*?\.build\(\)\?;',
+        r'WebviewWindowBuilder::new\s*\(\s*app\s*,\s*"startup-error".*?\.build\(\)\?;',
         source,
         re.S,
     )
@@ -375,3 +371,57 @@ console.log(JSON.stringify({
         "selected": "running.mp4",
         "scene": "processing",
     }
+
+
+def test_native_selection_hook_keeps_path_only_for_current_file():
+    result = _run_drag_scenario(r"""
+const f = {name:'原片.mp4',size:1024};
+selectFile(f,'D:\\片源\\原片.mp4');
+const native = State.desktopSourcePath;
+nodes.fileInput.files = [f];
+for (const fn of nodes.fileInput._listeners.change) fn({});
+const browser = State.desktopSourcePath;
+selectFile(f,'/片源/原片.mp4');
+nodes.videoChangeBtn.click();
+console.log(JSON.stringify({native,browser,reset:State.desktopSourcePath}));
+""")
+    assert result == {"native": r"D:\片源\原片.mp4", "browser": None, "reset": None}
+
+
+
+def test_native_drop_respects_target_zoom_and_running_state():
+    result = _run_drag_scenario(r"""
+const drop = path => nativeDrop({payload:{paths:[path],position:{x:120,y:90}}});
+drop('C:\\媒体\\拖偏.mp4');
+const blank = State.videoFile;
+isDropZone = true;
+drop('D:\\原片\\片段.mp4');
+const selected = State.desktopSourcePath;
+settingsLocked = true;
+drop('D:\\原片\\运行中.mp4');
+console.log(JSON.stringify({blank,selected,final:State.desktopSourcePath,coordinates,copy:nodes.vbSub.textContent}));
+""", r"""
+let nativeDrop, isDropZone=false, coordinates=[];
+const navigator={userAgent:'Windows'};
+window.devicePixelRatio=1.5;
+window.__TAURI__={event:{listen:(name,fn)=>{if(name==='tauri://drag-drop')nativeDrop=fn;return Promise.resolve()}}};
+const document={elementFromPoint:(x,y)=>{coordinates=[x,y];return {closest:()=>isDropZone}}};
+""")
+    assert result == {"blank": None, "selected": r"D:\原片\片段.mp4",
+                      "final": r"D:\原片\片段.mp4", "coordinates": [80, 60], "copy": "视频文件"}
+
+
+def test_native_picker_keeps_selection_when_cancelled():
+    result = _run_drag_scenario(r"""
+(async()=>{
+  const click=nodes.dz._listeners.click[0];
+  await click();
+  path=null;
+  await click();
+  console.log(JSON.stringify({path:State.desktopSourcePath,uploads:nodes.fileInput._clicked||0}));
+})();
+""", r"""
+let path='/Volumes/原片/测试.mov';
+window.__TAURI_INTERNALS__={invoke:async (cmd,args)=>cmd==='desktop_pick_video'&&!args.folder?path:null};
+""")
+    assert result == {"path": "/Volumes/原片/测试.mov", "uploads": 0}

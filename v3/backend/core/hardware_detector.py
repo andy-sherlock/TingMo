@@ -1,11 +1,109 @@
 """Hardware capability detection and transcription tier recommendation."""
 
+import ctypes
+from functools import lru_cache
 import logging
+import os
+from pathlib import Path
 import platform
 import subprocess
 import sys
+from typing import NamedTuple
+
+from backend.runtime_paths import bundle_root, is_frozen, subprocess_no_window_kwargs
 
 _log = logging.getLogger("hardware_detector")
+
+# Keep the CUDA DLLs outside ctranslate2/: that package eagerly opens every
+# DLL in its directory, even for a CPU-only job.
+WHISPER_CUDA_DIR = "whisper-cuda"
+WHISPER_CUDA_DLLS = ("cudart64_12.dll", "cublasLt64_12.dll", "cublas64_12.dll")
+
+
+class WhisperRuntime(NamedTuple):
+    cpu_ready: bool
+    cpu_error: str | None
+    cuda_libraries_ready: bool | None
+    cuda_error: str | None
+    cuda_available: bool
+
+
+@lru_cache(maxsize=1)
+def _detect_nvidia_display() -> bool:
+    """Windows PnP can see the PCI adapter even without a working CUDA driver."""
+    powershell = (Path(os.environ.get("SystemRoot", r"C:\Windows"))
+                  / "System32/WindowsPowerShell/v1.0/powershell.exe")
+    try:
+        result = subprocess.run(
+            [str(powershell), "-NoProfile", "-NonInteractive", "-Command",
+             "(Get-CimInstance Win32_VideoController).PNPDeviceID"],
+            capture_output=True, text=True, errors="replace", timeout=5,
+            **subprocess_no_window_kwargs(),
+        )
+        return result.returncode == 0 and "VEN_10DE" in result.stdout.upper()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        _log.debug("Windows NVIDIA 显卡探测失败：%s", exc)
+        return False
+
+
+@lru_cache(maxsize=1)
+def _load_whisper_cuda_dlls():
+    if is_frozen():
+        directory = bundle_root() / WHISPER_CUDA_DIR
+    elif os.environ.get("CUDA_PATH"):
+        directory = Path(os.environ["CUDA_PATH"]) / "bin"
+    else:
+        directory = None
+    libraries = []
+    for name in WHISPER_CUDA_DLLS:
+        path = directory / name if directory is not None else name
+        if directory is not None and not path.is_file():
+            raise FileNotFoundError(f"缺少 {path}")
+        try:
+            libraries.append(ctypes.WinDLL(str(path)))
+        except OSError as exc:
+            raise OSError(f"{name} 无法加载：{exc}") from exc
+    # 保留句柄，使 CTranslate2 按 DLL 名称加载时能找到同一份库。
+    return tuple(libraries)
+
+
+def probe_whisper_runtime() -> WhisperRuntime:
+    libraries_ready = None
+    cuda_error = None
+    try:
+        import ctranslate2
+        from faster_whisper import WhisperModel  # noqa: F401
+        if not ctranslate2.get_supported_compute_types("cpu"):
+            raise RuntimeError("CTranslate2 没有可用的 CPU 计算类型")
+    except Exception as exc:
+        return WhisperRuntime(False, str(exc), libraries_ready, None, False)
+
+    if sys.platform == "win32":
+        try:
+            _load_whisper_cuda_dlls()
+            libraries_ready = True
+        except OSError as exc:
+            return WhisperRuntime(True, None, False, str(exc), False)
+    try:
+        if not ctranslate2.get_cuda_device_count():
+            cuda_error = "CTranslate2 未发现可用的 CUDA 设备"
+        elif ctranslate2.get_supported_compute_types("cuda"):
+            return WhisperRuntime(True, None, libraries_ready, None, True)
+        else:
+            cuda_error = "CTranslate2 没有可用的 CUDA 计算类型"
+    except Exception as exc:
+        cuda_error = str(exc)
+    return WhisperRuntime(True, None, libraries_ready, cuda_error, False)
+
+
+def torch_cuda_available() -> bool:
+    try:
+        import torch
+        return bool(torch.cuda.is_available())
+    except Exception as exc:
+        _log.debug("PyTorch CUDA 探测失败：%s", exc)
+        return False
+
 
 TIERS: dict[str, dict] = {
     "fast": {
@@ -38,18 +136,6 @@ def _detect_platform() -> str:
     if sys.platform == "win32":
         return "windows"
     return "linux"
-
-
-def _detect_gpu() -> tuple[bool, str | None]:
-    if is_apple_silicon():
-        return True, "mlx"
-    try:
-        import torch
-        if torch.cuda.is_available():
-            return True, "cuda"
-    except ImportError:
-        pass
-    return False, None
 
 
 def _detect_ram_gb() -> int | None:
@@ -92,18 +178,29 @@ def recommend_tier(ram_gb: int | float | None) -> str:
 
 def detect_hardware() -> dict:
     platform_str = _detect_platform()
-    has_gpu, gpu_type = _detect_gpu()
+    apple_silicon = platform_str == "mac_apple_silicon"
+    torch_cuda = not apple_silicon and torch_cuda_available()
+    whisper_cuda = not apple_silicon and probe_whisper_runtime().cuda_available
+    nvidia = (whisper_cuda or torch_cuda
+              or (platform_str == "windows" and _detect_nvidia_display()))
+    gpu_type = "mlx" if apple_silicon else "cuda" if whisper_cuda or torch_cuda else None
+    has_gpu = gpu_type is not None
     ram_gb = _detect_ram_gb()
     tier = recommend_tier(ram_gb)
 
     _log.info(
-        "硬件检测: platform=%s gpu=%s gpu_type=%s ram=%.1fGB tier=%s",
-        platform_str, has_gpu, gpu_type, ram_gb if ram_gb is not None else 0, tier,
+        "硬件检测: platform=%s gpu=%s gpu_type=%s nvidia=%s whisper_cuda=%s "
+        "torch_cuda=%s ram=%.1fGB tier=%s",
+        platform_str, has_gpu, gpu_type, nvidia, whisper_cuda, torch_cuda,
+        ram_gb if ram_gb is not None else 0, tier,
     )
     return {
         "platform": platform_str,
         "has_gpu": has_gpu,
         "gpu_type": gpu_type,
+        "nvidia_detected": nvidia,
+        "whisper_cuda_available": whisper_cuda,
+        "torch_cuda_available": torch_cuda,
         "ram_gb": ram_gb,
         "recommended_tier": tier,
     }

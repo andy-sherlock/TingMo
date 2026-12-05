@@ -339,7 +339,7 @@ def test_worker_reports_the_downloaded_file(monkeypatch, tmp_path):
     monkeypatch.setattr(worker, "stderr_progress", lambda *a, **k: None)
     monkeypatch.setattr("backend.core.video_downloader.is_ytdlp_available", lambda: True)
     monkeypatch.setattr("backend.core.video_downloader.download_video",
-                        lambda url, d, progress_callback=None: (str(downloaded), None))
+                        lambda url, d, **kwargs: (str(downloaded), None))
     monkeypatch.setattr(worker, "_require_url_audio_asset", lambda *a, **k: None)
     config = {"source_url": "https://example.com/watch?v=1"}
 
@@ -403,18 +403,18 @@ def test_restoring_from_the_record_keeps_the_address(jobs, video):
     assert restored.get("source_path") == str(video), "四条恢复路径共用这一个函数"
 
 
-# ── ⑦.5 R1（用户定）：成品照旧存在原视频旁边（从记录里唯一的地址现算）────
+# ── 第三波：新任务统一输出路径，保留旧任务定位 ──
 
 from backend.output_artifacts import saved_output_paths  # noqa: E402
 
 
-def test_outputs_go_next_to_the_users_own_video(tmp_path, video):
+def test_local_outputs_follow_the_configured_save_folder(tmp_path, video):
     job_dir = tmp_path / "jobs" / "j1"
     job_dir.mkdir(parents=True)
     srt = job_dir / "旅行.srt"
     dest = saved_output_paths({"savePath": str(tmp_path / "saved")}, {"srt": srt}, "srt",
                               source_path=str(video), job_dir=job_dir)
-    assert dest == {"srt": video.parent / "旅行.srt"}
+    assert dest == {"srt": tmp_path / "saved" / "旅行.srt"}
 
 
 def test_outputs_of_videos_kept_in_the_job_folder_go_to_the_save_path(tmp_path):
@@ -429,7 +429,7 @@ def test_outputs_of_videos_kept_in_the_job_folder_go_to_the_save_path(tmp_path):
     assert dest == {"srt": tmp_path / "saved" / "x.srt"}, "老记录残留的 source_dir 不再读"
 
 
-def test_worker_delivers_next_to_the_users_video(tmp_path, video):
+def test_worker_delivers_local_outputs_to_the_configured_folder(tmp_path, video):
     from backend import worker
     job_dir = tmp_path / "jobs" / "j3"
     job_dir.mkdir(parents=True)
@@ -437,10 +437,10 @@ def test_worker_delivers_next_to_the_users_video(tmp_path, video):
     srt.write_text("1\n00:00:00,000 --> 00:00:01,000\n你好\n", encoding="utf-8")
     plan = worker._delivery_plan(job_dir, {"video_path": str(video), "savePath": str(tmp_path / "saved")},
                                  "srt", str(srt), None)
-    assert [Path(target).parent for _source, target in plan] == [video.parent]
+    assert [Path(target).parent for _source, target in plan] == [tmp_path / "saved"]
 
 
-def test_show_in_folder_points_next_to_the_users_video(jobs, video):
+def test_legacy_show_in_folder_points_next_to_the_users_video(jobs, video):
     job_id = _submit_path(video)["id"]
     job_dir = main.JOBS_DIR / job_id
     target = main._saved_output_target(

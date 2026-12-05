@@ -26,7 +26,9 @@ def test_video_and_audio_downloads_explicitly_enable_node(monkeypatch, tmp_path)
     downloader = MagicMock()
     youtube_dl.return_value.__enter__.return_value = downloader
     downloader.extract_info.return_value = {"title": "test", "ext": "mp4"}
-    downloader.prepare_filename.return_value = str(tmp_path / "stream.mp4")
+    stream = tmp_path / "stream.mp4"
+    stream.write_bytes(b"stream")
+    downloader.prepare_filename.return_value = str(stream)
 
     fake_yt_dlp = types.ModuleType("yt_dlp")
     fake_yt_dlp.YoutubeDL = youtube_dl

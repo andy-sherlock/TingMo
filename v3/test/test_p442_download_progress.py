@@ -174,7 +174,7 @@ def test_worker_detail_keeps_the_percent_visible_through_the_whole_chain(monkeyp
         {"status": "downloading", "downloaded_bytes": 700, "total_bytes": 1000},
     ]
 
-    def _fake_download(url, output_dir, progress_callback=None):
+    def _fake_download(url, output_dir, progress_callback=None, **kwargs):
         hook = _make_progress_hook(progress_callback, kind="video")
         for event in events:
             hook(event)

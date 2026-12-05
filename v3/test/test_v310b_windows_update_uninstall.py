@@ -1,0 +1,81 @@
+"""Installation and uninstall entry-point contracts that can run on Mac."""
+
+import importlib.util
+import json
+from pathlib import Path
+import tomllib
+
+
+V3 = Path(__file__).resolve().parents[1]
+TAURI = V3 / "src-tauri"
+
+
+def test_nsis_workflow_uses_reviewed_template_and_uninstall_hook():
+    config = json.loads((TAURI / "tauri.bundle.conf.json").read_text())
+    nsis = config["bundle"]["windows"]["nsis"]
+    assert nsis["installMode"] == "currentUser"
+    assert nsis["template"] == "target/tingmo-installer.nsi"
+    hooks = (TAURI / nsis["installerHooks"]).read_text()
+    assert hooks.index("$UpdateMode = 1") < hooks.index("--tingmo-maintenance")
+    assert "SetErrorLevel 1" in hooks and "Quit" in hooks
+    assert "KillProcess" not in hooks
+    windows = json.loads((TAURI / "tauri.windows.conf.json").read_text())
+    assert windows["build"]["beforeBundleCommand"] == "python src-tauri/windows/prepare_installer.py"
+    workflow = (V3.parent / ".github/workflows/build-windows-exe.yml").read_text()
+    assert "npx tauri build --config src-tauri/tauri.bundle.conf.json --bundles nsis" in workflow
+
+
+def test_installer_release_version_stays_at_three_ten():
+    assert json.loads((TAURI / "tauri.conf.json").read_text())["version"] == "3.10.0"
+    assert tomllib.loads((TAURI / "Cargo.toml").read_text())["package"]["version"] == "3.10.0"
+    assert tomllib.loads((V3 / "pyproject.toml").read_text())["project"]["version"] == "3.10"
+
+
+def test_partial_install_has_a_process_guard_before_any_version_registration():
+    files = TAURI / "windows"
+    template = (files / "prepare_installer.py").read_text(encoding="utf-8")
+    hooks = (files / "installer-hooks.nsh").read_text(encoding="utf-8")
+    updater = (TAURI / "src/update.rs").read_text(encoding="utf-8")
+    assert "SetOverwrite try" in hooks
+    assert ".tingmo-install-pending" in hooks
+    assert "!insertmacro TINGMO_CHECK_INSTALL_WRITE" in template
+    assert hooks.index('Delete "$INSTDIR\\.tingmo-install-pending"') < hooks.index('"DisplayVersion" "${VERSION}"')
+    assert '"--tingmo-update-failed"' not in updater
+
+
+def test_uninstall_holds_the_setup_gate_across_the_panel_and_program_removal():
+    files = TAURI / "windows"
+    hooks = (files / "installer-hooks.nsh").read_text(encoding="utf-8")
+    panel = hooks.split("!macro TINGMO_UNINSTALL_PANEL\n", 1)[1].split("!macroend", 1)[0]
+    panel = panel.split("  ${Else}\n", 1)[1]
+    assert panel.index('"InstallLocation"') < panel.index("TINGMO_TAKE_LEASE") < panel.index("--tingmo-maintenance")
+    post = hooks.split("!macro NSIS_HOOK_POSTUNINSTALL\n", 1)[1].split("!macroend", 1)[0]
+    assert "TINGMO_RELEASE_LEASE" in post
+    native = (TAURI / "src/maintenance.rs").read_text(encoding="utf-8")
+    cleanup = native.split("async fn maintenance_cleanup(", 1)[1].split("fn maintenance_finish(", 1)[0]
+    assert cleanup.index("wait_exclusive_instance") < cleanup.index("require_closed_processes") < cleanup.index("uninstall::cleanup")
+
+
+def test_windows_bundle_inventory_receives_an_isolated_install_and_user(tmp_path, monkeypatch):
+    script = V3 / "scripts/check_bundled_backend.py"
+    spec = importlib.util.spec_from_file_location("check_tingmo_bundle", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    install = tmp_path / "听墨 安装"
+    install.mkdir()
+    backend = install / "backend-dist/tingmo-backend.exe"
+    home = tmp_path / "隔离用户"
+    env = {"USERPROFILE": str(home), "APPDATA": str(home / "AppData/Roaming")}
+    inventory = dict(schema_version=1, current_output=None, output_dirs=[], protected_cache_paths=[],
+                     unresolved=[], cleanup_targets=[])
+
+    def run(args, *, cwd, env, capture_output, timeout):
+        assert args == [backend, "--uninstall-inventory"]
+        assert cwd == install
+        assert env["VSUB_INSTALL_DIR"] == str(install)
+        assert env["USERPROFILE"] == str(home)
+        assert env["APPDATA"] == str(home / "AppData/Roaming")
+        return module.subprocess.CompletedProcess(args, 0, json.dumps(inventory).encode(), b"")
+
+    monkeypatch.setattr(module.subprocess, "run", run)
+    module.check_uninstall_inventory(backend, install, env)

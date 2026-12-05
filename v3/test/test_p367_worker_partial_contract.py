@@ -330,7 +330,7 @@ def test_new_url_task_still_downloads_and_missing_partial_file_falls_back(monkey
     monkeypatch.setattr("backend.core.video_downloader.is_ytdlp_available", lambda: True)
     monkeypatch.setattr(
         "backend.core.video_downloader.download_video",
-        lambda url, directory, progress_callback=None: calls.append((url, directory)) or (str(downloaded), None),
+        lambda url, directory, **kwargs: calls.append((url, directory)) or (str(downloaded), None),
     )
     monkeypatch.setattr("backend.core.extractor.has_audio_stream", lambda path: True)
     normal = {"source_url": "https://example.test/v"}
@@ -370,7 +370,7 @@ def test_url_video_without_separate_or_embedded_audio_stops_with_precise_error(m
 
     assert emitted[-1][0] == "error"
     assert "音频下载失败" in emitted[-1][1]["message"]
-    assert "尽量复用" in emitted[-1][1]["message"]
+    assert "校验通过后只补下载音频" in emitted[-1][1]["message"]
     assert emitted[-1][1]["failure_kind"] == "url_audio_missing"
 
 

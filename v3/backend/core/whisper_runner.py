@@ -1,7 +1,6 @@
 """Whisper backend adapter.
 
-Mac Apple Silicon uses mlx-whisper. Other platforms keep faster-whisper so the
-Windows CUDA path stays unchanged.
+Mac Apple Silicon uses mlx-whisper. Other platforms use faster-whisper.
 """
 from __future__ import annotations
 
@@ -13,11 +12,13 @@ import tempfile
 from dataclasses import dataclass
 from contextlib import contextmanager
 
+from backend.core.hardware_detector import probe_whisper_runtime
 from backend.runtime_paths import subprocess_no_window_kwargs
 
 _log = logging.getLogger("whisper_runner")
 
 _LANGUAGE_PROBE_FFMPEG_TIMEOUT = 60
+_faster_cuda_disabled = False
 
 MLX_WHISPER_MODELS = {
     "large-v3-turbo": "mlx-community/whisper-large-v3-turbo",
@@ -267,6 +268,48 @@ class _MlxLanguageProber:
                 pass
 
 
+def faster_whisper_device() -> str:
+    if not _faster_cuda_disabled:
+        runtime = probe_whisper_runtime()
+        if runtime.cuda_available:
+            return "cuda"
+        _log.info("Whisper 使用 CPU：%s", runtime.cuda_error or runtime.cpu_error or "CUDA 运行时不可用")
+    return "cpu"
+
+
+def _whisper_cuda_failed(phase, error):
+    global _faster_cuda_disabled
+    _faster_cuda_disabled = True
+    _log.warning("Whisper CUDA %s失败，改用 CPU 重试：%s", phase, error)
+
+
+def _load_faster_model(model_path, device):
+    from faster_whisper import WhisperModel
+
+    _log.info("Whisper 加载模型 (device=%s)", device)
+    return WhisperModel(model_path, device=device, compute_type="auto")
+
+
+def _faster_probe(model, audio_path, language=None):
+    segments, info = model.transcribe(
+        audio_path, beam_size=5, language=language,
+        condition_on_previous_text=True,
+        log_prob_threshold=-1.0, word_timestamps=False)
+    if language:
+        # 指定语言时 transcribe 不做语言推理，首次解码在迭代器里。
+        next(iter(segments), None)
+    return _faster_info(info)
+
+
+def _faster_info(info):
+    return WhisperInfo(
+        language=getattr(info, "language", None),
+        language_probability=float(getattr(info, "language_probability", 0.0) or 0.0),
+        duration=float(getattr(info, "duration", 0.0) or 0.0),
+        backend="faster",
+    )
+
+
 class _FasterLanguageProber:
     """faster-whisper 探测器：模型只构造一次；截片能力在此一并补齐。
 
@@ -279,30 +322,44 @@ class _FasterLanguageProber:
         self._model = None
 
     def __enter__(self):
-        from faster_whisper import WhisperModel
-        # CI-02：整轮只构造一次。
-        self._model = WhisperModel(
-            resolve_whisper_model_path(self._model_size),
-            device="auto", compute_type="auto")
+        self._model_path = resolve_whisper_model_path(self._model_size)
+        self._device = faster_whisper_device()
+        try:
+            self._model = _load_faster_model(self._model_path, self._device)
+        except Exception as exc:
+            if self._device == "cpu":
+                raise
+            _whisper_cuda_failed("语言采样加载", exc)
+        if self._model is None:
+            self._switch_to_cpu()
         return self
+
+    def _switch_to_cpu(self):
+        self._model = None
+        self._device = "cpu"
+        self._model = _load_faster_model(self._model_path, self._device)
 
     def __exit__(self, *exc):
         self._model = None
         return False
 
+    def probe(self, audio_path, language=None):
+        try:
+            return _faster_probe(self._model, audio_path, language)
+        except Exception as exc:
+            if self._device == "cpu":
+                raise
+            _whisper_cuda_failed("语言推理", exc)
+        self._switch_to_cpu()
+        return _faster_probe(self._model, audio_path, language)
+
     def __call__(self, audio_path, start_s, probe_seconds):
         clip = _create_language_probe_clip(audio_path, probe_seconds, start_s=start_s)
         try:
-            segments_iter, info = self._model.transcribe(
-                clip, beam_size=5, language=None,
-                condition_on_previous_text=True,
-                log_prob_threshold=-1.0, word_timestamps=False)
-            del segments_iter
-            language = getattr(info, "language", None)
-            probability = float(getattr(info, "language_probability", 0.0) or 0.0)
-            if not language:
+            info = self.probe(clip)
+            if not info.language:
                 return None, {}
-            return language, {language: probability}
+            return info.language, {info.language: info.language_probability}
         finally:
             try:
                 os.unlink(clip)
@@ -506,12 +563,9 @@ def transcribe_with_faster_whisper(
     vad_threshold: float = 0.0,
     *, precise: bool = False,
 ) -> tuple[list[WhisperSegment], WhisperInfo]:
-    """Run faster-whisper. This is the unchanged Windows/Linux path."""
+    """Buffer each attempt before handing any segments to the caller."""
     with _whisper_phase(precise, "识别模型加载失败"):
-        from faster_whisper import WhisperModel
-
         model_path = resolve_whisper_model_path(model_size)
-        model = WhisperModel(model_path, device="auto", compute_type="auto")
     vad_kwargs = {}
     if vad_threshold > 0:
         vad_kwargs = {
@@ -522,25 +576,26 @@ def transcribe_with_faster_whisper(
                 "min_silence_duration_ms": 100,
             },
         }
-    segments_iter, info = model.transcribe(
-        audio_path,
-        beam_size=5,
-        language=language,
-        condition_on_previous_text=True,
-        log_prob_threshold=-1.0,
-        word_timestamps=True,
-        **vad_kwargs,
-    )
-    segments = []
-    with _whisper_phase(precise, "在全片识别过程中中断", segments):
-        for seg in segments_iter:
-            segments.append(_normalize_segment(seg))
-    return segments, WhisperInfo(
-        language=getattr(info, "language", None),
-        language_probability=float(getattr(info, "language_probability", 0.0) or 0.0),
-        duration=float(getattr(info, "duration", 0.0) or 0.0),
-        backend="faster",
-    )
+    def run(device):
+        with _whisper_phase(precise, "识别模型加载失败"):
+            model = _load_faster_model(model_path, device)
+        segments = []
+        with _whisper_phase(precise, "在全片识别过程中中断", segments):
+            segments_iter, info = model.transcribe(
+                audio_path, beam_size=5, language=language,
+                condition_on_previous_text=True, log_prob_threshold=-1.0,
+                word_timestamps=True, **vad_kwargs)
+            for seg in segments_iter:
+                segments.append(_normalize_segment(seg))
+        return segments, _faster_info(info)
+
+    if faster_whisper_device() == "cuda":
+        try:
+            return run("cuda")
+        except Exception as exc:
+            _whisper_cuda_failed("全片识别", exc.__cause__ or exc)
+    # 离开异常处理后再重跑，失败的迭代器、模型和已产出的字幕一起释放。
+    return run("cpu")
 
 
 def _create_language_probe_clip(
@@ -671,28 +726,8 @@ def detect_language_with_faster_whisper(
     language: str | None,
 ) -> WhisperInfo:
     """Detect language with faster-whisper without consuming all segments."""
-    from faster_whisper import WhisperModel
-
-    model_path = resolve_whisper_model_path(model_size)
-    model = WhisperModel(model_path, device="auto", compute_type="auto")
-    try:
-        segments_iter, info = model.transcribe(
-            audio_path,
-            beam_size=5,
-            language=language,
-            condition_on_previous_text=True,
-            log_prob_threshold=-1.0,
-            word_timestamps=False,
-        )
-        del segments_iter
-        return WhisperInfo(
-            language=getattr(info, "language", None),
-            language_probability=float(getattr(info, "language_probability", 0.0) or 0.0),
-            duration=float(getattr(info, "duration", 0.0) or 0.0),
-            backend="faster",
-        )
-    finally:
-        del model
+    with _FasterLanguageProber(model_size) as prober:
+        return prober.probe(audio_path, language)
 
 
 def detect_language_with_whisper(

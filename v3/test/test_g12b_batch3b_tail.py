@@ -190,7 +190,7 @@ def _frontend_payload(**changes):
     style = {"font": cm.DEFAULT_CONFIG["style"]["font"], "size": 72, "color": "white",
              "outlineColor": "black", "outlineWidth": 2, "bgColor": "transparent"}
     payload = {"model": "large-v2", "apiKeys": [], "style": style,
-               "outputMode": "burn", "subtitles": "no", "savePath": "~/Downloads/TingMo",
+               "outputMode": "burn", "subtitles": "no", "savePath": "",
                "transcriptionTier": "standard"}
     style_changes = changes.pop("style", {})
     payload.update(changes)
@@ -353,8 +353,11 @@ def _frontend_defaults():
         ["node", "-e", f"const DEFAULT_MODEL={json.dumps(model)};"
                        f"process.stdout.write(JSON.stringify({block}))"],
         text=True, capture_output=True, check=True)
-    saved_keys = re.findall(r"(\w+):State\.settings\.\w+",
-                            re.search(r"function saveConfig\(\)\{\n  const cfg=\{(.*?)\};", html).group(1))
+    saved_keys_match = re.search(
+        r"function saveConfig\(\)\{\s+const \{([^}]+)\}=State.settings;", html,
+    )
+    assert saved_keys_match
+    saved_keys = [key.strip() for key in saved_keys_match.group(1).split(",")]
     return json.loads(out.stdout), saved_keys
 
 
@@ -595,21 +598,25 @@ console.log(JSON.stringify({escWhileClosed,opened,clickInside,backdrop,button,es
 
 def test_t3_5_startup_restores_jobs_even_if_preview_throws():
     """合同增量 13：页面启动时预览出错，正在跑的任务照样恢复，并在控制台报错。"""
-    body = re.search(r"document\.addEventListener\('DOMContentLoaded',async\(\)=>\{\n(.*?)\n\}\);",
-                     _HTML, re.S).group(1)
+    init = _HTML.split("// ============ Init ============", 1)[1].split("</script>", 1)[0]
     data = _run_node(r"""
 const calls=[],errors=[];console.error=(...a)=>errors.push(a.map(String).join(' '));
-const $=()=>null;
-function mountSettingsDrawer(){} function syncOutputModeUI(){} function loadConfig(){}
-function updateBackendLists(){} function buildModelSlider(){}
+const $=()=>({close(){}});
+const sbtn={toggleAttribute(){},setAttribute(){}};
+const desktopInvoke=null, configNeedsSave=false, document={addEventListener(){}};
+let startupSettingsBaseline={},_backendReachable;
+const envNeedsPrepare=()=>false,envRuntimeBlocked=()=>false;
+const renderEnv=()=>{},getSimulateParam=()=>'',checkLicenseStatus=async()=>{};
+const updateBackendLists=()=>{},rebuildDynamicWidgets=()=>{};
 function updatePreview(){throw new Error('preview boom')}
+function renderSettingsToDOM(){updatePreview()}
+async function loadConfig(){syncUI();startupSettingsBaseline=null}
+async function loadActualOutputDirectory(){}
 async function fetchModelStatus(){}
 async function restoreActiveJobsAtStartup(){calls.push('restore')}
-fetch=()=>Promise.resolve({ok:false,json:async()=>({})});
-(async()=>{
-""" + body + r"""
-})().then(()=>console.log(JSON.stringify({calls,errors})),
-          e=>console.log(JSON.stringify({calls,errors,crashed:String(e)})));
+const fetchWithTimeout=async()=>({ok:true,json:async()=>({ok:true,version:'3.10',startup:'complete',environment:{}})});
+""" + _js_function("syncUI") + init + r"""
+pollStartup().then(()=>setImmediate(()=>console.log(JSON.stringify({calls,errors}))));
 """)
     assert data["calls"] == ["restore"], data
     assert any("preview boom" in e for e in data["errors"]), "预览出错必须在控制台看得见"

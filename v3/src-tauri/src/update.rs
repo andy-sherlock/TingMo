@@ -1,0 +1,762 @@
+use serde::Serialize;
+
+#[derive(Clone, Serialize)]
+pub(crate) struct Status {
+    pub(crate) phase: &'static str,
+    pub(crate) message: Option<String>,
+}
+
+impl Status {
+    fn phase(phase: &'static str) -> Self {
+        Self {
+            phase,
+            message: None,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Updates {
+    #[cfg(windows)]
+    inner: std::sync::Arc<std::sync::Mutex<windows::State>>,
+}
+
+impl Updates {
+    pub(crate) fn status(&self, retry: bool) -> Status {
+        #[cfg(windows)]
+        return windows::status(self, retry);
+        #[cfg(not(windows))]
+        {
+            let _ = retry;
+            Status::phase("disabled")
+        }
+    }
+
+    pub(crate) fn checked_package(&self) -> Result<Package, String> {
+        #[cfg(windows)]
+        return windows::checked_package(self);
+        #[cfg(not(windows))]
+        Err("此系统暂未配置听墨更新。".into())
+    }
+}
+
+pub(crate) struct Package {
+    #[cfg(any(windows, test))]
+    path: std::path::PathBuf,
+    #[cfg(any(windows, test))]
+    sha256: String,
+}
+
+impl Package {
+    pub(crate) fn launch(&self) -> Result<(), String> {
+        #[cfg(windows)]
+        return windows::launch(self);
+        #[cfg(not(windows))]
+        Err("此系统暂未配置听墨更新。".into())
+    }
+}
+
+#[cfg(any(windows, test))]
+mod cache {
+    use super::Package;
+    use sha2::{Digest, Sha256};
+    use std::{
+        fs,
+        io::{self, Read},
+        path::Path,
+    };
+    use url::Url;
+
+    pub(super) const MAX_PACKAGE: u64 = 2 * 1024 * 1024 * 1024;
+
+    pub(super) struct Source {
+        pub(super) url: Url,
+        pub(super) sha256: String,
+    }
+
+    pub(super) fn valid_digest(value: &str) -> bool {
+        value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }
+
+    impl Source {
+        pub(super) fn parse(address: &str, sha256: &str) -> Result<Self, String> {
+            let url = Url::parse(address).map_err(|_| "测试更新源地址无效。")?;
+            if url.scheme() != "http"
+                || url.host_str() != Some("127.0.0.1")
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.fragment().is_some()
+            {
+                return Err("测试更新源必须是本机 127.0.0.1 的 HTTP 地址。".into());
+            }
+            if !valid_digest(sha256) {
+                return Err("测试更新源缺少预先指定的 SHA-256 校验值。".into());
+            }
+            Ok(Self {
+                url,
+                sha256: sha256.to_ascii_lowercase(),
+            })
+        }
+    }
+
+    pub(super) fn digest(value: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(value))
+    }
+
+    pub(super) fn is_redirect(metadata: &fs::Metadata) -> bool {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            // Junctions and other reparse points can change the actual target.
+            if metadata.file_attributes() & 0x400 != 0 {
+                return true;
+            }
+        }
+        metadata.file_type().is_symlink()
+    }
+
+    pub(super) fn verified_file(path: &Path, expected: &str) -> io::Result<Option<fs::File>> {
+        let metadata = fs::symlink_metadata(path)?;
+        if !metadata.is_file() || is_redirect(&metadata) || metadata.len() > MAX_PACKAGE {
+            return Ok(None);
+        }
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(1).custom_flags(0x00200000);
+        }
+        let mut file = options.open(path)?;
+        if is_redirect(&file.metadata()?) {
+            return Ok(None);
+        }
+        let mut input = (&mut file).take(MAX_PACKAGE + 1);
+        let mut magic = [0u8; 2];
+        if input.read_exact(&mut magic).is_err() || magic != *b"MZ" {
+            return Ok(None);
+        }
+        let mut hash = Sha256::new();
+        hash.update(magic);
+        io::copy(&mut input, &mut hash)?;
+        Ok((input.limit() != 0 && format!("{:x}", hash.finalize()) == expected).then_some(file))
+    }
+
+    pub(super) fn verify(path: &Path, expected: &str) -> bool {
+        verified_file(path, expected).is_ok_and(|file| file.is_some())
+    }
+
+    pub(super) fn prepare(
+        source: &Source,
+        dir: &Path,
+        partial: &Path,
+        download: impl FnOnce(&Url, &Path) -> Result<bool, String>,
+    ) -> Result<Option<Package>, String> {
+        let path = dir.join(format!("{}.exe", source.sha256));
+        let package = Package {
+            path,
+            sha256: source.sha256.clone(),
+        };
+        if verify(&package.path, &package.sha256) {
+            return Ok(Some(package));
+        }
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(partial)
+            .map_err(|_| "无法创建临时更新文件。")?;
+        let result = (|| {
+            if !download(&source.url, partial)? {
+                return Ok(None);
+            }
+            if !verify(partial, &package.sha256) {
+                return Err("安装包校验失败，已保留当前版本。".into());
+            }
+            fs::rename(partial, &package.path).map_err(|_| "无法保存已校验的安装包。")?;
+            Ok(Some(package))
+        })();
+        let _ = fs::remove_file(partial);
+        result
+    }
+
+    pub(super) fn finish_install(
+        mut install: impl FnMut() -> Result<bool, String>,
+        mut retry: impl FnMut() -> bool,
+        reopen: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        loop {
+            if install()? {
+                return reopen();
+            }
+            if !retry() {
+                return Ok(());
+            }
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn install_pending(install: &std::path::Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(install.join(".tingmo-install-pending")) {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(any(windows, test))]
+fn install_committed(desktop: &std::path::Path, exited_successfully: bool) -> bool {
+    exited_successfully
+        && desktop.is_file()
+        && desktop
+            .parent()
+            .is_some_and(|install| matches!(install_pending(install), Ok(false)))
+}
+
+#[cfg(windows)]
+pub(crate) fn setup_lease_held(install: &std::path::Path) -> std::io::Result<bool> {
+    use std::os::windows::fs::OpenOptionsExt;
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .custom_flags(0x00200000)
+        .open(install.join(".tingmo-setup.lock"))
+    {
+        Ok(_) => Ok(false),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) if err.raw_os_error() == Some(32) => Ok(true),
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn check_desktop_installation() -> Result<(), String> {
+    let desktop = std::env::current_exe().map_err(|_| "无法定位当前安装。")?;
+    let install = desktop.parent().ok_or("无法定位当前安装。")?;
+    if !matches!(setup_lease_held(install), Ok(false)) {
+        return Err("听墨正在安装或卸载。请在安装窗口结束后重新打开。".into());
+    }
+    if !matches!(install_pending(install), Ok(false)) {
+        return Err("程序文件尚未安装完整。请重新运行已保留的安装包，完成后再打开听墨。".into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::{cache, install_committed, setup_lease_held, Package, Status, Updates};
+    use serde::Deserialize;
+    use std::{
+        env,
+        ffi::OsString,
+        fs, io,
+        os::windows::process::CommandExt,
+        path::{Path, PathBuf},
+        process::{Command, Stdio},
+        thread,
+        time::Duration,
+    };
+
+    const SOURCE_FILE: &str = "tingmo-test-update.json";
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SourceConfig {
+        url: String,
+        sha256: String,
+    }
+
+    pub(super) struct State {
+        status: Status,
+        package: Option<Package>,
+        started: bool,
+    }
+
+    impl Default for State {
+        fn default() -> Self {
+            Self {
+                status: Status::phase("disabled"),
+                package: None,
+                started: false,
+            }
+        }
+    }
+
+    pub(super) fn status(updates: &Updates, retry: bool) -> Status {
+        let mut state = updates.inner.lock().expect("update state mutex poisoned");
+        if !state.started || (retry && matches!(state.status.phase, "disabled" | "failed" | "none"))
+        {
+            state.started = true;
+            state.package = None;
+            state.status = Status::phase("checking");
+            let updates = updates.clone();
+            thread::spawn(move || check(updates));
+        }
+        state.status.clone()
+    }
+
+    fn cache_dir(desktop: &Path) -> Result<PathBuf, String> {
+        let local = env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute() && dir.is_dir())
+            .ok_or("无法定位当前 Windows 用户的更新缓存。")?;
+        let name = cache::digest(desktop.to_string_lossy().to_lowercase().as_bytes());
+        let mut directory = local;
+        for part in ["TingMo-test-updates", &name] {
+            directory.push(part);
+            match fs::create_dir(&directory) {
+                Ok(()) => {}
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(_) => return Err("无法创建听墨更新缓存。".into()),
+            }
+            let metadata =
+                fs::symlink_metadata(&directory).map_err(|_| "无法检查听墨更新缓存。")?;
+            if !metadata.is_dir() || cache::is_redirect(&metadata) {
+                return Err("听墨更新缓存指向其他位置。".into());
+            }
+        }
+        Ok(directory)
+    }
+
+    fn configured_source(desktop: &Path) -> Result<Option<cache::Source>, String> {
+        let install = desktop.parent().ok_or("无法定位当前安装。")?;
+        let file = install.join(SOURCE_FILE);
+        let metadata = match fs::symlink_metadata(&file) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err("无法读取测试更新源配置。".into()),
+        };
+        if !metadata.is_file() || cache::is_redirect(&metadata) || metadata.len() > 8192 {
+            return Err("测试更新源配置文件无效。".into());
+        }
+        let bytes = fs::read(file).map_err(|_| "无法读取测试更新源配置。")?;
+        let cfg: SourceConfig =
+            serde_json::from_slice(&bytes).map_err(|_| "测试更新源配置格式无效。")?;
+        cache::Source::parse(&cfg.url, &cfg.sha256).map(Some)
+    }
+
+    fn check(updates: Updates) {
+        let result = (|| {
+            let desktop = env::current_exe().map_err(|_| "无法定位当前安装。")?;
+            let Some(source) = configured_source(&desktop)? else {
+                return Ok(("disabled", None));
+            };
+            let dir = cache_dir(&desktop)?;
+            if dir.join(format!("{}.applied", source.sha256)).is_file() {
+                return Ok(("none", None));
+            }
+            let nonce = crate::desktop_token().map_err(|_| "无法准备更新下载。")?;
+            let partial = dir.join(format!("{nonce}.partial"));
+            cache::prepare(&source, &dir, &partial, |address, file| {
+                updates
+                    .inner
+                    .lock()
+                    .expect("update state mutex poisoned")
+                    .status = Status::phase("downloading");
+                download(address, file)
+            })
+            .map(|package| ("none", package))
+        })();
+        let mut state = updates.inner.lock().expect("update state mutex poisoned");
+        state.status = match result {
+            Ok((_, Some(package))) => {
+                state.package = Some(package);
+                Status::phase("ready")
+            }
+            Ok((phase, None)) => Status::phase(phase),
+            Err(message) => Status {
+                phase: "failed",
+                message: Some(message),
+            },
+        };
+    }
+
+    fn download(address: &url::Url, file: &Path) -> Result<bool, String> {
+        let curl = crate::windows_system32().join("curl.exe");
+        let result = Command::new(curl)
+            .args([
+                "-q",
+                "--silent",
+                "--show-error",
+                "--noproxy",
+                "*",
+                "--proto",
+                "=http",
+                "--connect-timeout",
+                "5",
+                "--max-time",
+                "480",
+                "--max-filesize",
+            ])
+            .arg(cache::MAX_PACKAGE.to_string())
+            .args(["--write-out", "%{http_code}", "--output"])
+            .arg(file)
+            .arg("--")
+            .arg(address.as_str())
+            .creation_flags(0x08000000)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|_| "无法打开系统下载工具。")?;
+        if !result.status.success() {
+            return Err("无法从本机测试源下载更新，请检查测试源或可用磁盘空间。".into());
+        }
+        match result.stdout.as_slice() {
+            b"200" => Ok(true),
+            b"204" | b"404" => Ok(false),
+            _ => Err("测试更新源返回异常响应。".into()),
+        }
+    }
+
+    pub(super) fn checked_package(updates: &Updates) -> Result<Package, String> {
+        let package = {
+            let state = updates.inner.lock().expect("update state mutex poisoned");
+            let package = state.package.as_ref().ok_or("更新安装包尚未准备好。")?;
+            Package {
+                path: package.path.clone(),
+                sha256: package.sha256.clone(),
+            }
+        };
+        let expected = env::current_exe()
+            .ok()
+            .and_then(|desktop| configured_source(&desktop).ok().flatten());
+        if !expected.is_some_and(|source| source.sha256 == package.sha256)
+            || !cache::verify(&package.path, &package.sha256)
+        {
+            let mut state = updates.inner.lock().expect("update state mutex poisoned");
+            state.package = None;
+            let message = "测试源配置已变化，或安装包校验失败。请重新检查更新。".to_string();
+            state.status = Status {
+                phase: "failed",
+                message: Some(message.clone()),
+            };
+            return Err(message);
+        }
+        Ok(package)
+    }
+
+    pub(super) fn launch(package: &Package) -> Result<(), String> {
+        let desktop = env::current_exe().map_err(|_| "无法定位当前安装。")?;
+        let install = desktop.parent().ok_or("无法定位当前安装。")?;
+        if !matches!(setup_lease_held(install), Ok(false)) {
+            return Err("请先结束正在进行的安装或卸载，再更新听墨。".into());
+        }
+        let cache = package.path.parent().ok_or("无法定位更新缓存。")?;
+        let nonce = crate::desktop_token().map_err(|_| "无法准备更新程序。")?;
+        let runner = cache.join(format!("runner-{nonce}.exe"));
+        let copy = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&runner)
+            .and_then(|mut output| io::copy(&mut fs::File::open(&desktop)?, &mut output));
+        if copy.is_err() {
+            let _ = fs::remove_file(&runner);
+            return Err("无法准备独立更新程序。".into());
+        }
+        match Command::new(&runner)
+            .arg("--tingmo-apply-update")
+            .arg(&desktop)
+            .arg(&package.path)
+            .arg(&package.sha256)
+            .current_dir(cache)
+            .stdin(Stdio::null())
+            .spawn()
+        {
+            Ok(_) => Ok(()),
+            Err(_) => {
+                let _ = fs::remove_file(runner);
+                Err("无法启动独立更新程序。".into())
+            }
+        }
+    }
+
+    pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
+        let [desktop, file, sha256] = args else {
+            return Err("更新参数有误。".into());
+        };
+        let desktop = Path::new(desktop);
+        let install = desktop
+            .parent()
+            .filter(|path| path.is_absolute())
+            .ok_or("安装位置无效。")?;
+        let sha256 = sha256
+            .to_str()
+            .filter(|sha| cache::valid_digest(sha))
+            .ok_or("安装包校验值无效。")?;
+        let dir = cache_dir(desktop)?;
+        let file = Path::new(file);
+        if !desktop
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("TingMo.exe"))
+            || file != dir.join(format!("{sha256}.exe")).as_path()
+        {
+            return Err("无法核对安装程序的位置。".into());
+        }
+        let lock = crate::wait_exclusive_instance(Duration::from_secs(30))
+            .map_err(|_| "无法确认听墨和后台已退出。请退出听墨后再试。")?;
+        cache::finish_install(
+            || {
+                let _verified = cache::verified_file(file, sha256)
+                    .ok()
+                    .flatten()
+                    .ok_or("已保留的安装包无法通过校验。请使用已校验的完整安装包修复听墨。")?;
+                if !matches!(setup_lease_held(install), Ok(false)) {
+                    return Ok(false);
+                }
+                let mut directory = OsString::from("/D=");
+                directory.push(install);
+                let status = Command::new(file)
+                    .args(["/P", "/UPDATE"])
+                    .raw_arg(directory)
+                    .current_dir(&dir)
+                    .stdin(Stdio::null())
+                    .status();
+                Ok(install_committed(
+                    desktop,
+                    status.is_ok_and(|status| status.success()),
+                ))
+            },
+            || {
+                let message = format!("更新未完成。请检查安装目录是否可写，再点“重试”。\n安装包已保留，关闭后也可重新运行它。\n{}", file.display());
+                message_box("听墨更新", &message, 0x15) == 4
+            },
+            || {
+                drop(lock);
+                let _ = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(dir.join(format!("{sha256}.applied")));
+                Command::new(desktop)
+                    .arg("--tingmo-update-succeeded")
+                    .current_dir(install)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|_| {
+                        "无法重新打开听墨。请从安装位置打开听墨，或重新运行安装包。".into()
+                    })
+            },
+        )
+    }
+
+    pub(super) fn message_box(title: &str, text: &str, style: u32) -> i32 {
+        let message: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        let caption: Vec<u16> = title.encode_utf16().chain([0]).collect();
+        #[link(name = "user32")]
+        extern "system" {
+            fn MessageBoxW(
+                hwnd: *mut std::ffi::c_void,
+                text: *const u16,
+                title: *const u16,
+                style: u32,
+            ) -> i32;
+        }
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                message.as_ptr(),
+                caption.as_ptr(),
+                style,
+            )
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn run_helper(args: &[std::ffi::OsString]) {
+    if let Err(error) = windows::run(args) {
+        windows::message_box("听墨更新", &error, 0x10);
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn show_setup_message(message: &str) {
+    windows::message_box("听墨安装", message, 0x10);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cache;
+    use std::{cell::Cell, fs, path::PathBuf};
+
+    const SAMPLE: &[u8] = b"MZfake TingMo 3.10.0 installer";
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("tingmo-update-{}", crate::desktop_token().unwrap()));
+            fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn source() -> cache::Source {
+        cache::Source::parse(
+            "http://127.0.0.1:19881/same-version-setup.exe",
+            &cache::digest(SAMPLE),
+        )
+        .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn setup_lease_blocks_opening_until_the_handle_closes() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let temp = Fixture::new();
+        assert!(!super::setup_lease_held(&temp.0).unwrap());
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .open(temp.0.join(".tingmo-setup.lock"))
+            .unwrap();
+        assert!(super::setup_lease_held(&temp.0).unwrap());
+        drop(lock);
+        assert!(!super::setup_lease_held(&temp.0).unwrap());
+    }
+
+    #[test]
+    fn verifies_download_then_reuses_it_and_recovers_from_a_bad_cache() {
+        let temp = Fixture::new();
+        let source = source();
+        let partial = temp.0.join("download.partial");
+        let fetches = Cell::new(0);
+        let download = |_: &url::Url, file: &std::path::Path| {
+            fetches.set(fetches.get() + 1);
+            fs::write(file, SAMPLE).unwrap();
+            Ok(true)
+        };
+        let first = cache::prepare(&source, &temp.0, &partial, download)
+            .unwrap()
+            .unwrap();
+        let reused = cache::prepare(&source, &temp.0, &partial, download)
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.path, reused.path);
+        assert_eq!(fetches.get(), 1);
+        fs::write(&first.path, b"MZcorrupted").unwrap();
+        let recovered = cache::prepare(&source, &temp.0, &partial, download)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fetches.get(), 2);
+        assert!(cache::verify(&recovered.path, &source.sha256));
+        assert!(!partial.exists());
+    }
+
+    #[test]
+    fn no_package_or_bad_download_never_becomes_ready() {
+        let temp = Fixture::new();
+        let source = source();
+        let partial = temp.0.join("download.partial");
+        assert!(cache::prepare(&source, &temp.0, &partial, |_, _| Ok(false))
+            .unwrap()
+            .is_none());
+        assert!(cache::prepare(&source, &temp.0, &partial, |_, file| {
+            fs::write(file, b"MZinvalid package").unwrap();
+            Ok(true)
+        })
+        .is_err());
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn test_source_requires_loopback_and_a_pinned_checksum() {
+        for bad in [
+            "file:///private/tmp/tingmo.exe",
+            "https://example.invalid/asset",
+            "http://127.0.0.1@example.invalid/setup.exe",
+            "http://user:pass@127.0.0.1/setup.exe",
+            "http://127.0.0.1/setup.exe#fragment",
+        ] {
+            assert!(cache::Source::parse(bad, &cache::digest(SAMPLE)).is_err());
+        }
+        assert!(cache::Source::parse("http://127.0.0.1:19881/setup.exe", "invalid").is_err());
+        assert_eq!(source().url.port(), Some(19881));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn partial_setup_keeps_user_data_and_reopens_only_after_successful_retry() {
+        for retry_enabled in [false, true] {
+            let temp = Fixture::new();
+            let install = temp.0.join("模拟 安装");
+            fs::create_dir(&install).unwrap();
+            let desktop = install.join("TingMo.exe");
+            let backend = install.join("tingmo-backend.exe");
+            let pending = install.join(".tingmo-install-pending");
+            fs::write(&desktop, b"old program").unwrap();
+            fs::write(&backend, b"old backend").unwrap();
+            let user_data = [
+                ("TingMo-data/models/weights", "old model"),
+                ("TingMo-data/jobs/stage.json", "saved progress"),
+                ("TingMo-data/成品/字幕.srt", "old output"),
+                ("home/.tingmo/config.json", "old settings"),
+                ("appdata/TingMo/license.json", "fake local license"),
+            ];
+            for (name, bytes) in user_data {
+                let path = temp.0.join(name);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, bytes).unwrap();
+            }
+            let fake_setup = temp.0.join("fake-setup.sh");
+            let setup = r#"
+if test -e "$2"; then
+  printf 'new backend' > "$3" || exit 1
+  rm "$2" || exit 1
+  exit 0
+fi
+: > "$2" || exit 1
+printf 'new program' > "$1" || exit 1
+exit "$4"
+"#;
+            fs::write(&fake_setup, setup).unwrap();
+            let attempts = Cell::new(0);
+            let reopened = Cell::new(false);
+            cache::finish_install(
+                || {
+                    attempts.set(attempts.get() + 1);
+                    let status = std::process::Command::new("/bin/sh")
+                        .arg(&fake_setup)
+                        .arg(&desktop)
+                        .arg(&pending)
+                        .arg(&backend)
+                        // An installer that mistakenly returns zero before commit also must not reopen.
+                        .arg(if retry_enabled { "1" } else { "0" })
+                        .current_dir(&install)
+                        .status()
+                        .map_err(|error| error.to_string())?;
+                    Ok(super::install_committed(&desktop, status.success()))
+                },
+                || {
+                    assert_eq!(fs::read(&desktop).unwrap(), b"new program");
+                    assert_eq!(fs::read(&backend).unwrap(), b"old backend");
+                    assert!(pending.is_file());
+                    assert!(fake_setup.is_file());
+                    retry_enabled && attempts.get() == 1
+                },
+                || {
+                    assert!(super::install_committed(&desktop, true));
+                    assert_eq!(fs::read(&backend).unwrap(), b"new backend");
+                    reopened.set(true);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            for (name, bytes) in user_data {
+                assert_eq!(fs::read_to_string(temp.0.join(name)).unwrap(), bytes);
+            }
+            assert_eq!(attempts.get(), if retry_enabled { 2 } else { 1 });
+            assert_eq!(reopened.get(), retry_enabled);
+            assert_eq!(pending.exists(), !retry_enabled);
+        }
+    }
+}

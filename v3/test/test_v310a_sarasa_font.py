@@ -131,9 +131,9 @@ const syncUI = () => {};
 const updateSavePathDisplay = () => {};
 let local, remote;
 const localStorage = {getItem: () => JSON.stringify(local)};
-const fetch = async () => {
+const fetchWithTimeout = async () => {
   if (remote === null) throw new Error('offline');
-  return {json: async () => remote};
+  return {ok: true, json: async () => remote};
 };
 async function check(font) {
   const localStyle = {size: 48, color: 'yellow', font};
@@ -141,14 +141,13 @@ async function check(font) {
   State.settings = {style: {font: DEFAULT_SUBTITLE_FONT, size: 72}};
   local = {style: localStyle};
   remote = null;
-  loadConfig();
+  loadLocalConfig();
   assert.deepEqual(State.settings.style, {...localStyle, font: 'Sarasa UI SC'});
-  await new Promise(resolve => setImmediate(resolve));
+  await assert.rejects(loadConfig(), /offline/);
   assert.deepEqual(State.settings.style, {...localStyle, font: 'Sarasa UI SC'});
 
   remote = {model: 'large-v2', style: remoteStyle};
-  loadConfig();
-  await new Promise(resolve => setImmediate(resolve));
+  await loadConfig();
   assert.deepEqual(State.settings.style, {...remoteStyle, font: 'Sarasa UI SC'});
 }
 (async () => {

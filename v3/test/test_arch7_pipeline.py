@@ -98,11 +98,14 @@ class TestP173LoadModel(unittest.TestCase):
 
         from backend.core.qwen_asr_runner import _load_qwen_model
         with patch.dict("sys.modules", {"qwen_asr": mock_module}), \
+             patch("backend.core.qwen_asr_runner.torch_cuda_available", return_value=False), \
              patch("backend.model_registry.resolve_model_path",
                    return_value="/local/qwen_asr"):
             result = _load_qwen_model()
         mock_cls.from_pretrained.assert_called_once_with("/local/qwen_asr")
-        self.assertIs(result, mock_model)
+        output = result.transcribe(audio="sample.wav", language="English")
+        mock_model.transcribe.assert_called_once_with(audio="sample.wav", language="English")
+        self.assertIs(output, mock_model.transcribe.return_value)
 
 
 # P168/P251: per-segment timestamp-offset alignment removed — Qwen-ASR text is

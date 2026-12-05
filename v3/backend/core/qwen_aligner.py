@@ -9,13 +9,15 @@ Model time-sharing: call close() to release model after use.
 """
 import logging
 
+from backend.core.hardware_detector import torch_cuda_available
+
 _log = logging.getLogger("qwen_aligner")
 
 # Detect qwen-asr package availability at import time
 try:
     import qwen_asr  # noqa: F401
     _has_qwen_asr_package = True
-except ImportError:
+except Exception:
     _has_qwen_asr_package = False
 
 
@@ -44,8 +46,6 @@ class QwenAligner:
         self._closed = False
 
         try:
-            from qwen_asr import Qwen3ForcedAligner
-
             import torch
 
             if model_id is None:
@@ -54,17 +54,21 @@ class QwenAligner:
                 self._model_id = model_id
 
             if device is None:
-                if torch.cuda.is_available():
+                if torch_cuda_available():
                     device = "cuda"
                 elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
                     device = "mps"
                 else:
                     device = "cpu"
 
-            _log.info("加载 Qwen3-ForcedAligner: %s (device=%s)", model_id, device)
-            self._model = Qwen3ForcedAligner.from_pretrained(model_id)
-            self._model.model.to(device)
-            self._device = device
+            try:
+                self._load_on_device(device)
+            except Exception as exc:
+                if not device.startswith("cuda"):
+                    raise
+                _log.warning("Qwen3-ForcedAligner CUDA 加载失败，改用 CPU：%s", exc)
+            if self._model is None:
+                self._load_on_device("cpu")
             _log.info("Qwen3-ForcedAligner 加载完成")
         except ImportError as e:
             _log.warning("Qwen3-ForcedAligner 不可用: %s", e)
@@ -72,6 +76,16 @@ class QwenAligner:
         except Exception as e:
             _log.warning("Qwen3-ForcedAligner 加载失败: %s", e)
             self._model = None
+
+    def _load_on_device(self, device):
+        from qwen_asr import Qwen3ForcedAligner
+
+        _log.info("加载 Qwen3-ForcedAligner: %s (device=%s)", self._model_id, device)
+        model = Qwen3ForcedAligner.from_pretrained(self._model_id)
+        model.model.to(device)
+        model.device = model.model.device
+        self._model = model
+        self._device = device
 
     def align(self, audio_path: str, text: str, language: str = "zh") -> list[dict]:
         """Align text to audio, returning per-word timestamps.
@@ -103,11 +117,17 @@ class QwenAligner:
         lang_name = _map_language(language)
 
         # Use the official API — no hand-written forward pass, no silent fallback
-        align_results = self._model.align(
-            audio=audio_path,
-            text=text,
-            language=lang_name,
-        )
+        kwargs = {"audio": audio_path, "text": text, "language": lang_name}
+        try:
+            align_results = self._model.align(**kwargs)
+        except Exception as exc:
+            if not self._device.startswith("cuda"):
+                raise
+            _log.warning("Qwen3-ForcedAligner CUDA 对齐失败，改用 CPU 重试：%s", exc)
+            self._model = None
+        if self._model is None:
+            self._load_on_device("cpu")
+            align_results = self._model.align(**kwargs)
 
         # Convert ForcedAlignResult → our dict format
         result = []

@@ -20,6 +20,7 @@ import unicodedata
 from pathlib import Path
 
 from backend.core.checkpoint import UnsafeCachePath, ensure_no_symlink
+from backend.core.hardware_detector import torch_cuda_available
 
 from backend.core.safe_archive import write_json_archive
 from backend.runtime_paths import subprocess_no_window_kwargs
@@ -128,6 +129,42 @@ def qwen_provides_word_timings() -> bool:
     return bool(_USE_MLX)
 
 
+class _TorchQwenRecognizer:
+    """Retain one model across chunks and retry only the failed chunk."""
+
+    def __init__(self, model_path):
+        from qwen_asr import Qwen3ASRModel
+
+        self._load = Qwen3ASRModel.from_pretrained
+        self._path = model_path
+        self._model = self._load(self._path)
+        self._cuda = torch_cuda_available()
+        if self._cuda:
+            try:
+                self._model.model.to("cuda")
+                self._model.device = self._model.model.device
+                _log.info("Qwen3-ASR 使用 CUDA")
+                return
+            except Exception as exc:
+                _log.warning("Qwen3-ASR CUDA 加载失败，改用 CPU：%s", exc)
+            self._reload_on_cpu()
+
+    def _reload_on_cpu(self):
+        self._cuda = False
+        self._model = None
+        self._model = self._load(self._path)
+
+    def transcribe(self, *args, **kwargs):
+        try:
+            return self._model.transcribe(*args, **kwargs)
+        except Exception as exc:
+            if not self._cuda:
+                raise
+            _log.warning("Qwen3-ASR CUDA 推理失败，改用 CPU 重试当前音频：%s", exc)
+        self._reload_on_cpu()
+        return self._model.transcribe(*args, **kwargs)
+
+
 def _load_qwen_model():
     """Load Qwen3-ASR model (MLX or PyTorch depending on platform).
 
@@ -141,9 +178,7 @@ def _load_qwen_model():
         # P515/Z6：交「目录」给识别包，由它按目录加载并缓存。交已加载的对象时，
         # 识别包的分词表一律按默认 repo 名去公共缓存找、找不到就联网。
         return model_path
-    else:
-        from qwen_asr import Qwen3ASRModel
-        return Qwen3ASRModel.from_pretrained(model_path)
+    return _TorchQwenRecognizer(model_path)
 
 
 # Both backends (MLX mlx-qwen3-asr, PyTorch qwen-asr) require full language

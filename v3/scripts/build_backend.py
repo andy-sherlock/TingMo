@@ -1,15 +1,21 @@
 """在目标 Mac 或 Windows 的项目 Python 环境安装 PyInstaller 6 后运行此脚本。"""
 
+import importlib.metadata
 import importlib.util
 import os
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
 
 
 V3 = Path(__file__).resolve().parents[1]
+if __name__ == "__main__":
+    sys.path.insert(0, str(V3))
+from backend.core.hardware_detector import WHISPER_CUDA_DIR, WHISPER_CUDA_DLLS
+
 NAME = "tingmo-backend"
 PACKAGES = (
     "cryptography", "uvicorn", "fastapi", "starlette", "faster_whisper", "ctranslate2",
@@ -18,15 +24,33 @@ PACKAGES = (
     "yt_dlp", "yt_dlp_ejs", "torchaudio", "torch", "modelscope",
 )
 APPLE_PACKAGES = ("mlx", "mlx_whisper", "mlx_qwen3_asr")
+WINDOWS_CUDA_PACKAGES = ("nvidia-cuda-runtime-cu12", "nvidia-cublas-cu12")
+
+
+def windows_cuda_sources():
+    sources = {}
+    for package in WINDOWS_CUDA_PACKAGES:
+        dist = importlib.metadata.distribution(package)
+        for file in dist.files or ():
+            if file.name in WHISPER_CUDA_DLLS:
+                sources[file.name] = Path(dist.locate_file(file))
+            elif file.name.upper().startswith("LICENSE"):
+                sources[f"{package}-{file.name}"] = Path(dist.locate_file(file))
+    for name in WHISPER_CUDA_DLLS:
+        if name not in sources or not sources[name].is_file() or not sources[name].stat().st_size:
+            raise FileNotFoundError(f"当前打包环境缺少 NVIDIA CUDA DLL：{name}")
+    return sources
 
 
 def main():
+    windows = sys.platform == "win32"
     apple_silicon = sys.platform == "darwin" and platform.machine().lower() == "arm64"
     packages = PACKAGES + APPLE_PACKAGES if apple_silicon else PACKAGES
     specs = {name: importlib.util.find_spec(name) for name in ("PyInstaller", *packages)}
     missing = [name for name, spec in specs.items() if spec is None]
     if missing:
         raise SystemExit(f"当前 Python 环境缺少打包依赖：{', '.join(missing)}")
+    cuda_sources = windows_cuda_sources() if windows else {}
 
     tauri = V3 / "src-tauri"
     target = tauri / "target"
@@ -44,6 +68,7 @@ def main():
             "--add-data", f"{V3 / 'frontend'}{os.pathsep}frontend",
             "--add-data", f"{V3 / 'pyproject.toml'}{os.pathsep}.",
             "--hidden-import", "backend.worker", "--hidden-import", "backend.core.sound_map",
+            "--copy-metadata", "torch",
             "--recursive-copy-metadata", "transformers",
         ]
         for name in packages:
@@ -64,11 +89,18 @@ def main():
         subprocess.run(command, cwd=V3, check=True)
 
         built = dist / NAME
-        exe = NAME + (".exe" if sys.platform == "win32" else "")
+        exe = NAME + (".exe" if windows else "")
         required = [exe, "_internal/pyproject.toml", "_internal/frontend/index.html",
                     "_internal/frontend/fonts/SarasaUiSC-Regular.ttf", "_internal/frontend/fonts/LICENSE"]
         if apple_silicon:
             required.extend(["_internal/libmlx.dylib", "_internal/mlx.metallib"])
+        if windows:
+            cuda_dir = built / "_internal" / WHISPER_CUDA_DIR
+            cuda_dir.mkdir()
+            for name, source in cuda_sources.items():
+                shutil.copy2(source, cuda_dir / name)
+            required.append("_internal/ctranslate2/cudnn64_9.dll")
+            required.extend(f"_internal/{WHISPER_CUDA_DIR}/{name}" for name in WHISPER_CUDA_DLLS)
         for relative in required:
             if not (built / relative).is_file():
                 raise FileNotFoundError(f"打包产物缺少 {relative}")

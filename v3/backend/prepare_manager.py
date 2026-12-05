@@ -12,14 +12,21 @@ repair：文件级修复为主方案 —— manifest v2 按 size+sha256 定位�
 """
 from __future__ import annotations
 
+import json
 import logging
+import stat
+import subprocess
+import sys
 import multiprocessing
 import shutil
 import threading
 import time
 from pathlib import Path
+from zipfile import ZipFile
 
 from backend import env_check, model_manager, model_manifest, model_registry
+from backend.core.checkpoint import ensure_no_symlink
+from backend.core.safe_archive import write_json_archive
 
 _log = logging.getLogger("prepare_manager")
 
@@ -94,7 +101,7 @@ def assess_environment(whisper_model_id: str | None = None) -> dict:
     return {"missing": missing, "ready": ready, "unfixable": unfixable}
 
 
-def start_prepare(whisper_model_id: str | None = None) -> dict:
+def start_prepare(whisper_model_id: str | None = None, *, cuda_only=False) -> dict:
     """检测四模型，缺哪个下哪个。幂等：进行中时重复调用不重复入队。"""
     with _MODEL_OP_LOCK:
         if _repair_state.get("repairing"):
@@ -104,7 +111,11 @@ def start_prepare(whisper_model_id: str | None = None) -> dict:
         # 一定为 True（原子落态最后一步才翻），故此处清空不会丢正在进行的修复状态。
         if _repair_state and not _repair_state.get("repairing"):
             _repair_state.clear()
-        assessment = assess_environment(whisper_model_id)
+        assessment = ({"missing": [], "ready": [], "unfixable": []} if cuda_only
+                      else assess_environment(whisper_model_id))
+        cuda = model_registry.cuda_component_status()
+        if cuda.get("available"):
+            assessment["ready" if cuda["ready"] else "missing"].append(model_registry.CUDA_KEY)
         if _prepare["running"]:
             remaining = _prepare["queue"][_prepare["index"]:]
             return {"queued": list(remaining),
@@ -141,8 +152,9 @@ def _run_prepare() -> None:
             except Exception as e:
                 _log.warning("一键准备：%s 下载失败: %s", key, e)
     finally:
-        _prepare["running"] = False
-        _prepare["current"] = None
+        with _MODEL_OP_LOCK:
+            _prepare["current"] = None
+            _prepare["running"] = False
 
 
 def _download_one(key: str) -> None:
@@ -179,8 +191,9 @@ def _download_one(key: str) -> None:
         "speed_updated_at": time.monotonic(),
     })
     stop_event = multiprocessing.Event()
+    target = _download_cuda_runtime if key == model_registry.CUDA_KEY else _download_registry_model
     process = multiprocessing.Process(
-        target=_download_registry_model, args=(key, state, stop_event),
+        target=target, args=(key, state, stop_event),
         daemon=True)
     # P319：先登记再启动，且启动前后各查一次 stop——保证 stop_prepare 总能找到
     # 这个进程来终止它，不会出现"已登记但没人取消"或"没登记就启动"的空档。
@@ -197,6 +210,11 @@ def _download_one(key: str) -> None:
     while process.is_alive():
         time.sleep(_POLL_INTERVAL_S)
     process.join()
+    if key == model_registry.CUDA_KEY:
+        if process.exitcode and not _prepare["stop"]:
+            state["downloading"] = False
+            state["error"] = "显卡组件安装意外中止，请重试。"
+        model_registry.cuda_installation_verified = process.exitcode == 0 and state.get("progress") == 100
 
 
 def _download_registry_model(model_key: str, state: dict,
@@ -234,6 +252,158 @@ def _download_registry_model(model_key: str, state: dict,
         state["error"] = model_manager._friendly_error(str(e))
 
 
+def _extract_cuda_wheel(wheel: Path, packages: Path, stop_event) -> None:
+    from backend.desktop_entry import is_cuda_wheel_package
+
+    with ZipFile(wheel) as archive:
+        members = []
+        for member in archive.infolist():
+            parts = member.filename.rstrip("/").split("/")
+            if (any(p in {"", ".", ".."} for p in parts) or "\\" in member.filename
+                    or ":" in member.filename or stat.S_ISLNK(member.external_attr >> 16)):
+                raise ValueError("显卡包内存在不安全的文件路径。")
+            if is_cuda_wheel_package(parts[0]):
+                members.append(member)
+        if shutil.disk_usage(packages).free < sum(m.file_size for m in members):
+            raise OSError("磁盘空间不足，无法解压显卡包。")
+        for member in members:
+            if stop_event is not None and stop_event.is_set():
+                raise model_manager.DownloadStopped("用户已停止下载")
+            archive.extract(member, packages)
+
+
+def _is_managed_cuda_pack(folder: Path) -> bool:
+    manifest = folder / "manifest.json"
+    if manifest.resolve() != manifest:
+        return False
+    try:
+        info = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (isinstance(info, dict) and type(info.get("schema_version")) is int
+            and info["schema_version"] == 1 and info.get("ready") is True
+            and info.get("compat_tag") == folder.name)
+
+
+def _clean_old_cuda_packs(compat_tag: str) -> None:
+    """只清理有听墨安装记录且未被占用的旧扩展。"""
+    for old in model_registry.old_cuda_packs(compat_tag):
+        try:
+            if _is_managed_cuda_pack(old) and not _cuda_pack_busy(old):
+                shutil.rmtree(old)
+        except (OSError, ValueError, RuntimeError):
+            _log.info("旧显卡包暂时无法清理：%s", old.name)
+
+
+def _cuda_pack_busy(folder: Path) -> bool:
+    if sys.platform != "win32":
+        return False
+    # 用删除权限检查 DLL 是否仍被进程占用，再交给系统执行删除。
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    open_file = kernel.CreateFileW
+    open_file.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                          wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    open_file.restype = wintypes.HANDLE
+    close = kernel.CloseHandle
+    close.argtypes = [wintypes.HANDLE]
+    invalid = ctypes.c_void_p(-1).value
+    for file in (folder / "site-packages").rglob("*"):
+        if file.suffix.lower() not in {".dll", ".pyd"}:
+            continue
+        handle = open_file(str(file), 0x10000, 0, None, 3, 0x80, None)
+        if handle == invalid:
+            return True
+        close(handle)
+    return False
+
+
+def _install_cuda_runtime(state: dict, stop_event) -> None:
+    from backend.desktop_entry import _validated_extension, probe_cuda_runtime
+
+    registry = model_registry
+    root = registry.cuda_runtime_roots()[0]
+    tag = registry.CUDA_TAG
+    target = root / tag
+    download = root / ".downloads" / tag
+    staging = root / (".installing-" + tag)
+    wheel = download / "wheels" / registry.CUDA_WHEEL
+    remote_manifest = download / "manifest.json"
+    ensure_no_symlink(root, target, download.parent, download, staging, wheel.parent, wheel, remote_manifest)
+    if any(path.resolve() != path for path in (root, target, download, staging, wheel.parent, wheel, remote_manifest)):
+        raise ValueError("显卡组件目录指向其他位置。")
+    root.mkdir(parents=True, exist_ok=True)
+    if staging.exists():
+        shutil.rmtree(staging)
+    download.mkdir(parents=True, exist_ok=True)
+    _snapshot_download(registry.CUDA_REPO, download,
+                       allow_patterns=["manifest.json", f"wheels/{registry.CUDA_WHEEL}"],
+                       state=state, expected_bytes=registry.CUDA_DOWNLOAD_ESTIMATE,
+                       stop_event=stop_event)
+    if stop_event is not None and stop_event.is_set():
+        raise model_manager.DownloadStopped("用户已停止下载")
+    manifest = json.loads(remote_manifest.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict) or manifest.get("compatibility_tag") != tag:
+        raise ValueError("下载仓库的显卡包版本与当前软件不匹配。")
+    if model_manifest.sha256_file(wheel) != registry.CUDA_WHEEL_SHA256:
+        # 只移除这一份校验失败的 wheel，保留 SDK 的下载目录。
+        wheel.unlink()
+        raise ValueError("显卡包完整性校验失败，请重试下载。")
+    state["progress"] = 99
+    state["speed_text"] = "正在解压并检查显卡组件"
+    try:
+        packages = staging / "site-packages"
+        packages.mkdir(parents=True)
+        _extract_cuda_wheel(wheel, packages, stop_event)
+        if not write_json_archive(staging / "manifest.json",
+                                  {"schema_version": 1, "ready": True, "compat_tag": tag}):
+            raise OSError("无法写入显卡组件就绪记录。")
+        _validated_extension(staging, tag)
+        if stop_event is not None and stop_event.is_set():
+            raise model_manager.DownloadStopped("用户已停止下载")
+        state["speed_text"] = "正在验证显卡组件能否运行"
+        try:
+            probe_cuda_runtime(staging)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("显卡组件运算检查超时，请检查 NVIDIA 驱动后重试") from exc
+        if stop_event is not None and stop_event.is_set():
+            raise model_manager.DownloadStopped("用户已停止下载")
+        if target.exists():
+            if not _is_managed_cuda_pack(target):
+                try:
+                    target.rmdir()
+                except OSError as exc:
+                    raise OSError("显卡组件目标已有未知文件，请更改数据目录后重试。") from exc
+            else:
+                if _cuda_pack_busy(target):
+                    raise OSError("显卡组件正在使用，请重启听墨后重试。")
+                shutil.rmtree(target)
+        staging.rename(target)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    try:
+        wheel.unlink(missing_ok=True)
+    except OSError:
+        _log.info("已安装，下载缓存暂时无法清理")
+
+
+def _download_cuda_runtime(_key: str, state: dict, stop_event) -> None:
+    try:
+        _install_cuda_runtime(state, stop_event)
+        state["progress"] = 100
+    except model_manager.DownloadStopped:
+        state["cancelled"] = True
+    except Exception as exc:
+        _log.warning("显卡组件安装失败：%s", exc)
+        state["error"] = model_manager._friendly_error(str(exc))
+    finally:
+        state["downloading"] = False
+        state["speed_bytes_per_sec"] = 0
+        state["speed_text"] = ""
+
+
 def stop_prepare() -> dict:
     """停止当前准备下载，保留 partial 供下次续传。"""
     with _prepare_lock:
@@ -256,7 +426,7 @@ def stop_prepare() -> dict:
             if stop_event is not None:
                 stop_event.set()
             process = entry.get("process")
-            if process is not None and process.is_alive():
+            if current != model_registry.CUDA_KEY and process is not None and process.is_alive():
                 process.terminate()
                 process.join(timeout=2)
                 if process.is_alive():
@@ -312,10 +482,25 @@ def get_prepare_status() -> dict:
         total_size += info["size_bytes"]
         done_size += info["size_bytes"] * (info["progress"] / 100.0)
 
+    cuda = model_registry.cuda_component_status()
+    key = model_registry.CUDA_KEY
+    if cuda.get("available") or key in _prepare["queue"]:
+        download = model_manager._download_state(_prepare["states"].get(key))
+        estimate = model_registry.CUDA_DOWNLOAD_ESTIMATE
+        percent = 100 if cuda.get("ready") else download.get("progress", 0)
+        models[key] = {
+            "display_name": "NVIDIA 显卡加速组件",
+            "ready": bool(cuda.get("ready")), "size_bytes": estimate,
+            "progress": percent, "downloading": bool(download.get("downloading")),
+            "speed_text": download.get("speed_text", ""), "error": download.get("error"),
+        }
+        total_size += estimate
+        done_size += estimate * percent / 100
     current = _prepare["current"]
     current_info = models.get(current) if current else None
     return {
         "running": _prepare["running"],
+        "cuda_queued": key in _prepare["queue"],
         "current_item": current_info["display_name"] if current_info else "",
         "item_index": (_prepare["index"] + 1) if _prepare["running"] else 0,
         "total": len(_prepare["queue"]) if _prepare["queue"] else 0,

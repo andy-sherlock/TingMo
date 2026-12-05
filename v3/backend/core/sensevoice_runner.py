@@ -14,6 +14,8 @@ import re
 import tempfile
 import time
 
+from backend.core.hardware_detector import torch_cuda_available
+
 _log = logging.getLogger(__name__)
 
 _TAG_RE = re.compile(r"<\|(\w+)\|>")
@@ -63,7 +65,7 @@ def _run_sensevoice_chunked(audio_path: str, device: str,
         run_stats.update({"mode": "chunked", "planned": len(chunks),
                           "ok": 0, "failed": 0, "failed_ranges": []})
 
-    model = _load_sensevoice_model(device)
+    model = _sensevoice_model_for_device(device)
     if model is None:
         # G11-B 第二轮：模型都没加载起来，计划的块**一块都没跑**。
         # 留下 planned=7/ok=0/failed=0 这笔账是不成立的——那读起来像
@@ -186,6 +188,39 @@ def _load_sensevoice_model(device: str):
     return model
 
 
+class _SenseVoiceCudaFallback:
+    def __init__(self, model):
+        self._model = model
+        self._cuda = True
+
+    def generate(self, **kwargs):
+        if self._model is None:
+            raise RuntimeError("SenseVoice CPU 重试模型未能加载")
+        try:
+            return self._model.generate(**kwargs)
+        except Exception as exc:
+            if not self._cuda:
+                raise
+            _log.warning("SenseVoice CUDA 推理失败，改用 CPU 重试当前音频：%s", exc)
+        self._cuda = False
+        self._model = None
+        self._model = _load_sensevoice_model("cpu")
+        if self._model is None:
+            raise RuntimeError("SenseVoice CPU 重试模型未能加载")
+        kwargs["cache"] = {}
+        return self._model.generate(**kwargs)
+
+
+def _sensevoice_model_for_device(device):
+    model = _load_sensevoice_model(device)
+    if device.startswith("cuda"):
+        if model is not None:
+            return _SenseVoiceCudaFallback(model)
+        _log.warning("SenseVoice CUDA 模型加载失败，改用 CPU")
+        return _load_sensevoice_model("cpu")
+    return model
+
+
 def _sensevoice_generate(model, audio_path: str):
     """SenseVoice 推理；失败返回 None，成功返回原始 res。"""
     t1 = time.time()
@@ -234,7 +269,7 @@ def _parse_sensevoice_results(res) -> list[dict]:
     return events
 
 
-def run_sensevoice(audio_path: str, device: str = "cpu",
+def run_sensevoice(audio_path: str, device: str | None = None,
                    segments: list = None,
                    run_stats: dict | None = None) -> list[dict] | None:
     """Run SenseVoice on audio and return raw sound-event segments.
@@ -244,13 +279,16 @@ def run_sensevoice(audio_path: str, device: str = "cpu",
 
     Args:
         audio_path: path to audio file.
-        device: "cpu" or "cuda".
+        device: "cpu", "cuda", or None to prefer available CUDA.
         segments: optional Whisper segments for chunking; if provided and
                   total duration > 20 min, chunked mode is used.
 
     Returns None on failure so callers can distinguish "no speech events"
     from "model failed".
     """
+    if device is None:
+        device = "cuda" if torch_cuda_available() else "cpu"
+
     # ── Chunked path ──
     if segments:
         total_duration = segments[-1].end
@@ -272,7 +310,7 @@ def run_sensevoice(audio_path: str, device: str = "cpu",
         if run_stats is not None:
             run_stats["failed"] = 1
 
-    model = _load_sensevoice_model(device)
+    model = _sensevoice_model_for_device(device)
     if model is None:
         _whole_failed()
         return None

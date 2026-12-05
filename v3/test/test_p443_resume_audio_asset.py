@@ -155,7 +155,7 @@ def test_resume_failure_message_names_a_next_step(
         worker._download_source_if_url(_resume_config(), job_dir, str(video))
 
     message = errors[-1][1]["message"]
-    assert "重新提交" in message, f"错误消息没有告诉用户下一步做什么：{message}"
+    assert "在这张卡上重试" in message, f"错误消息没有告诉用户下一步做什么：{message}"
 
 
 # ── 候选查找的边界 ────────────────────────────────────────────────

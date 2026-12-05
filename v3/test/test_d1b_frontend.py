@@ -62,6 +62,7 @@ const State={settings:{apiKeys:[{platform:'deepseek',key:'fake-a'}],model:'large
   videoFile:null,localPath:null,sourceUrl:null,doneJobConfig:null,configReady:true};
 let _configSaveInFlight=false;let _configSavePromise=Promise.resolve(true);
 let settingsLocked=false;
+let desktopClosing=false;
 const lockUI=()=>{};const unlockUI=()=>{};const refreshStartBtn=()=>{};
 const envRuntimeBlocked=()=>false;const envNeedsPrepare=()=>false;
 const lpi={value:''};const uri={value:''};const df={style:{}};

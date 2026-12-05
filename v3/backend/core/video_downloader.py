@@ -3,12 +3,21 @@
 P249: Auto-detect system proxy so yt-dlp works through Clash/V2Ray/soft-router
 without requiring the user to configure anything.
 """
+import hashlib
 import logging
 import os
 import platform
+import re
+import stat
 import subprocess
+from pathlib import Path
+
+from .safe_archive import read_json_archive, write_json_archive
 
 _log = logging.getLogger(__name__)
+_PICTURE_RECEIPT = "download-picture.json"
+_VIDEO_CONTAINERS = {".mp4", ".webm", ".m4v", ".mov", ".mkv", ".flv", ".ts", ".m2ts",
+                     ".avi", ".mpg", ".mpeg", ".3gp", ".3g2", ".f4v", ".ogv"}
 
 
 def is_ytdlp_available() -> bool:
@@ -117,10 +126,28 @@ def _make_progress_hook(callback=None, kind=None):
 # 整段下载和只补音频都必须用它们，不许各写一份。
 _VIDEO_FORMAT = "bestvideo[ext=mp4]/bestvideo/best"
 _AUDIO_FORMAT = "bestaudio[ext=m4a]/bestaudio"
+_DOWNLOAD_URL = re.compile(r"(?i)(?:\b[a-z][a-z0-9+.-]*:)?//[^\s<>'\"]+")
+
+
+def redact_download_urls(message: str) -> str:
+    return _DOWNLOAD_URL.sub("[地址已隐藏]", message)
+
+
+class _DownloaderLogger:
+    """在 yt-dlp 的消息进入应用日志前隐藏临时地址。"""
+
+    def debug(self, message):
+        _log.debug("%s", redact_download_urls(message))
+
+    def warning(self, message):
+        _log.warning("%s", redact_download_urls(message))
+
+    def error(self, message):
+        _log.error("%s", redact_download_urls(message))
 
 
 def _download_stream(url, output_dir, fmt, suffix, progress_callback, proxy=None,
-                     *, force_fresh=False):
+                     *, force_fresh=False, on_error=None):
     """Download a single stream (video-only or audio-only).
 
     force_fresh：这一次下载不要断点续传。
@@ -139,9 +166,11 @@ def _download_stream(url, output_dir, fmt, suffix, progress_callback, proxy=None
         "format": fmt,
         "outtmpl": outtmpl,
         "progress_hooks": [_make_progress_hook(progress_callback, kind=suffix)],
+        "logger": _DownloaderLogger(),
         "quiet": True,
         "retries": 10,
         "fragment_retries": 10,
+        "skip_unavailable_fragments": False,
         "retry_sleep_functions": {"http": lambda n: 10, "fragment": lambda n: 10},
         "socket_timeout": 30,
         "continuedl": not force_fresh,
@@ -151,18 +180,75 @@ def _download_stream(url, output_dir, fmt, suffix, progress_callback, proxy=None
         ydl_opts["proxy"] = proxy
 
     try:
+        if suffix == "audio" and progress_callback:
+            progress_callback({"download_kind": suffix, "download_percent": None})
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=True)
-            return ydl.prepare_filename(info)
-    except Exception:
-        if suffix == "audio":
-            _log.info("独立音频未取得，正在检查视频自带音轨: %s", url)
-        else:
-            _log.warning("yt-dlp 下载失败 (%s): %s", suffix, url, exc_info=True)
+            path = ydl.prepare_filename(info)
+            if not path or not Path(path).is_file() or Path(path).stat().st_size == 0:
+                raise OSError("下载器未留下完整的非空文件")
+            return path
+    except Exception as exc:
+        # 下载地址可能带临时签名。保留异常类型、HTTP 状态和本地错误描述。
+        detail = f"{type(exc).__name__}: {redact_download_urls(str(exc))}"
+        log_failure = _log.info if suffix == "audio" else _log.warning
+        log_failure("yt-dlp 下载失败 (%s): %s", suffix, detail)
+        if on_error is not None:
+            on_error(suffix, detail)
         return None
 
 
-def download_video(url: str, output_dir: str, progress_callback=None) -> tuple[str, str | None] | None:
+def _picture_file_size(job_dir: Path, picture: Path) -> int:
+    """只接受本任务里已经以正式文件名落地的非空普通文件。"""
+    if picture.parent.resolve() != job_dir.resolve() or picture.suffix.lower() in {"", ".part", ".ytdl"}:
+        return 0
+    info = picture.lstat()
+    return info.st_size if stat.S_ISREG(info.st_mode) else 0
+
+
+def record_downloaded_picture(job_dir, picture, url: str) -> bool:
+    """下载器已完成画面，开始音频之前先保存任务自己的完成记录。"""
+    directory, file = Path(job_dir), Path(picture)
+    try:
+        size = _picture_file_size(directory, file)
+        return bool(size and write_json_archive(directory / _PICTURE_RECEIPT, {
+            "url_hash": hashlib.sha256(url.encode()).hexdigest(), "file": file.name, "bytes": size,
+        }))
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def recorded_download_picture(job_dir: Path, url: str) -> Path | None:
+    """只恢复与此链接相符、大小未变的已落盘画面。重试仍会完整解码验证。"""
+    try:
+        data = read_json_archive(job_dir / _PICTURE_RECEIPT, max_bytes=8192)
+        if not isinstance(data, dict) or data.get("url_hash") != hashlib.sha256(url.encode()).hexdigest():
+            return None
+        name, size = data.get("file"), data.get("bytes")
+        if (not isinstance(name, str) or not name or Path(name).name != name
+                or type(size) is not int or size <= 0):
+            return None
+        file = job_dir / name
+        return file if _picture_file_size(job_dir, file) == size else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def legacy_download_picture(job_dir: Path) -> Path | None:
+    """旧包没有完成记录。仅提供唯一的正式视频候选，由续跑进程解码确认。"""
+    if os.path.lexists(job_dir / _PICTURE_RECEIPT):
+        return None
+    try:
+        candidates = [file for file in job_dir.iterdir()
+                      if file.stem.endswith("_video") and file.suffix.lower() in _VIDEO_CONTAINERS
+                      and _picture_file_size(job_dir, file)]
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def download_video(url: str, output_dir: str, progress_callback=None, *,
+                   on_error=None, force_fresh_video=False, on_video_ready=None) -> tuple[str, str | None] | None:
     """Download video and audio as separate files.
 
     Returns (video_path, audio_path) on success.
@@ -172,18 +258,22 @@ def download_video(url: str, output_dir: str, progress_callback=None) -> tuple[s
     proxy = _detect_system_proxy()
 
     video_path = _download_stream(
-        url, output_dir, _VIDEO_FORMAT, "video", progress_callback, proxy=proxy)
+        url, output_dir, _VIDEO_FORMAT, "video", progress_callback, proxy=proxy,
+        force_fresh=force_fresh_video, on_error=on_error)
     if not video_path:
         return None
+    if on_video_ready is not None:
+        on_video_ready(video_path)
 
     audio_path = _download_stream(
-        url, output_dir, _AUDIO_FORMAT, "audio", progress_callback, proxy=proxy)
+        url, output_dir, _AUDIO_FORMAT, "audio", progress_callback, proxy=proxy,
+        on_error=on_error)
 
     return video_path, audio_path
 
 
 def download_audio_only(url: str, output_dir: str, progress_callback=None,
-                        *, force_fresh: bool = False) -> str | None:
+                        *, force_fresh: bool = False, on_error=None) -> str | None:
     """P364：视频已经在本地了，只把缺失的独立音频补下载回来。
 
     和 download_video() 走同一个 _download_stream()，因此代理检测、Node 运行时、
@@ -192,4 +282,4 @@ def download_audio_only(url: str, output_dir: str, progress_callback=None,
     """
     return _download_stream(
         url, output_dir, _AUDIO_FORMAT, "audio", progress_callback,
-        proxy=_detect_system_proxy(), force_fresh=force_fresh)
+        proxy=_detect_system_proxy(), force_fresh=force_fresh, on_error=on_error)

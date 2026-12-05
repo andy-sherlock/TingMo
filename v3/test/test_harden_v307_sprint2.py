@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import inspect
 import unittest
+from unittest.mock import patch
 
 
 def _make_seg(id=0, start=0.0, end=1.0, text="hello", l2_status=None):
@@ -190,10 +191,12 @@ class TestP303ActiveJobsRecovery(unittest.TestCase):
         main.JOB_ID_TO_HASH[jid] = task_key
 
     def test_active_jobs_skips_unrecoverable_interrupted_private_url(self):
+        from backend.worker_manager import WorkerManager
+
         state = self._with_main_state()
         main = state["main"]
         try:
-            with tempfile.TemporaryDirectory() as td:
+            with tempfile.TemporaryDirectory() as td, patch.object(main, "worker_manager", WorkerManager()):
                 main.JOBS_DIR = Path(td)
                 main.JOBS.clear()
                 main.GLOBAL_HASH_INDEX.clear()
@@ -208,7 +211,7 @@ class TestP303ActiveJobsRecovery(unittest.TestCase):
                     {"source_url": "http://127.0.0.1:8766/api/config", "video_filename": "config"},
                 )
 
-                self.assertEqual(main.get_active_jobs(), {"jobs": []})
+                self.assertEqual(main.get_active_jobs(), {"jobs": [], "busy": False})
         finally:
             self._restore_main_state(state)
 

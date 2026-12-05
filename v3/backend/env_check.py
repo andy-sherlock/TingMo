@@ -3,6 +3,7 @@ import importlib.util
 import subprocess, shutil, os, sys
 from pathlib import Path
 
+from .core.hardware_detector import probe_whisper_runtime
 from .runtime_paths import bundled_bin_dirs, subprocess_no_window_kwargs
 
 
@@ -73,7 +74,12 @@ def check_whisper() -> dict:
     model_ready = len(models) > 0
     runtime_ready = False
     runtime_error = None
-    if installed_pkg and model_ready:
+    cuda_status = {}
+    if installed_pkg and sys.platform == "win32":
+        runtime_ready, runtime_error, dlls_ready, cuda_error, cuda_available = probe_whisper_runtime()
+        cuda_status = {"cuda_available": cuda_available,
+                       "cuda_libraries_ready": dlls_ready, "cuda_error": cuda_error}
+    elif installed_pkg and model_ready:
         if backend == "mlx":
             runtime_ready, runtime_error = _check_mlx_runtime()
         else:
@@ -81,7 +87,7 @@ def check_whisper() -> dict:
     return {"installed": installed_pkg and model_ready and runtime_ready,
             "installed_pkg": installed_pkg, "model_ready": model_ready,
             "runtime_ready": runtime_ready, "runtime_error": runtime_error,
-            "models": models, "backend": backend}
+            "models": models, "backend": backend, **cuda_status}
 
 
 def _check_mlx_runtime() -> tuple[bool, str | None]:

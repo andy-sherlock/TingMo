@@ -1574,7 +1574,7 @@ def _start_sv_thread(audio_path, _sv_target, _sv_holder):
     def _run_sv():
         try:
             _sv_holder["data"] = run_sensevoice(
-                audio_path, device="cpu", segments=_sv_target,
+                audio_path, segments=_sv_target,
                 run_stats=_sv_holder.setdefault("run", {}))
         except Exception as _sv_exc:
             _log.error("SenseVoice 线程异常: %s", _sv_exc, exc_info=True)
@@ -1638,7 +1638,7 @@ def _dispatch_sv_fa(audio_path, detected_lang, filter_keywords, use_parallel,
         )
         if is_sensevoice_available():
             sv_events = run_sensevoice(
-                audio_path, device="cpu", segments=_sv_target,
+                audio_path, segments=_sv_target,
                 run_stats=_sv_holder.setdefault("run", {}))
         else:
             log_sensevoice_unavailable()

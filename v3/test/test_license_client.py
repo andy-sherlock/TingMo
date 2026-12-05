@@ -83,7 +83,8 @@ def test_store_paths(monkeypatch, tmp_path, platform, appdata, subdir):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("APPDATA", str(tmp_path / appdata) if appdata else "")
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
-    assert license_store.default_license_path() == tmp_path / subdir / "VideoSubber/license.json"
+    assert license_store.default_license_path() == tmp_path / subdir / "TingMo/license.json"
+    assert license_store.legacy_license_path() == tmp_path / subdir / "VideoSubber/license.json"
 
 
 def test_atomic_store(monkeypatch):
@@ -272,6 +273,31 @@ def test_offline_activation_and_tamper(activation, monkeypatch):
     assert client.post("/api/jobs", json={}).status_code == 403
 
 
+def test_legacy_file_remains_activated_offline_and_new_activation_uses_tingmo(
+        activation, monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    client, serve, _ = activation
+    with serve():
+        assert license_client.activate_license(CODE)[0] == 200
+    signed = json.loads(license_store.get_license_path().read_text(encoding="utf-8"))
+    monkeypatch.setattr(license_store, "LICENSE_FILE_PATH", None)
+    legacy = license_store.legacy_license_path()
+    license_store.save_license_data(signed, legacy)
+    branded = license_store.default_license_path()
+    with monkeypatch.context() as offline:
+        offline.setattr(license_client.urllib.request, "urlopen",
+                        lambda *_a, **_kw: pytest.fail("离线检查尝试联网"))
+        assert client.get("/api/license/status").json()["activated"]
+        assert not branded.exists()
+    with serve():
+        status, result = license_client.activate_license(CODE)
+    assert status == 200 and result["already_activated"]
+    assert license_store.get_license_path() == branded
+    assert branded.is_file() and legacy.is_file()
+
+
 @pytest.mark.parametrize("code,status,error", [
     ("invalid", 404, "激活码无效，请检查是否输入正确。"), ("disabled", 403, "该激活码已停用。"),
     ("quota", 409, "本轮内测名额已满。"), ("forged", 502, "激活凭证未通过本机验证。"),
@@ -318,9 +344,9 @@ def test_modal_and_inline_scripts():
 def test_license_entry_job_gate_and_activation():
     html = (Path(__file__).resolve().parents[1] / "frontend/index.html").read_text()
     start_job = html[html.index("async function startJob()"):
-                     html.index("sbtn.addEventListener('click',startJob)")]
+                     html.index("sbtn.addEventListener('click',()=>{")]
     license_script = html[html.index("function showLicenseModal()"):
-                          html.index("document.addEventListener('DOMContentLoaded',async")]
+                          html.index("</script>", html.index("function showLicenseModal()"))]
     script = """
 const assert = require('node:assert/strict');
 const document = new EventTarget(), form = new EventTarget(), cancel = new EventTarget();
@@ -329,11 +355,17 @@ const modal = Object.assign(new EventTarget(), {open:false,showModal(){this.open
 const input = Object.assign(new EventTarget(), {value:' test ',focus(){}});
 const button = {disabled:false};
 const message = {set innerHTML(value){throw Error('需要用纯文本显示')}};
-const box = {}, sbtn = {}, video = {name:'已选视频.mp4'};
+const box = {}, sbtn = {toggleAttribute(){},setAttribute(){}}, video = {name:'已选视频.mp4'};
 const State = {videoFile:video,settings:{outputMode:'burn'}};
+const genericNode = Object.assign(new EventTarget(),{close(){}});
 const $ = id => ({licenseModal:modal,licenseEntryBtn:entry,licenseCancelBtn:cancel,licenseForm:form,
-  licenseCodeInput:input,licenseSubmitBtn:button,licenseErrorMsg:message,vbSub:box})[id];
+  licenseCodeInput:input,licenseSubmitBtn:button,licenseErrorMsg:message,vbSub:box})[id]||genericNode;
 const envRuntimeBlocked=()=>false, envNeedsPrepare=()=>false;
+const desktopInvoke=null, startupSettingsBaseline=null, configNeedsSave=false;
+let _backendReachable, desktopClosing=false;
+const mountSettingsDrawer=()=>{},loadLocalConfig=()=>{},getSimulateParam=()=>'';
+const renderEnv=()=>{},fetchModelStatus=async()=>{},restoreActiveJobsAtStartup=()=>{};
+const updateBackendLists=()=>{},fetchWithTimeout=(...args)=>global.fetch(...args);
 let gateCalls=0;
 const startGate=async()=>{gateCalls++;return null};
 """ + start_job + license_script + """
@@ -341,6 +373,8 @@ const startGate=async()=>{gateCalls++;return null};
   let calls=0, requests=0, finish, status={enforced:true,activated:false};
   global.fetch=async(path,opts)=>{
     requests++;
+    if(path.startsWith('/api/health'))return {ok:true,json:async()=>({ok:true,version:'3.10',startup:'complete',environment:{}})};
+    if(path==='/api/backends')return {ok:true,json:async()=>({llm:[]})};
     if(path==='/api/license/status'){
       assert.equal(opts.cache,'no-store');
       return {ok:true,json:async()=>status};

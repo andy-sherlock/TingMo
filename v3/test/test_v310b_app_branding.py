@@ -6,14 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from backend import config_manager, license_store, output_artifacts
-from backend.config_manager import CONFIG_PATH as ORIGINAL_CONFIG_PATH
+from backend import config_manager, license_store, output_artifacts, runtime_paths
 from backend.license_verify import verify_license_data
 from .test_license_verify import DEVICE, PAYLOAD, issue, keys
 
 
 V3 = Path(__file__).resolve().parents[1]
-DEFAULT_SAVE_PATH = "~/Downloads/TingMo"
+DEFAULT_SAVE_PATH = ""
 
 
 @pytest.mark.parametrize(("field", "expected"), [
@@ -40,7 +39,7 @@ def test_desktop_window_title(label, title):
 @pytest.mark.parametrize(("page", "tag", "text"), [
     ("index.html", "title", "听墨 · TingMo"),
     ("index.html", "h1", "听墨"),
-    ("desktop-startup-error.html", "title", "听墨启动失败"),
+    ("desktop-startup-error.html", "title", "听墨窗口无法启动"),
 ])
 def test_page_title_and_heading(page, tag, text):
     html = (V3 / "frontend" / page).read_text(encoding="utf-8")
@@ -49,13 +48,14 @@ def test_page_title_and_heading(page, tag, text):
 
 def test_frontend_save_path_display_and_defaults():
     html = (V3 / "frontend" / "index.html").read_text(encoding="utf-8")
-    assert f'<span id="savePathDisplay">{DEFAULT_SAVE_PATH}</span>' in html
+    assert '<span id="savePathDisplay">成品</span>' in html
     assert f'savePath:"{DEFAULT_SAVE_PATH}"' in html
     fallbacks = re.findall(r"""State\.settings\.savePath\s*\|\|\s*['"]([^'"]*)['"]""", html)
-    assert fallbacks and set(fallbacks) == {DEFAULT_SAVE_PATH}
+    assert "成品（数据目录内）" in fallbacks
 
 
-def test_fresh_config_save_path():
+def test_fresh_config_save_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(config_manager, "CONFIG_PATH", tmp_path / "config.json")
     assert config_manager.load_config()["savePath"] == DEFAULT_SAVE_PATH
 
 
@@ -64,7 +64,7 @@ def test_delivery_without_configured_save_path(tmp_path):
         {}, {"txt": tmp_path / "片段.txt"}, "txt",
         source_path=tmp_path / "片段.mp4", job_dir=tmp_path,
     )
-    assert paths["txt"] == Path(DEFAULT_SAVE_PATH).expanduser() / "片段.txt"
+    assert paths["txt"] == runtime_paths.data_root() / "成品" / "片段.txt"
 
 
 def test_explicitly_saved_old_folder_is_preserved(tmp_path, monkeypatch):
@@ -75,10 +75,31 @@ def test_explicitly_saved_old_folder_is_preserved(tmp_path, monkeypatch):
     assert config_manager.load_config()["savePath"] == previous
 
 
-def test_private_data_paths_keep_their_original_names():
-    # 公共测试夹具会替换配置文件；这里仅比较导入时的原路径。
-    assert ORIGINAL_CONFIG_PATH == Path.home() / ".video-subber" / "config.json"
-    assert license_store.default_license_path().parts[-2:] == ("VideoSubber", "license.json")
+def test_private_data_paths_use_tingmo_on_new_install_and_fall_back_to_old_paths(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(license_store, "LICENSE_FILE_PATH", None)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData/Roaming"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
+    assert runtime_paths.settings_root() == tmp_path / ".tingmo"
+    fresh_license = license_store.default_license_path()
+    assert fresh_license.parts[-2:] == ("TingMo", "license.json")
+    assert license_store.get_license_path() == fresh_license
+
+    legacy = tmp_path / ".video-subber"
+    legacy.mkdir()
+    (legacy / "config.json").write_text('{"model":"large-v3"}', encoding="utf-8")
+    assert runtime_paths.settings_root() == legacy
+    monkeypatch.setattr(config_manager, "CONFIG_PATH", runtime_paths.settings_root() / "config.json")
+    assert config_manager.load_config()["model"] == "large-v3"
+
+    old_license = license_store.legacy_license_path()
+    old_license.parent.mkdir(parents=True)
+    old_license.write_text("{}", encoding="utf-8")
+    assert old_license.parts[-2:] == ("VideoSubber", "license.json")
+    assert license_store.get_license_path() == old_license
+    fresh_license.parent.mkdir(parents=True)
+    fresh_license.write_text("{}", encoding="utf-8")
+    assert license_store.get_license_path() == fresh_license
 
 
 @pytest.mark.parametrize(("product", "valid"), [("video-subber", True), ("com.tingmo.app", False)])

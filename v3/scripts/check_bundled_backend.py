@@ -12,6 +12,39 @@ import sys
 import tempfile
 import time
 
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from backend.core.hardware_detector import WHISPER_CUDA_DIR, WHISPER_CUDA_DLLS
+
+
+def check_windows_cuda_files(resources):
+    internal = resources / "backend-dist" / "_internal"
+    dlls = [internal / WHISPER_CUDA_DIR / name for name in WHISPER_CUDA_DLLS]
+    dlls.append(internal / "ctranslate2" / "cudnn64_9.dll")
+    missing = [str(path) for path in dlls if not path.is_file() or path.stat().st_size == 0]
+    if missing:
+        raise FileNotFoundError("Windows 验包缺少 CUDA DLL：" + "、".join(missing))
+
+
+def check_uninstall_inventory(backend, install, env):
+    result = subprocess.run([backend, "--uninstall-inventory"], cwd=install,
+                            env=dict(env, VSUB_INSTALL_DIR=str(install)),
+                            capture_output=True, timeout=30)
+    if result.returncode != 0:
+        raise RuntimeError(f"包内后端读取卸载清单失败（退出码 {result.returncode}）")
+    try:
+        data = json.loads(result.stdout.decode("utf-8"))
+        if not isinstance(data, dict) or type(data.get("schema_version")) is not int or data["schema_version"] != 1:
+            raise ValueError("清单版本无效")
+        if data["current_output"] is not None and not Path(data["current_output"]).is_absolute():
+            raise ValueError("当前成品位置必须是绝对路径")
+        for key in ("output_dirs", "protected_cache_paths", "unresolved", "cleanup_targets"):
+            if not isinstance(data[key], list):
+                raise ValueError(f"{key} 必须是列表")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError("包内后端未输出有效的卸载清单") from exc
+    print("包内后端卸载清单入口及当前用户上下文检查通过。", flush=True)
+
 
 def isolated_env(resources, home, port):
     # 只继承 Windows 系统运行库需要的环境。用户配置、Python 环境和开发工具均来自空白起点。
@@ -121,6 +154,12 @@ def check_server(server, port, resources, *, require_mlx=False):
     }
     if require_mlx:
         checks[f"Qwen ASR 应使用 MLX（实际为 {qwen_backend}）"] = qwen_backend == "mlx"
+    if os.name == "nt":
+        whisper = status["whisper"]
+        checks["Whisper CPU 运行时"] = whisper.get("runtime_ready") is True
+        checks[f"Whisper CUDA DLL 加载（{whisper.get('cuda_error') or '正常'}）"] = (
+            whisper.get("cuda_libraries_ready") is True)
+        checks[f"Windows Qwen PyTorch 后端（实际为 {qwen_backend}）"] = qwen_backend == "pytorch"
     failures = [item for item, ok in checks.items() if not ok]
     if failures:
         raise RuntimeError("验包失败：" + "、".join(failures))
@@ -134,6 +173,8 @@ def main():
                         help="强制要求 Qwen 使用 MLX。有可用 Metal 设备的 Apple 芯片 Mac 默认执行此项检查。")
     args = parser.parse_args()
     resources = args.resources.resolve(strict=True)
+    if os.name == "nt":
+        check_windows_cuda_files(resources)
     require_mlx = prepare_mlx_check(resources, force=args.require_mlx)
     backend = resources / "backend-dist" / ("tingmo-backend.exe" if os.name == "nt" else "tingmo-backend")
     # 已有服务占着端口时直接报错，避免从另一份程序取得假阳性。
@@ -144,6 +185,10 @@ def main():
             raise SystemExit(f"无法监听测试端口 127.0.0.1:{args.port}（{exc}）") from exc
     with tempfile.TemporaryDirectory(prefix="tingmo-smoke-") as tmp:
         env = isolated_env(resources, Path(tmp), args.port)
+        if os.name == "nt":
+            install = Path(tmp) / "听墨 测试安装"
+            install.mkdir()
+            check_uninstall_inventory(backend, install, env)
         worker = subprocess.run([backend, "--worker"], cwd=tmp, env=env, capture_output=True, timeout=120)
         if worker.returncode != 1 or b"backend.worker <config.json>" not in worker.stderr:
             raise RuntimeError(f"worker 入口异常 ({worker.returncode}): {worker.stderr.decode(errors='replace')}")

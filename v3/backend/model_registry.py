@@ -12,12 +12,15 @@ resolve_model_path(model_key) 解析本地路径。当前解析规则：
 """
 from __future__ import annotations
 
+import re
+import sys
 import time
 from pathlib import Path
 
-from backend import model_manager, model_manifest
+from backend import model_manager, model_manifest, runtime_paths
+from backend.runtime_paths import cuda_runtime_roots
 
-MODELS_ROOT = Path.home() / ".video-subber" / "models"
+MODELS_ROOT = None  # 测试可覆盖，实际路径随用户目录设置读取
 
 # prepare 队列固定顺序（㉔ 合同一）。qwen_fa 是后端注册表里的模型文件 key；
 # /api/env 对前端继续暴露 qwen_aligner，避免改动既有前端合同。
@@ -83,7 +86,7 @@ def get_entry(model_key: str, whisper_model_id: str | None = None) -> dict:
     if model_key not in _STATIC_ENTRIES:
         raise KeyError(f"未知模型：{model_key}")
     entry = dict(_STATIC_ENTRIES[model_key])
-    entry["local_dir"] = MODELS_ROOT / model_key
+    entry["local_dir"] = (MODELS_ROOT or runtime_paths.data_root() / "models") / model_key
     entry["manifest_path"] = entry["local_dir"] / model_manifest.MANIFEST_NAME
     return entry
 
@@ -109,12 +112,21 @@ def is_model_ready(model_key: str, whisper_model_id: str | None = None) -> bool:
         mid = whisper_model_id or current_whisper_model()
         return model_manager.is_model_ready(mid)
     entry = get_entry(model_key)
-    manifest = model_manifest.read_manifest(entry["local_dir"])
-    if not manifest or manifest.get("status") != "ready":
-        return False
-    if manifest.get("repo") != entry["repo"]:
-        return False
-    return model_manifest.structure_ok(entry["local_dir"], manifest)
+    return _ready_directory(entry) is not None
+
+
+def _ready_directory(entry: dict) -> Path | None:
+    candidates = [entry["local_dir"]]
+    if MODELS_ROOT is None:
+        candidates.extend(root / "models" / entry["model_key"]
+                          for root in runtime_paths.previous_data_roots())
+    for directory in candidates:
+        manifest = model_manifest.read_manifest(directory)
+        if (isinstance(manifest, dict) and manifest.get("status") == "ready"
+                and manifest.get("repo") == entry["repo"]
+                and model_manifest.structure_ok(directory, manifest)):
+            return directory
+    return None
 
 
 def resolve_model_path(model_key: str,
@@ -130,8 +142,8 @@ def resolve_model_path(model_key: str,
         mid = whisper_model_id or current_whisper_model()
         return model_manager.resolve_whisper_model_path(mid)
     entry = get_entry(model_key)
-    if is_model_ready(model_key):
-        return str(entry["local_dir"])
+    if ready := _ready_directory(entry):
+        return str(ready)
     raise ModelNotReady(
         f"{entry['display_name']}未就绪，请先在主界面执行一键准备")
 
@@ -144,3 +156,59 @@ def is_model_resolvable(model_key: str,
         return True
     except Exception:
         return False
+
+
+CUDA_KEY = "cuda_runtime"
+CUDA_TAG = "py312-torch2.12-cu126"
+CUDA_REPO = "andy0519/tingmo-cuda-runtime"
+CUDA_WHEEL = "torch-2.12.0+cu126-cp312-cp312-win_amd64.whl"
+CUDA_WHEEL_SHA256 = "194f5bd0721b968e769777b8ab4dbe51dd7ffdfdf295db045093b94a1b9765bb"
+CUDA_DOWNLOAD_ESTIMATE = 3 * 1024 ** 3
+_CUDA_TAG_PATTERN = re.compile(r"py\d+-torch\d+\.\d+-cu\d+")
+
+
+def windows_nvidia_available() -> bool:
+    if sys.platform != "win32":
+        return False
+    from backend.core.hardware_detector import _detect_nvidia_display
+    return _detect_nvidia_display()
+
+
+def old_cuda_packs(compat_tag=CUDA_TAG) -> list[Path]:
+    old = []
+    for root in cuda_runtime_roots():
+        try:
+            if root.resolve() != root:
+                continue
+            for path in root.iterdir():
+                if (path.name != compat_tag and _CUDA_TAG_PATTERN.fullmatch(path.name)
+                        and path.is_dir() and path.resolve() == path):
+                    old.append(path)
+        except (OSError, RuntimeError):
+            continue
+    return old
+
+
+cuda_startup_result = {"status": "not_checked", "reason": None}
+cuda_installation_verified = False
+
+
+def cuda_component_status() -> dict:
+    """报告当前进程的启用状态；安装成功后提示重启。"""
+    startup = cuda_startup_result
+    available = windows_nvidia_available()
+    enabled = startup["status"] == "enabled"
+    pending = False
+    action = None
+    if available and not enabled:
+        from backend.desktop_entry import find_cuda_extension
+        pending = cuda_installation_verified and find_cuda_extension(CUDA_TAG) is not None
+        if not pending:
+            action = "upgrade" if old_cuda_packs() else "prepare"
+    status = "restart_required" if pending else startup["status"]
+    if status == "not_checked" and available:
+        status = "not_installed"
+    return {"available": available, "ready": enabled or pending,
+            "status": status, "reason": None if pending else startup["reason"],
+            "compat_tag": startup.get("compat_tag"),
+            "action": action, "directory": str(cuda_runtime_roots()[0])}

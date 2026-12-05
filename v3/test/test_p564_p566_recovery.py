@@ -564,16 +564,20 @@ def test_resume_card_displays_result_already_recovered_by_backend(status):
 def test_stale_retry_card_rechecks_backend_before_requiring_account():
     from test.test_d1b_frontend import _function_source, _run_node
     script = "\n".join([
-        "const box={style:{},classList:{add(){},remove(){}}};const $=()=>box;const document={getElementById:()=>null};const activeJobs={};let gates=0,calls=[];",
-        "const startGate=async()=>{gates++;return null};const showToast=()=>{};",
-        "const saveActiveJobs=()=>{};const showVideoBox=()=>{};const setScene=()=>{};const connectCard=()=>{};",
+        "const box={style:{},classList:{add(){},remove(){},contains(){return false}}};const $=()=>box;const document={getElementById:()=>null};const activeJobs={};let gates=0,calls=[],connected=[],toast=null;",
+        "const startGate=async()=>{gates++;return null};const showToast=text=>{toast=text};",
+        "const saveActiveJobs=()=>{};const showVideoBox=()=>{};const setScene=()=>{};const connectCard=jid=>connected.push(jid);",
         "const fetch=async(url,opts)=>{calls.push({url,method:opts?.method||'GET'});return {ok:true,json:async()=>opts?.method==='POST'?{status:'running',config:{}}:{state:{status:'interrupted',actions:{resume_action:'save'}}}}};",
         _function_source("resumeInterruptedJob"),
-        "resumeInterruptedJob('J',null,{recheck:true}).then(ok=>console.log(JSON.stringify({ok,gates,calls})));",
+        "resumeInterruptedJob('J',null,{recheck:true}).then(ok=>console.log(JSON.stringify({ok,gates,calls,connected,toast})));",
     ])
     result = _run_node(script)
     assert result["ok"] is True and result["gates"] == 0
-    assert [call["method"] for call in result["calls"]] == ["GET", "POST"]
+    assert result["calls"] == [
+        {"method": "GET", "url": "/api/jobs/J?require_fresh=true"},
+        {"method": "POST", "url": "/api/jobs/J/resume"},
+    ]
+    assert result["connected"] == ["J"] and result["toast"] is None
 
 
 def test_stale_retry_card_reports_status_write_error_without_checking_account():

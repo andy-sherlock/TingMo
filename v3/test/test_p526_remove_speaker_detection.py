@@ -90,21 +90,20 @@ def test_all_new_job_entries_discard_removed_setting(monkeypatch, tmp_path, sour
 
 def test_browser_loads_local_settings_without_removed_option():
     import json
-    import re
     import subprocess
 
     html = (Path(__file__).resolve().parent.parent / "frontend" / "index.html").read_text(encoding="utf-8")
-    match = re.search(r"function loadConfig\(\)\{.*?\n\}", html, re.S)
-    assert match is not None
-    script = """
+    config = html.split("// ============ Config Persistence ============", 1)[1]
+    config = config.split("// ============ Job ============", 1)[0]
+    script = config + """
+const DEFAULT_SUBTITLE_FONT = 'Sarasa UI SC';
 const State = {settings: {model: 'large-v2', apiKeys: []}};
 const localStorage = {getItem: () => JSON.stringify({speakerDetect: true, model: 'large-v3', customSetting: 'keep'})};
-const fetch = () => Promise.resolve({json: () => Promise.resolve({model: 'large-v3', apiKeys: [{key: 'test-key'}]})});
+const fetchWithTimeout = async () => ({ok:true,json:async () => ({model:'large-v3',apiKeys:[{key:'test-key'}]})});
 function syncUI() {}
 function updateSavePathDisplay() {}
-""" + match.group(0) + """
-loadConfig();
-setImmediate(() => process.stdout.write(JSON.stringify(State.settings)));
+loadLocalConfig();
+loadConfig().then(() => process.stdout.write(JSON.stringify(State.settings)));
 """
     result = subprocess.run(["node", "-e", script], check=True, text=True, capture_output=True)
     settings = json.loads(result.stdout)

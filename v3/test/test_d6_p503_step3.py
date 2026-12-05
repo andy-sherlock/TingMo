@@ -155,28 +155,31 @@ def test_frontend_has_no_free_translation_ui():
 
 
 def test_settings_from_server_are_applied_without_translation_mode():
-    js = _function_source("loadConfig") + r"""
+    js = HTML.split("// ============ Config Persistence ============", 1)[1].split("// ============ Job ============", 1)[0]
+    js += r"""
+const DEFAULT_SUBTITLE_FONT='Sarasa UI SC';
 const State={settings:{outputMode:'burn',model:'large-v2'}};
 const localStorage={getItem:()=>null};
 let synced=0;function syncUI(){synced++}function updateSavePathDisplay(){}
-function fetch(){return Promise.resolve({json:()=>Promise.resolve({outputMode:'srt',model:'large-v3'})})}
-loadConfig();
-setTimeout(()=>console.log(JSON.stringify({s:State.settings,synced})),20);
+const fetchWithTimeout=async()=>({ok:true,json:async()=>({outputMode:'srt',model:'large-v3'})});
+loadLocalConfig();
+loadConfig().then(()=>console.log(JSON.stringify({s:State.settings,synced})));
 """
     data = _run_node(js)
     assert data["s"]["outputMode"] == "srt" and data["s"]["model"] == "large-v3", \
         "设置不靠 translationMode 判断，删掉它后用户设置必须照样读回"
-    assert data["synced"] == 1
+    assert data["synced"] == 2
 
 
 def test_settings_from_server_error_response_is_ignored():
-    js = _function_source("loadConfig") + r"""
+    js = HTML.split("// ============ Config Persistence ============", 1)[1].split("// ============ Job ============", 1)[0]
+    js += r"""
 const State={settings:{outputMode:'burn'}};
 const localStorage={getItem:()=>null};
 function syncUI(){}function updateSavePathDisplay(){}
-function fetch(){return Promise.resolve({json:()=>Promise.resolve({detail:'Internal Server Error'})})}
-loadConfig();
-setTimeout(()=>console.log(JSON.stringify(State.settings)),20);
+const fetchWithTimeout=async()=>({ok:false,json:async()=>({detail:'Internal Server Error'})});
+loadLocalConfig();
+loadConfig().catch(()=>console.log(JSON.stringify(State.settings)));
 """
     assert _run_node(js) == {"outputMode": "burn"}
 

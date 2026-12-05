@@ -71,13 +71,23 @@ jobs:
           $version
           & .\src-tauri\resources\bin\ffprobe.exe -version
 
+      - name: 安装 Whisper 所需的 CUDA 12 动态库
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $requirements = Join-Path $env:RUNNER_TEMP 'tingmo-whisper-cuda.txt'
+          @'
+          nvidia-cublas-cu12==12.8.4.1 --hash=sha256:47e9b82132fa8d2b4944e708049229601448aaad7e6f296f630f2d1a32de35af
+          nvidia-cuda-runtime-cu12==12.8.90 --hash=sha256:c0c6027f01505bfed6c3b21ec546f69c687689aad5f1a377554bc6ca4aa993a8
+          '@ | Set-Content -LiteralPath $requirements -Encoding ascii
+          uv pip install --python .\.venv\Scripts\python.exe --no-deps --require-hashes -r $requirements
+
       - name: 构建独立后端
         run: .\.venv\Scripts\python.exe scripts\build_backend.py
       - name: 隔离启动包内后端并检查依赖
         run: python -I -X utf8 scripts/check_bundled_backend.py src-tauri/resources
       - name: 安装桌面构建依赖
         run: npm ci
-      - name: 生成 NSIS 安装包
+      - name: 生成保留数据的 NSIS 安装包
         run: npx tauri build --config src-tauri/tauri.bundle.conf.json --bundles nsis
       - uses: actions/upload-artifact@v4
         with:

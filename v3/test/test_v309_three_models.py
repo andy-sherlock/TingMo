@@ -1070,7 +1070,9 @@ class TestC3ReviewFixBatch(unittest.TestCase):
     # ── B5: 加载竞态 ──
     def test_b5_reconnect_waits_for_model_status(self):
         """恢复检查前必须先拿到模型状态，状态未知时不误弹缺模型弹窗。"""
-        self.assertIn("await fetchModelStatus()", self.html)
+        restore = re.search(r"fetchModelStatus\(\)\.finally\(\(\)=>\{(.*?)\n    \}\);", self.html, re.S)
+        self.assertIsNotNone(restore)
+        self.assertIn("restoreActiveJobsAtStartup()", restore[1])
         self.assertIn("if(!md)return true", self.html)
 
     # ── 非阻塞项 ──

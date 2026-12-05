@@ -1971,18 +1971,14 @@ def _dl_cb(msg):
     if isinstance(msg, dict):
         kind = msg.get("download_kind")
         percent = msg.get("download_percent")
-        label = (
-            "正在下载视频" if kind == "video"
-            else "正在下载音频" if kind == "audio"
-            else "正在下载"
-        )
+        label = {"video": "正在下载视频", "audio": "正在下载音频"}.get(kind, "正在下载")
         detail = f"{label} {percent}%" if percent is not None else label
     else:
         detail = str(msg)
     stderr_progress("download", 1, detail)
 
 
-def _refill_url_audio(config, job_dir, video_path) -> str | None:
+def _refill_url_audio(config, job_dir, video_path, download_errors) -> str | None:
     """P364 旧合同：已下完的视频不重下，只把缺失的独立音频补回来。
 
     这不是新能力。2026-07-11 真实任务 `754d144731` 就是这么跑通的
@@ -2010,15 +2006,12 @@ def _refill_url_audio(config, job_dir, video_path) -> str | None:
     stderr_progress("download", 1, "正在补下载音频…")
     got = download_audio_only(
         source_url, str(job_dir), progress_callback=_dl_cb,
-        force_fresh=bool(stale),
+        force_fresh=bool(stale), on_error=download_errors.__setitem__,
     )
-    if not got:
-        _log.error("P364 补下载音频失败")
-        return None
     return _valid_audio_asset(got, job_dir)
 
 
-def _fail_url_source(message: str, failure_kind: str) -> None:
+def _fail_url_source(message: str, failure_kind: str, detail: str | None = None) -> None:
     """URL 任务在进入流水线之前失败的唯一出口。
 
     必须用 `emit("error", ...)` 而不是 `stderr_progress("error", ...)`：后者固定输出
@@ -2030,12 +2023,15 @@ def _fail_url_source(message: str, failure_kind: str) -> None:
     """
     _log.error("P443 URL 任务在下载/恢复阶段终止: %s", failure_kind)
     _user_log.warning(message)  # P384：人话进 user.log
-    emit("error", message=message, stage="download", failure_kind=failure_kind)
+    if detail:
+        _user_log.warning("下载器报错：%s", detail)
+    emit("error", message=message, stage="download", failure_kind=failure_kind,
+         download_error_detail=detail)
     sys.exit(1)
 
 
 def _require_url_audio_asset(
-    config, job_dir, video_path, audio_path, *, rediscover=False
+    config, job_dir, video_path, audio_path, *, rediscover=False, download_errors=None
 ):
     """URL 任务的音频资产合同：首次下载和断点恢复共用这一道检查。
 
@@ -2047,6 +2043,7 @@ def _require_url_audio_asset(
     都拿不到有效独立音频时，回落到"视频自带音轨"；连音轨都没有就必须停下——
     video-only 文件不等于原视频本来无声，静默放行的结果就是用户拿到一个没有声音的成品。
     """
+    download_errors = download_errors if download_errors is not None else {}
     origin = "download"
     if rediscover:
         candidates = _find_local_url_audio(job_dir, _url_audio_prefix(video_path))
@@ -2067,13 +2064,14 @@ def _require_url_audio_asset(
             _log.info("URL 视频自带音轨，将从视频中提取: %s", video_path)
             return
         if rediscover:
-            audio_path = _refill_url_audio(config, job_dir, video_path)
+            audio_path = _refill_url_audio(config, job_dir, video_path, download_errors)
             origin = "refill"
         if not audio_path:
             _fail_url_source(
-                "音频下载失败，请检查网络后重新提交。"
-                "已下载视频会保留，重新提交时会尽量复用已下载部分。",
+                "音频下载失败，请检查网络后在这张卡上重试。"
+                "已下载的画面会保留，校验通过后只补下载音频。",
                 "url_audio_missing",
+                download_errors.get("audio") or "未取得可用的独立音频，视频也没有可用音轨。",
             )
 
     config["dl_audio_path"] = audio_path
@@ -2089,12 +2087,46 @@ def _require_url_audio_asset(
     )
 
 
+def _valid_url_retry_picture(video_path, job_dir) -> bool:
+    """从头到尾解码已有画面，确认容器和画面数据都能读取。"""
+    from backend.output_artifacts import _contained_file
+
+    source = _contained_file(Path(video_path), Path(job_dir))
+    if source is None:
+        return False
+    stderr_progress("download", 0, "正在检查已下载的画面…")
+    try:
+        result = subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-err_detect", "explode",
+             "-i", str(source), "-map", "0:V:0", "-abort_on", "empty_output", "-f", "null", "-"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            encoding="utf-8", errors="replace", timeout=1800, **subprocess_no_window_kwargs(),
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        _fail_url_source("暂时无法检查已下载的画面，请稍后重试。", "url_audio_missing", str(exc))
+    if result.returncode != 0:
+        _log.warning("已下载的画面校验失败，需重下载：%s", result.stderr.strip())
+        return False
+    return True
+
+
+def _record_link_picture(job_dir, picture, url):
+    from backend.core.video_downloader import record_downloaded_picture
+
+    if not record_downloaded_picture(job_dir, picture, url):
+        emit("source_ready", path=str(picture))
+        _fail_url_source("画面已下载，但任务记录无法保存。请检查磁盘空间或文件权限后重试。",
+                         "url_audio_missing")
+
+
 def _download_source_if_url(config, job_dir, video_path):
     """P174: 若 config 带 source_url，先透明下载视频，回填路径到 config，返回新的 video_path。
 
     无 source_url 时原样返回。下载工具缺失或下载失败时打进度并 sys.exit(1)（与原行为一致）。
     P367 partial retry/accept 时，如果本地视频文件仍然存在，直接复用不重新下载。
     """
+    source_url = config.get("source_url", "")
+    retry_download = bool(source_url and config.get("_retry_download"))
     if (
         (
             config.get("_resume")
@@ -2103,6 +2135,7 @@ def _download_source_if_url(config, job_dir, video_path):
         )
         and video_path
         and Path(video_path).is_file()
+        and (not retry_download or _valid_url_retry_picture(video_path, job_dir))
     ):
         _log.info("P367 partial 复用本地视频，跳过下载: %s", video_path)
         # P516：名字从地址现算，这里不再改名（地址就是记录里那一个）。
@@ -2110,11 +2143,15 @@ def _download_source_if_url(config, job_dir, video_path):
         # 上一个进程的内存里，这里必须重新取得，否则声音地图和最终封装会退回到只有
         # 画面的文件，用户拿到无声成品。
         if config.get("source_url"):
+            if retry_download:
+                _record_link_picture(job_dir, video_path, source_url)
+                emit("source_ready", path=str(video_path))
             _require_url_audio_asset(
                 config, job_dir, video_path, None, rediscover=True
             )
+            if retry_download:
+                stderr_progress("download", 3, "视频下载完成")
         return video_path
-    source_url = config.get("source_url", "")
     if not source_url:
         return video_path
     stderr_progress("download", 0, "正在下载视频…")
@@ -2125,19 +2162,26 @@ def _download_source_if_url(config, job_dir, video_path):
             "yt-dlp 未安装，无法下载在线视频。请在终端运行: pip install yt-dlp",
             "ytdlp_missing",
         )
-    dl_result = download_video(source_url, str(job_dir), progress_callback=_dl_cb)
+    download_errors = {}
+    dl_result = download_video(
+        source_url, str(job_dir), progress_callback=_dl_cb,
+        on_error=download_errors.__setitem__, force_fresh_video=retry_download,
+        on_video_ready=lambda path: _record_link_picture(job_dir, path, source_url),
+    )
     if not dl_result:
-        _log.error("视频下载失败: %s", source_url)  # 技术日志含网址，只进 debug.log
         _fail_url_source(
-            "视频下载失败，请检查链接是否有效、网络是否正常",
+            "画面下载失败，请检查链接和网络后在这张卡上重试。",
             "url_download_failed",
+            download_errors.get("video") or "下载器未返回可用画面文件。",
         )
     dl_video_path, dl_audio_path = dl_result
     video_path = dl_video_path
     config["video_path"] = video_path
     # Z1：下载好的文件就是这个任务的原视频地址——交给主程序写进任务记录（只这一次）
     emit("source_ready", path=str(dl_video_path))
-    _require_url_audio_asset(config, job_dir, dl_video_path, dl_audio_path)
+    _require_url_audio_asset(
+        config, job_dir, dl_video_path, dl_audio_path, download_errors=download_errors,
+    )
     stderr_progress("download", 3, "视频下载完成")
     return video_path
 
@@ -3984,12 +4028,8 @@ def _delivery_plan(job_dir: Path, config: dict, output_mode: str,
         if video is None or not is_valid_media_file(video, job_dir):
             raise DeliveryError("本轮没有找到可用的成品视频，不交付")
         artifacts[output_mode] = video
-    target_dir = config.get("_export_target_dir")
-    destination_config = {**config, "savePath": target_dir} if target_dir else config
     destinations = saved_output_paths(
-        destination_config, artifacts, output_mode,
-        # 本轮原视频地址（worker_manager 写进运行设置；链接任务下载完成后同样写这里）
-        source_path=None if target_dir else config.get("video_path"), job_dir=job_dir,
+        config, artifacts, output_mode, export_dir=config.get("_export_target_dir"),
     )
     if not destinations:
         raise DeliveryError(f"未知的成品模式: {output_mode}")
@@ -4128,7 +4168,16 @@ def _deliver_outputs(job_dir, config: dict, run_id: str, *,
         _log.info("已经不是当前轮次，跳过交付")
         return False
 
-    _ensure_save_dir(plan[0][1].parent)
+    folder = plan[0][1].parent
+    if folder.name == "成品":
+        from backend.runtime_paths import output_directory
+        if folder == output_directory():
+            from backend.output_artifacts import ensure_output_folder
+            try:
+                ensure_output_folder(folder)
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise DeliveryError("无法准备默认成品文件夹") from exc
+    _ensure_save_dir(folder)
 
     reuse_numbered = bool(output_mode in DOCUMENT_MODES and config.get("_export_only")
                           and config.get("_resume_export_delivery") is True)
@@ -4140,6 +4189,10 @@ def _deliver_outputs(job_dir, config: dict, run_id: str, *,
     if not _still_current_run(job_dir, run_id):
         _log.warning("成品已送达，但已不是当前轮次，不宣告完成")
         return False
+
+    from backend.output_artifacts import record_output_folder
+    if not record_output_folder(job_dir, run_id, folder):
+        raise DeliveryError("成品已复制，但无法记录保存位置，请检查任务缓存的写入权限。")
 
     if on_delivered() is False:        # 第 11 步中再次确认本轮仍有效
         return False

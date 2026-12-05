@@ -6,6 +6,8 @@
 import json
 import re
 from pathlib import Path
+import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -403,9 +405,10 @@ def test_openai_format_json_request_is_unchanged(monkeypatch, module, cls, args,
 @pytest.fixture
 def recognizer_cache_spy(monkeypatch):
     from backend.core import qwen_asr_runner as runner
-    from mlx_qwen3_asr.load_models import _ModelHolder
     cleared = []
-    monkeypatch.setattr(_ModelHolder, "clear", classmethod(lambda cls: cleared.append(1)))
+    # 这里只验证识别结束会调用缓存清理接口，模型和识别本身均使用替身。
+    holder = SimpleNamespace(clear=lambda: cleared.append(1))
+    monkeypatch.setitem(sys.modules, "mlx_qwen3_asr.load_models", SimpleNamespace(_ModelHolder=holder))
     monkeypatch.setattr(runner, "_USE_MLX", True)
     monkeypatch.setattr(runner, "_load_qwen_model", lambda: "/managed/qwen_asr")
     monkeypatch.setattr(runner, "_write_qwen_raw_diagnostic", lambda *a, **k: None)

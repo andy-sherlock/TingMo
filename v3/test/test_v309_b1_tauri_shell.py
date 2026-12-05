@@ -160,15 +160,17 @@ def test_worker_manager_shutdown_all_continues_after_single_worker_error():
             self.waited = True
 
     manager = WorkerManager()
+    failed = FailingProc()
     survivor = FakeProc()
-    manager._processes = {"bad": FailingProc(), "good": survivor}
+    manager._processes = {"bad": failed, "good": survivor}
     manager._job_dirs = {"bad": Path("/tmp/bad"), "good": Path("/tmp/good")}
 
     manager.shutdown_all()
 
     assert survivor.killed is True
     assert survivor.waited is True
-    assert manager._processes == {}
+    assert manager._processes == {"bad": failed}
+    assert manager.has_pending_work()
     assert manager._job_dirs == {}
 
 
@@ -294,9 +296,8 @@ def test_tauri_b1_startup_failure_and_health_timeout_are_wired():
     root = Path(__file__).resolve().parents[1]
     source = (root / "src-tauri" / "src" / "main.rs").read_text(encoding="utf-8")
 
-    assert "set_read_timeout" in source
-    assert "set_write_timeout" in source
-    assert "Duration::from_secs(2)" in source
-    assert "Duration::from_secs(30)" in source
+    html = (root / "frontend" / "index.html").read_text(encoding="utf-8")
+    assert "SERVICE_START_LIMIT=30000" in html
+    assert "fetchWithTimeout('/api/health" in html
     assert "desktop-startup-error.html" in source
-    assert "show_startup_error" in source
+    assert "restart_desktop_backend" in source and "restart_desktop_backend" in html

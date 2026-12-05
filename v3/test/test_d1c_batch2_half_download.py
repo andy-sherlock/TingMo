@@ -5,7 +5,9 @@
 已完成 / 部分完成的任务、本地视频任务一律不碰。
 """
 
+import asyncio
 import json
+import shutil
 
 from backend import main
 from test.test_d1b_frontend import _function_source, _run_node
@@ -27,6 +29,7 @@ def _job(root, job_id, *, status, source_url="https://www.youtube.com/watch?v=x"
 
 def _scan(monkeypatch, root):
     monkeypatch.setattr(main, "JOBS_DIR", root)
+    monkeypatch.setattr(main, "previous_data_roots", lambda: ())
     monkeypatch.setattr(main, "GLOBAL_HASH_INDEX", {})
     monkeypatch.setattr(main, "JOB_ID_TO_HASH", {})
     monkeypatch.setattr(main.worker_manager, "is_alive", lambda jid: False)
@@ -64,7 +67,43 @@ def test_everything_else_is_left_alone(tmp_path, monkeypatch):
     for name, job_dir in kept.items():
         assert (job_dir / "meta.json").is_file(), f"{name} 不该被删"
     assert set(main.JOB_ID_TO_HASH) == set(kept)
+    assert len(set(main.JOB_ID_TO_HASH.values())) == len(kept)
+    # 同指纹任务仍可各自更新状态；取消去重入口后，余下任务仍可被发现。
+    main._update_hash_index("dl", "running")
+    assert main.GLOBAL_HASH_INDEX[main.JOB_ID_TO_HASH["dl"]]["status"] == "running"
+    logical_key = main._task_key("f" * 64, {"model": "large-v2"})
+    deleted = main.GLOBAL_HASH_INDEX[logical_key]["job_id"]
+    main._cleanup_hash_index(deleted)
+    assert main.GLOBAL_HASH_INDEX[logical_key]["job_id"] in set(kept) - {deleted}
     assert outside.read_bytes() == b"mine"
+
+
+
+def test_resubmitting_reuses_remaining_job_when_primary_folder_is_gone(tmp_path, monkeypatch):
+    source = tmp_path / "video.mp4"
+    source.write_bytes(b"video")
+    root = tmp_path / "jobs"
+    root.mkdir()
+    for jid in ("a", "b"):
+        _job(root, jid, status="done", source_url=None, source_path=str(source))
+    _scan(monkeypatch, root)
+    key = main._task_key("f" * 64, {"model": "large-v2"})
+    removed = main.GLOBAL_HASH_INDEX[key]["job_id"]
+    shutil.rmtree(root / removed)
+
+    class Request:
+        headers = {"content-type": "application/json"}
+
+        async def json(self):
+            return {"local_path": str(source), "config": {"model": "large-v2"}}
+
+    monkeypatch.setattr(main, "_hash_local_file", lambda _p: "f" * 64)
+    monkeypatch.setattr(main, "_require_license", lambda: None)
+    response = asyncio.run(main.create_job(Request()))
+    remaining = ({"a", "b"} - {removed}).pop()
+    assert response["found"] is True and response["job_id"] == remaining
+    assert main.GLOBAL_HASH_INDEX[key]["job_id"] == remaining
+    assert [path.name for path in root.iterdir()] == [remaining]
 
 
 def _reconnect(status_code):

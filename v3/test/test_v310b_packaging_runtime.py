@@ -2,6 +2,7 @@
 
 import ast
 import getpass
+import importlib.metadata
 import importlib.util
 import json
 import logging
@@ -327,7 +328,7 @@ def test_tauri_bundled_backend_and_windows_shutdown():
     assert "std::os::windows::process::CommandExt" in rust
     assert 'windows_subsystem = "windows"' in rust
     assert rust.count(".creation_flags(0x08000000)") >= 2
-    shutdown = rust[rust.index('Command::new("taskkill")'):]
+    shutdown = rust[rust.index('Command::new(windows_system32().join("taskkill.exe"))'):]
     assert all(arg in shutdown[:shutdown.index("child.kill()")] for arg in ('"/PID"', '"/T"', '"/F"'))
 
 
@@ -356,6 +357,8 @@ def test_mlx_dependencies_select_apple_silicon_only():
 @pytest.fixture
 def packaging_project(tmp_path, monkeypatch):
     # 把真实脚本移到带中文、空格的项目中，只替换外部打包器。
+    from backend.core.hardware_detector import WHISPER_CUDA_DLLS
+
     root = tmp_path / "听墨 项目"
     script = root / "scripts/build_backend.py"
     script.parent.mkdir(parents=True)
@@ -372,6 +375,16 @@ def packaging_project(tmp_path, monkeypatch):
     (mlx_package / "lib/mlx.metallib").write_bytes(b"MTLB fixture")
     mlx_spec = SimpleNamespace(origin=None, submodule_search_locations=[str(root / "namespace/mlx"), str(mlx_package)])
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: mlx_spec if name == "mlx" else object())
+    cuda_wheels = root / "site-packages/nvidia"
+    cuda_wheels.mkdir()
+    for name in WHISPER_CUDA_DLLS:
+        (cuda_wheels / name).write_bytes(b"NVIDIA fixture")
+    monkeypatch.setattr(importlib.metadata, "distribution", lambda package: SimpleNamespace(
+        files=[Path(name) for name in (
+            WHISPER_CUDA_DLLS[:1] if package == "nvidia-cuda-runtime-cu12" else WHISPER_CUDA_DLLS[1:]
+        )],
+        locate_file=lambda file: cuda_wheels / file,
+    ))
 
     def create_onedir(cmd, *, cwd, check):
         assert cwd == root and check
@@ -387,6 +400,9 @@ def packaging_project(tmp_path, monkeypatch):
                     shutil.copyfile(src, internal / dest / Path(src).name)
             elif flag == "--collect-all" and value == "mlx":
                 (internal / "libmlx.dylib").touch()
+            elif flag == "--collect-all" and value == "ctranslate2" and sys.platform == "win32":
+                (internal / "ctranslate2").mkdir()
+                (internal / "ctranslate2/cudnn64_9.dll").write_bytes(b"cuDNN fixture")
         (internal / "library").touch()
         exe_name = "tingmo-backend.exe" if sys.platform == "win32" else "tingmo-backend"
         (dist / exe_name).touch()
@@ -434,6 +450,11 @@ def test_build_script_packages_onedir_for_the_host(packaging_project, monkeypatc
     assert metallib.is_file() == apple
     if apple:
         assert metallib.read_bytes() == b"MTLB fixture"
+    if target == "win32":
+        from backend.core.hardware_detector import WHISPER_CUDA_DIR, WHISPER_CUDA_DLLS
+
+        for name in WHISPER_CUDA_DLLS:
+            assert (published / "_internal" / WHISPER_CUDA_DIR / name).read_bytes() == b"NVIDIA fixture"
 
 
 @pytest.mark.parametrize("missing_from", ["安装环境", "成品根目录"])
@@ -462,6 +483,20 @@ def test_apple_build_rejects_missing_metallib_before_replacing_backend(packaging
         entry()
     assert previous.read_bytes() == b"previous"
     assert build.call_count == (0 if missing_from == "安装环境" else 1)
+
+
+def test_windows_build_rejects_missing_cublas_before_replacing_backend(packaging_project, monkeypatch):
+    root, entry, build = packaging_project
+    monkeypatch.setattr(sys, "platform", "win32")
+    previous = root / "src-tauri/resources/backend-dist/tingmo-backend.exe"
+    previous.parent.mkdir(parents=True)
+    previous.write_bytes(b"previous")
+    (root / "site-packages/nvidia/cublas64_12.dll").unlink()
+
+    with pytest.raises(FileNotFoundError, match=r"cublas64_12\.dll"):
+        entry()
+    assert previous.read_bytes() == b"previous"
+    build.assert_not_called()
 
 
 @pytest.fixture

@@ -3,6 +3,8 @@
 import re
 from pathlib import PurePath
 
+from .core.video_downloader import redact_download_urls
+
 SCHEMA_VERSION = 1
 PUBLIC_TASK_STATE_FIELDS = (
     "schema_version", "job_id", "run_id", "revision", "status", "phase",
@@ -228,6 +230,42 @@ def _display(job, status, phase):
     return message or "正在处理任务", activity
 
 
+_LINK_DOWNLOAD_FAILURES = {
+    "url_download_failed", "url_audio_missing", "url_audio_ambiguous", "ytdlp_missing",
+}
+
+
+def can_retry_link_download(job: dict) -> bool:
+    config = job.get("config")
+    if not isinstance(config, dict) or not config.get("source_url"):
+        return False
+    status, stage = job.get("status"), job.get("stage")
+    kind = job.get("failure_kind")
+    if status == "error":
+        return stage == "download" or (isinstance(kind, str) and kind in _LINK_DOWNLOAD_FAILURES)
+    return status == "interrupted" and stage == "download" and job.get("run_kind") == "download_retry"
+
+
+def _download_error_reason(job: dict) -> str | None:
+    detail = job.get("download_error_detail")
+    if not isinstance(detail, str) or not detail:
+        return None
+    detail = redact_download_urls(detail)
+    http = re.search(r"\bHTTP(?: Error)? (\d{3})\b", detail, re.IGNORECASE)
+    if http:
+        code = http.group(1)
+        reason = {
+            "403": "视频站点拒绝访问",
+            "404": "视频站点找不到下载资源",
+            "429": "视频站点限制了请求频率",
+        }.get(code, "视频站点返回下载错误")
+        return f"{reason}（HTTP {code}）。"
+    if "timeout" in detail.lower() or "timed out" in detail.lower():
+        return "视频站点响应超时。"
+    detail = re.sub(r"^(?:\w+(?:Error|Exception):\s*|ERROR:\s*)+", "", detail)
+    return safe_public_text(" ".join(detail.split()), job)
+
+
 def build_public_task_state(job: dict) -> dict:
     """从一份任务事实生成公开状态；不改输入、不读磁盘、不持有状态。"""
     job = job if isinstance(job, dict) else {}
@@ -254,6 +292,11 @@ def build_public_task_state(job: dict) -> dict:
     action = ("save" if partial_action == "retry" and job.get("resume_action") == "save"
               else partial_action or job.get("resume_action"))
     action = action if action in {"retry", "accept", "save"} else None
+    retry_download = can_retry_link_download(job)
+    if retry_download:
+        action = "download"
+    download_error_reason = _download_error_reason(job) if retry_download and status == "error" else None
+    failure_kind = job.get("failure_kind")
     try:
         percent = max(0, min(100, round(float(job.get("progress", 0)))))
     except (TypeError, ValueError, OverflowError):
@@ -270,10 +313,17 @@ def build_public_task_state(job: dict) -> dict:
         "revision": _int(job.get("revision")) or 0, "status": status, "phase": phase,
         "percent": 100 if status in {"done", "error"} else percent,
         "progress": _progress(job), "display_message": message, "activity": activity,
-        "actions": {"can_resume": status == "interrupted",
+        "actions": {"can_resume": status == "interrupted" or retry_download,
                     "can_retry": status == "partial" and (_int(job.get("failed_count")) or 0) > 0,
                     "resume_action": action},
         "result": {"output_ready": output_ready,
-                   **({"failure_kind": "no_key"} if needs_key else {}),
-                   "can_show_output_folder": output_ready, "quality": quality},
+                   **({"failure_kind": failure_kind}
+                      if needs_key or (retry_download and isinstance(failure_kind, str)
+                                       and failure_kind in _LINK_DOWNLOAD_FAILURES)
+                      else {}),
+                   **({"download_error_reason": download_error_reason} if download_error_reason else {}),
+                   "can_show_output_folder": output_ready,
+                   **({"output_in_products_folder": True}
+                      if output_ready and job.get("output_in_products_folder") is True else {}),
+                   "quality": quality},
     }

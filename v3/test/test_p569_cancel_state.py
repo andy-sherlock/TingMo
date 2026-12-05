@@ -44,6 +44,7 @@ const sbtn=nodes.startBtn,uri=nodes.urlInput,lpi=nodes.localPathInput,df=nodes.d
 const _vb=nodes.videoBox;
 const State={settings:{},videoFile:{name:'当前视频.mp4'},sourceUrl:null,localPath:null,doneJobConfig:null};
 const activeJobs={};let settingsLocked=true,scene='processing',ids=['old'];
+let desktopClosing=false;
 const localStorage={getItem:key=>key==='activeJobs'?JSON.stringify(ids):null,setItem(){}};
 const readActiveJobIds=()=>ids;
 const removeActiveJobId=jid=>{ids=ids.filter(id=>id!==jid)};
@@ -1390,29 +1391,44 @@ console.log(JSON.stringify({clearedOnConnect,error:card.classList.contains('job-
 
 
 def test_startup_checks_model_once_before_recovering_jobs():
-    startup = re.search(
-        r"document\.addEventListener\('DOMContentLoaded',async\(\)=>\{\n(.*?)\n\}\);", HTML, re.S,
-    ).group(1)
+    init = HTML.split("// ============ Init ============", 1)[1].split("</script>", 1)[0]
     environment = r"""
-let restoreCount=0,modelRequests=0,modelsLoaded=false,releaseModel;
+let restoreCount=0,modelRequests=0,modelsLoaded=false,releaseModel,_backendReachable;
+let outputDirectoryRequest=0,directoryRequests=0,releaseDirectory;
 const ready=new Promise(resolve=>{releaseModel=resolve});
-const localStorage={getItem:()=>null};
-const State={settings:{}};
-const fetch=async(url)=>({ok:true,json:async()=>url==='/api/config'?{model:'large-v2'}:{}});
-const $=()=>null,buildModelSlider=()=>{},buildKeyList=()=>{},renderSettingsToDOM=()=>{};
-const mountSettingsDrawer=()=>{},updatePreview=()=>{},updateSavePathDisplay=()=>{};
+const directory=new Promise(resolve=>{releaseDirectory=resolve});
+const desktopInvoke=null, startupSettingsBaseline=null, configNeedsSave=false;
+const document={addEventListener(){}};
+const $=()=>({close(){}});
+const sbtn={toggleAttribute(){},setAttribute(){}};
+const envNeedsPrepare=()=>false,envRuntimeBlocked=()=>false;
+const renderEnv=()=>{},getSimulateParam=()=>'',checkLicenseStatus=async()=>{};
+const updateBackendLists=()=>{};
+const showActualOutputDirectory=()=>{};
+const fetchWithTimeout=async url=>{
+  if(url==='/api/data-directory'){directoryRequests++;return directory}
+  return {ok:true,json:async()=>({ok:true,version:'3.10',startup:'complete',environment:{}})};
+};
 async function fetchModelStatus(){modelRequests++;await ready;modelsLoaded=true}
 async function restoreActiveJobsAtStartup(){
   if(!modelsLoaded)throw new Error('旧任务在模型状态返回前恢复');
   restoreCount++;
 }
 """
-    script = "\n".join([
-        environment, *(function_source(name) for name in ("loadConfig", "rebuildDynamicWidgets", "syncUI")),
-        "const start=async()=>{", startup, "};",
-        "const pending=start();setImmediate(async()=>{releaseModel();await pending;"
-        "console.log(JSON.stringify({modelRequests,restoreCount}))});",
-    ])
+    script = "\n".join([environment, function_source("loadActualOutputDirectory"), init]) + r"""
+(async()=>{
+  await pollStartup();
+  if(restoreCount!==0||modelRequests!==1)throw new Error('模型检查应先启动，每轮只做一次');
+  if(directoryRequests!==1)throw new Error('就绪后应读取一次成品目录');
+  releaseModel();
+  await new Promise(resolve=>setImmediate(resolve));
+  await pollStartup();
+  if(restoreCount!==1)throw new Error('成品目录尚未返回时也应恢复旧任务');
+  if(directoryRequests!==1)throw new Error('成品目录不应在同一轮启动中重查');
+  releaseDirectory({ok:true,json:async()=>({output:'/tmp/听墨成品'})});
+  console.log(JSON.stringify({modelRequests,restoreCount}));
+})().catch(error=>{console.error(error);process.exitCode=1});
+"""
     result = subprocess.run(["node", "-e", script], text=True, capture_output=True)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {"modelRequests": 1, "restoreCount": 1}

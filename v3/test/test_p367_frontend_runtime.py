@@ -443,22 +443,23 @@ def test_task_config_cannot_overwrite_frontend_keys_or_restore_retired_switch():
 
 
 def test_old_browser_settings_cannot_restore_or_save_translation_switch():
+    config = HTML.split("// ============ Config Persistence ============", 1)[1].split("// ============ Job ============", 1)[0]
     js = "\n".join([
-        _function_source("loadConfig"), _function_source("saveConfig"),
+        config,
         """const State={settings:{model:'large-v2',apiKeys:[]}};
 const DEFAULT_SUBTITLE_FONT='Sarasa UI SC';
 const syncUI=()=>{},updateSavePathDisplay=()=>{};
-let _configSavePromise=Promise.resolve(true), saved, sent;
+let saved, sent;const startupPhase='ready';
 const localStorage={getItem:()=>JSON.stringify({model:'large-v3',contextAware:false}),
   setItem:(_,value)=>{saved=JSON.parse(value)}};
-const fetch=async(_,request)=>{
-  if(request)sent=JSON.parse(request.body);
+const fetchWithTimeout=async(_,request)=>{
+  if(request?.body)sent=JSON.parse(request.body);
   return {ok:true,json:async()=>({model:'large-v3',contextAware:true})};
 };
 (async()=>{
-  loadConfig();
+  loadLocalConfig();
   const restoredFromDisk={...State.settings};
-  await new Promise(resolve=>setImmediate(resolve));
+  await loadConfig();
   await saveConfig();
   console.log(JSON.stringify([restoredFromDisk,State.settings,saved,sent]));
 })();""",
@@ -560,7 +561,7 @@ def test_one_click_resume_calls_same_job_endpoint_and_reconnects():
     js = "\n".join([
         "const State={settings:{apiKeys:[]},configReady:true};async function startGate(){return {}}let _configSaveInFlight=false;let _configSavePromise=Promise.resolve(true);",
         "const activeJobs={j:{config:{old:true},ws:null}};const events=[];const fetch=async(url,options)=>{events.push([url,options.method]);return{ok:true,json:async()=>({status:'running',config:{fresh:true}})}};",
-        "const showToast=m=>events.push(['toast',m]);const connectCard=jid=>events.push(['connect',jid]);const saveActiveJobs=()=>events.push(['save']);const setScene=s=>events.push(['scene',s]);const showVideoBox=()=>{};const $=id=>({textContent:'',style:{},classList:{add(){},remove(){}}});",
+        "const showToast=m=>events.push(['toast',m]);const connectCard=jid=>events.push(['connect',jid]);const saveActiveJobs=()=>events.push(['save']);const setScene=s=>events.push(['scene',s]);const showVideoBox=()=>{};const $=id=>({textContent:'',style:{},classList:{contains(){return false},add(){},remove(){}}});",
         _function_source("resumeInterruptedJob"),
         "(async()=>{const button={disabled:false};const ok=await resumeInterruptedJob('j',button);console.log(JSON.stringify({ok,disabled:button.disabled,config:activeJobs.j.config,events}))})()",
     ])

@@ -1,7 +1,11 @@
-"""定位源码或 PyInstaller 安装目录里的只读资源和媒体工具。"""
+"""定位程序只读资源及用户数据。"""
 
+from functools import lru_cache
+import json
 import os
 from pathlib import Path
+from tempfile import TemporaryFile
+import stat
 import subprocess
 import sys
 
@@ -80,3 +84,249 @@ def subprocess_no_window_kwargs() -> dict:
     if sys.platform == "win32":
         return {"creationflags": subprocess.CREATE_NO_WINDOW}
     return {}
+
+
+LEGACY_OUTPUT = "~/Downloads/TingMo"
+
+
+def legacy_data_root() -> Path:
+    return Path.home() / ".video-subber"
+
+
+def settings_root() -> Path:
+    legacy = legacy_data_root()
+    # 项目档与设置共用父目录。已有任何一种数据就沿用原位置。
+    if any(os.path.lexists(legacy / name) for name in ("config.json", "data-paths.json", "projects")):
+        return legacy
+    return Path.home() / ".tingmo"
+
+
+def data_locations_path() -> Path:
+    return settings_root() / "data-paths.json"
+
+
+def installation_dir() -> Path | None:
+    installed = os.environ.get("VSUB_INSTALL_DIR")
+    if installed:
+        return Path(installed).resolve()
+    return Path(sys.executable).resolve().parent if is_frozen() else None
+
+
+def check_writable_directory(path: Path) -> None:
+    """真正尝试写入，Windows 目录权限不能只靠 os.access 判断。"""
+    path.mkdir(parents=True, exist_ok=True)
+    with TemporaryFile(dir=path):
+        pass
+
+
+def direct_path_stat(path: Path) -> os.stat_result:
+    """查询绝对路径。遇到软链接或 Windows 目录联接时停止。"""
+    if (not path.is_absolute() or ".." in path.parts
+            or path.drive.startswith(("\\\\?\\", "\\\\.\\")) or "\0" in str(path)):
+        raise ValueError("路径格式无效")
+    for part in (*reversed(path.parents), path):
+        info = part.lstat()
+        if (stat.S_ISLNK(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ValueError("路径包含链接或目录联接")
+    return info
+
+
+@lru_cache(maxsize=1)
+def _windows_security_api():
+    import ctypes
+    from ctypes import wintypes
+
+    security = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    pointer = ctypes.c_void_p
+    out_pointer = ctypes.POINTER(pointer)
+    number = wintypes.DWORD
+    signature = (
+        (kernel.GetCurrentProcess, [], wintypes.HANDLE),
+        (kernel.CloseHandle, [wintypes.HANDLE], wintypes.BOOL),
+        (kernel.LocalFree, [pointer], pointer),
+        (security.OpenProcessToken, [wintypes.HANDLE, number, out_pointer], wintypes.BOOL),
+        (security.GetTokenInformation,
+         [wintypes.HANDLE, ctypes.c_int, pointer, number, ctypes.POINTER(number)], wintypes.BOOL),
+        (security.ConvertSidToStringSidW, [pointer, out_pointer], wintypes.BOOL),
+        (security.GetNamedSecurityInfoW,
+         [wintypes.LPCWSTR, ctypes.c_int, number, *([out_pointer] * 5)], number),
+        (security.GetAclInformation, [pointer, pointer, number, ctypes.c_int], wintypes.BOOL),
+        (security.GetAce, [pointer, number, out_pointer], wintypes.BOOL),
+    )
+    for function, arguments, result in signature:
+        function.argtypes = arguments
+        function.restype = result
+    return security, kernel
+
+
+def _windows_sid_text(security, kernel, sid) -> str:
+    import ctypes
+
+    text = ctypes.c_void_p()
+    if not security.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return ctypes.wstring_at(text.value)
+    finally:
+        kernel.LocalFree(text)
+
+
+@lru_cache(maxsize=1)
+def _windows_account_sid() -> str:
+    import ctypes
+    from ctypes import wintypes
+
+    security, kernel = _windows_security_api()
+    token = ctypes.c_void_p()
+    if not security.OpenProcessToken(kernel.GetCurrentProcess(), 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        size = wintypes.DWORD()
+        token_user = 1
+        security.GetTokenInformation(token, token_user, None, 0, ctypes.byref(size))
+        if not size.value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        buffer = ctypes.create_string_buffer(size.value)
+        if not security.GetTokenInformation(token, token_user, buffer, size, ctypes.byref(size)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        # TOKEN_USER 的首成员是 SID_AND_ATTRIBUTES，首字段即 SID 指针。
+        sid = ctypes.c_void_p.from_buffer(buffer).value
+        return _windows_sid_text(security, kernel, sid)
+    finally:
+        kernel.CloseHandle(token)
+
+
+def _windows_path_access(path: Path) -> tuple[str, set[str]] | None:
+    import ctypes
+    from ctypes import wintypes
+
+    security, kernel = _windows_security_api()
+    owner, acl, descriptor = (ctypes.c_void_p() for _ in range(3))
+    # SE_FILE_OBJECT，读取 OWNER_SECURITY_INFORMATION 和 DACL_SECURITY_INFORMATION。
+    failure = security.GetNamedSecurityInfoW(str(path), 1, 0x01 | 0x04, ctypes.byref(owner), None,
+                                            ctypes.byref(acl), None, ctypes.byref(descriptor))
+    try:
+        if failure or not owner.value or not acl.value:
+            return None
+        sizes = (wintypes.DWORD * 3)()
+        if not security.GetAclInformation(acl, sizes, ctypes.sizeof(sizes), 2):  # AclSizeInformation
+            return None
+        allowed = set()
+        for index in range(sizes[0]):
+            entry = ctypes.c_void_p()
+            if not security.GetAce(acl, index, ctypes.byref(entry)):
+                return None
+            kind = ctypes.c_ubyte.from_address(entry.value).value
+            if kind == 1:  # ACCESS_DENIED_ACE
+                continue
+            if kind != 0:  # 不能确认更复杂的授权规则，保留数据。
+                return None
+            # ACCESS_ALLOWED_ACE 的 SID 紧跟 4 字节头部与 4 字节权限掩码。
+            allowed.add(_windows_sid_text(security, kernel, entry.value + 8))
+        return _windows_sid_text(security, kernel, owner), allowed
+    finally:
+        if descriptor.value:
+            kernel.LocalFree(descriptor)
+
+
+def windows_path_is_private(path: Path) -> bool:
+    """实际运行账户必须拥有此位置，且无其他普通账户或组可访问。"""
+    try:
+        account = _windows_account_sid()
+        access = _windows_path_access(path)
+    except (AttributeError, OSError, ValueError):
+        return False
+    if not access:
+        return False
+    owner, allowed = access
+    system_accounts = {"S-1-5-18", "S-1-5-32-544"}  # LocalSystem、内置 Administrators
+    return owner == account and account in allowed and allowed <= system_accounts | {account}
+
+
+def windows_data_candidates(install: Path, legacy: Path, local_app_data) -> tuple[Path, Path]:
+    adjacent = install.parent / "TingMo-data"
+    fallback = (Path(local_app_data) / "TingMo") if local_app_data else legacy
+    try:
+        if fallback.resolve().is_relative_to(install):
+            fallback = legacy
+    except (OSError, RuntimeError, ValueError):
+        fallback = legacy
+    return adjacent, fallback
+
+
+def default_data_location() -> tuple[Path, str]:
+    return _default_data_location(
+        sys.platform, installation_dir(), legacy_data_root(),
+        os.environ.get("LOCALAPPDATA"),
+    )
+
+
+@lru_cache(maxsize=8)
+def _default_data_location(platform, install, legacy, local_app_data) -> tuple[Path, str]:
+    if platform == "win32" and install:
+        adjacent, fallback = windows_data_candidates(install, legacy, local_app_data)
+        try:
+            adjacent = validate_data_root(str(adjacent))
+            check_writable_directory(adjacent)
+            return adjacent, ""
+        except (OSError, ValueError, RuntimeError):
+            return fallback.resolve(), f"安装位置旁的 {adjacent} 无法写入，已选择当前用户的数据目录。"
+    return legacy.resolve(), ""
+
+
+def validate_data_root(value: str) -> Path:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("请输入数据根目录的绝对路径。")
+    path = Path(value.strip()).expanduser()
+    if not path.is_absolute():
+        raise ValueError("请输入数据根目录的绝对路径。")
+    path = path.resolve()
+    install = installation_dir()
+    if install and path.is_relative_to(install):
+        raise ValueError("请选择程序安装目录以外的位置。")
+    return path
+
+
+def _data_locations() -> dict:
+    try:
+        data = json.loads(data_locations_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def data_root() -> Path:
+    configured = _data_locations().get("root")
+    if configured:
+        try:
+            return validate_data_root(configured)
+        except (OSError, ValueError, RuntimeError):
+            pass
+    return default_data_location()[0]
+
+
+def previous_data_roots() -> tuple[Path, ...]:
+    previous = _data_locations().get("previous", ())
+    candidates = [legacy_data_root()]
+    if isinstance(previous, list):
+        for item in previous:
+            try:
+                candidates.append(validate_data_root(item))
+            except (OSError, ValueError, RuntimeError):
+                continue
+    current = data_root()
+    return tuple(dict.fromkeys(path for path in candidates if path != current))
+
+
+def cuda_runtime_roots() -> tuple[Path, ...]:
+    return tuple(
+        root / "cuda-runtime" for root in (data_root(), *previous_data_roots())
+    )
+
+
+def output_directory(save_path=None, *, root: Path | None = None) -> Path:
+    if isinstance(save_path, str) and save_path.strip() and save_path.strip() != LEGACY_OUTPUT:
+        return Path(save_path.strip()).expanduser().resolve()
+    return (data_root() if root is None else root) / "成品"

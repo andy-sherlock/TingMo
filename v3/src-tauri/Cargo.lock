@@ -3255,6 +3255,9 @@ version = "3.10.0"
 dependencies = [
  "ctrlc",
  "libc",
+ "serde",
+ "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "url",

@@ -668,9 +668,9 @@ def test_worker_message_projects_to_a_safe_websocket_state(monkeypatch, tmp_path
         "status": "running", "config": {}, "run_id": "run-1"
     }), encoding="utf-8")
     monkeypatch.setattr(main, "JOBS_DIR", tmp_path)
-    main.JOBS[job_id] = {
-        "id": job_id, "status": "running", "progress": 0, "run_id": "run-1"
-    }
+    monkeypatch.setattr(main, "JOBS", {
+        job_id: {"id": job_id, "status": "running", "progress": 0, "run_id": "run-1"},
+    })
     message = {
         "type": "progress",
         "run_id": "run-1",

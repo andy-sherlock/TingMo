@@ -179,6 +179,7 @@ class P266MlxWhisperRoutingTests(unittest.TestCase):
         fake_fw.WhisperModel = FakeWhisperModel
 
         with patch.dict(sys.modules, {"faster_whisper": fake_fw}), \
+             patch("backend.core.whisper_runner.faster_whisper_device", return_value="cpu"), \
              patch("backend.core.whisper_runner.resolve_whisper_model_path",
                    return_value="/models/faster/large-v2", create=True):
             from backend.core.whisper_runner import transcribe_with_faster_whisper
@@ -190,7 +191,7 @@ class P266MlxWhisperRoutingTests(unittest.TestCase):
             )
 
         self.assertEqual(calls["model_path"], "/models/faster/large-v2")
-        self.assertEqual(calls["kwargs"]["device"], "auto")
+        self.assertEqual(calls["kwargs"]["device"], "cpu")
         self.assertEqual(info.backend, "faster")
 
     def test_faster_language_probe_uses_local_ready_path(self):

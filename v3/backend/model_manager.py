@@ -10,6 +10,7 @@ import threading
 import time
 from pathlib import Path
 
+from backend import runtime_paths
 from backend.core.whisper_runner import MLX_WHISPER_MODELS, choose_whisper_backend
 
 _log = logging.getLogger("model_manager")
@@ -23,7 +24,7 @@ _FASTER_FALLBACK = {
 }
 _SIZES = {"large-v3-turbo": "~1.6GB", "large-v2": "~2.9GB", "large-v3": "~2.9GB"}
 
-MODEL_ROOT = Path.home() / ".video-subber" / "models" / "whisper"
+MODEL_ROOT = None  # 测试可覆盖，实际路径随用户目录设置读取
 MANIFEST_NAME = "manifest.json"
 
 # 只作为旧缓存兼容读取，不再作为 P308 后的新下载目标。
@@ -80,7 +81,7 @@ MODELS = _build_models(choose_whisper_backend())
 
 def _model_storage_dir(model_id: str, backend: str | None = None) -> Path:
     """本项目自己的 ready 模型目录。只有这个目录写 manifest。"""
-    return MODEL_ROOT / (backend or choose_whisper_backend()) / model_id
+    return (MODEL_ROOT or runtime_paths.data_root() / "models" / "whisper") / (backend or choose_whisper_backend()) / model_id
 
 
 def _manifest_path(model_dir: Path) -> Path:
@@ -257,6 +258,12 @@ def _find_ready_model_dir(model_id: str, backend: str | None = None) -> Path | N
     own_dir = _model_storage_dir(model_id, selected_backend)
     if is_model_ready(model_id, selected_backend):
         return own_dir
+
+    if MODEL_ROOT is None:
+        for root in runtime_paths.previous_data_roots():
+            old = root / "models" / "whisper" / selected_backend / model_id
+            if _manifest_matches(old, model_id, selected_backend) and _has_required_model_files(old):
+                return old
 
     legacy = _legacy_modelscope_model_dir(model_id)
     if legacy:
@@ -485,3 +492,9 @@ def _download_model(model_id: str, state: dict, stop_event=None):
         state["speed_bytes_per_sec"] = 0
         state["speed_text"] = ""
         state["error"] = _friendly_error(str(e))
+
+
+def downloads_in_progress() -> bool:
+    return any(_download_state(entry).get("downloading")
+               or (entry.get("process") is not None and entry["process"].is_alive())
+               for entry in tuple(_downloads.values()))

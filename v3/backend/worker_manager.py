@@ -14,7 +14,19 @@ _log = logging.getLogger(__name__)
 _POPEN_TYPE = subprocess.Popen
 
 
-def _kill_worker(proc):
+def _kill_worker(proc, *, stop_download_children=False):
+    if stop_download_children and sys.platform == "win32" and proc.poll() is None:
+        # 重试校验时 ffmpeg 正打开着画面。先结束整棵进程树，取消接口才能删文件。
+        try:
+            result = subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=5, **subprocess_no_window_kwargs(),
+            )
+            if result.returncode == 0 or proc.poll() is not None:
+                return
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            _log.warning("停止下载重试的子进程失败: %s", exc)
     if getattr(proc, "_video_subber_owns_process_group", False) is True and proc.returncode is None:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -99,22 +111,25 @@ class WorkerManager:
         self._send(job_id, {"type": "state", "state": trusted}, loop)
 
     def _kill_if_alive(self, job_id: str, timeout: float = 5):
-        """Pop, kill, and wait for a worker process if one exists for this job_id.
+        """Stop a worker and keep it visible until it has actually stopped.
         Shared by cancel() and shutdown_all().
         Waiting is critical: without it, a subsequent start() can race the dying process.
         """
-        proc = self._processes.pop(job_id, None)
+        proc = self._processes.get(job_id)
         self._job_dirs.pop(job_id, None)
-        self._current_runs.pop(job_id, None)
+        current = self._current_runs.pop(job_id, None) or {}
         if proc:
             try:
-                _kill_worker(proc)
+                _kill_worker(proc, stop_download_children=current.get("run_kind") == "download_retry")
             except ProcessLookupError:
                 pass
             try:
                 proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
                 _log.warning("[worker:%s] kill timeout after %ss", job_id, timeout)
+            else:
+                if self._processes.get(job_id) is proc:
+                    self._processes.pop(job_id, None)
 
     def start(
         self,
@@ -216,6 +231,10 @@ class WorkerManager:
         proc = self._processes.get(job_id)
         return proc is not None and proc.poll() is None
 
+    def has_pending_work(self) -> bool:
+        """进程退出后要等读取线程完成任务写盘和收尾，才算这一轮结束。"""
+        return bool(self._processes)
+
     def cancel(self, job_id: str):
         """Kill the worker process. Does NOT delete job_dir.
         Cache files (audio.wav, transcript.json, translated.json) are expensive
@@ -278,20 +297,18 @@ class WorkerManager:
         proc.wait()
         self._drain(job_id, pending)
 
-        if self._is_current_run(job_id, proc, run_id) and self._exit_callback:
-            # 退出收敛也可能触发交付（终态消息丢失时靠 done checkpoint 恢复），
-            # 同样留在读取线程里跑，只把广播交给事件循环。
-            snapshot = self._exit_callback(
-                job_id, run_id, proc, proc.returncode, last_msg_type
-            )
-            if isinstance(snapshot, dict) and snapshot.get("status"):
-                self._send(job_id, {"type": "state", "state": snapshot}, loop)
-
-        if self._is_current_run(job_id, proc, run_id):
+        try:
+            if self._is_current_run(job_id, proc, run_id) and self._exit_callback:
+                # 退出收敛可能还要从任务存档恢复终态，留在读取线程里执行。
+                snapshot = self._exit_callback(job_id, run_id, proc, proc.returncode, last_msg_type)
+                if isinstance(snapshot, dict) and snapshot.get("status"):
+                    self._send(job_id, {"type": "state", "state": snapshot}, loop)
+        finally:
+            if self._is_current_run(job_id, proc, run_id):
+                self._current_runs.pop(job_id, None)
             if self._processes.get(job_id) is proc:
                 self._processes.pop(job_id, None)
                 self._job_dirs.pop(job_id, None)
-            self._current_runs.pop(job_id, None)
 
     _TERMINAL_TYPES = ("done", "partial", "error")
 
@@ -310,7 +327,18 @@ class WorkerManager:
             snapshot = self._progress_callback(job_id, msg)
         if not isinstance(snapshot, dict):
             return
-        await ws_manager.send(job_id, {"type": "state", "state": snapshot})
+        broadcast = ws_manager.send(job_id, {"type": "state", "state": snapshot})
+        if msg.get("stage") == "download" or msg.get("type") == "source_ready":
+            # 下载终态必须等任务状态按序写盘，浏览器接收进度的速度不该挡住终态。
+            asyncio.create_task(self._send_download_progress(job_id, broadcast))
+            return
+        await broadcast
+
+    async def _send_download_progress(self, job_id: str, broadcast) -> None:
+        try:
+            await asyncio.wait_for(broadcast, timeout=10)
+        except asyncio.TimeoutError:
+            _log.warning("[worker:%s] 下载进度广播超时，任务状态仍可查询", job_id)
 
     def _read_stderr(self, job_id: str, proc: subprocess.Popen):
         for line in proc.stderr:

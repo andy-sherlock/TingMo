@@ -2,6 +2,15 @@
   "bundle": {
     "resources": {
       "resources/": ""
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "template": "target/tingmo-installer.nsi",
+        "installerHooks": "windows/installer-hooks.nsh",
+        "languages": ["English", "SimpChinese"],
+        "displayLanguageSelector": false
+      }
     }
   }
 }
