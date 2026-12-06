@@ -112,6 +112,8 @@ body{
 .env-banner-row .grow{flex:1;min-width:200px}
 .env-banner .btn-small{border:1px solid var(--blue);background:var(--blue);color:#fff;border-radius:var(--r-sm);padding:6px 14px;font-size:12px;cursor:pointer}
 .env-banner .btn-plain{border:1px solid var(--border);background:var(--card);color:var(--text);border-radius:var(--r-sm);padding:6px 14px;font-size:12px;cursor:pointer}
+.env-location{font-size:12px;color:var(--sub);margin-top:6px;overflow-wrap:anywhere}
+.env-location a{color:var(--blue);white-space:nowrap}
 .env-banner .progress-bar{height:5px;background:var(--surface);border-radius:3px;overflow:hidden;margin-top:8px}
 .env-banner .progress-fill{height:100%;width:0;background:var(--blue);border-radius:3px;transition:width .3s}
 .comp-row{display:flex;align-items:flex-start;gap:8px;padding:7px 0;font-size:12px;color:var(--sub);border-bottom:1px solid rgba(199,199,204,.35)}
@@ -777,9 +779,18 @@ function getSimulateParam(){
 let _backendReachable=true;
 let _envCheckedOnce=false;
 let _prepareBannerActive=false;
+let _prepareFailure=null;
 function reloadEnv(){
   const url='/api/env'+getSimulateParam();
-  return fetch(url,{cache:'no-store'}).then(r=>{if(!r.ok)throw new Error('环境查询失败');return r.json()}).then(d=>{_backendReachable=true;renderEnv(d)}).catch(()=>{renderBackendUnreachable()});
+  const model=State.settings.model;
+  return fetch(url,{cache:'no-store'}).then(r=>{
+    if(!r.ok)throw new Error('环境查询失败');
+    return r.json();
+  }).then(d=>{
+    if(State.settings.model===model){_backendReachable=true;renderEnv(d)}
+  }).catch(()=>{
+    if(State.settings.model===model)renderBackendUnreachable();
+  });
 }
 function renderBackendUnreachable(){
   _backendReachable=false;
@@ -822,14 +833,17 @@ function renderEnvStatusLine(items){
   const pill=$('envPill');
   if(!pill)return;
   pill.innerHTML=items.map(it=>`<span class="env-status-item" id="envState${it.key}"><span class="env-dot ${it.dot}"></span>${it.name}</span>`).join('');
+  for(const it of items){
+    const node=$('envState'+it.key);
+    if(node)node.title=it.detail||it.text||'';
+  }
 }
 function renderEnv(d){
   latestEnvStatus=d;
   const ff=d.ffmpeg||{};
   const items=_envComponents(d);
   const blocking=items.filter(it=>it.dot==='err');
-  const allReady=blocking.length===0;
-  const cuda=d.cuda_component||{};
+  const cuda=d.cuda_component?.available?d.cuda_component:{};
   const cudaTexts={
     enabled:'PyTorch 显卡加速已启用',
     restart_required:'显卡组件通过检查，请重启听墨启用',
@@ -839,32 +853,14 @@ function renderEnv(d){
     load_failed:'显卡组件加载失败，PyTorch 已回退到 CPU'
   };
   const cudaText=cudaTexts[cuda.status];
-  if(cudaText)items.push({key:'cuda',dot:cuda.status==='enabled'?'ok':'warn',name:cudaText});
+  if(cuda.available){
+    const failed=_prepareFailure?.cuda||['incompatible','probe_failed','load_failed'].includes(cuda.status);
+    const detail=_prepareFailure?.cuda?_prepareFailure.message:[cudaText,cuda.reason].filter(Boolean).join('。');
+    items.push({key:'cuda',dot:cuda.status==='enabled'?'ok':failed?'err':'warn',name:'显卡组件',detail});
+  }
   renderEnvStatusLine(items);
   $('envPill').classList.add('show');
-  if(!_prepareBannerActive){
-    const b=$('envBanner');
-    if(allReady&&!cuda.action&&!cuda.reason&&cuda.status!=='restart_required'){
-      b.classList.remove('show')
-    }else{
-      const missNames=blocking.map(it=>it.text||it.name).join('、');
-      const canPrepare=ff.installed!==false&&blocking.some(it=>it.preparable===true);
-      const repairable=blocking.some(it=>it.repairable===true);
-      b.className='env-banner show warn';
-      const title=allReady?(cudaText||'可准备 NVIDIA 显卡加速组件'):'运行环境未准备好：'+missNames;
-      b.innerHTML='<div class="env-banner-row"><span class="grow"><strong>'+title+'</strong></span>'+
-        ((canPrepare||(allReady&&cuda.action==='prepare'))?'<button class="btn-small" onclick="startPrepareNow()">一键准备</button>':'')+
-        (cuda.action==='upgrade'?'<button class="btn-small" onclick="startPrepareNow(true)">一键升级</button>':'')+
-        (repairable?'<button class="btn-small" onclick="repairFlow()" style="background:var(--card);color:var(--blue)">一键修复</button>':'')+
-        '</div>'+
-        (ff.installed===false?'<div style="font-size:12px;color:var(--sub);margin-top:6px">缺少视频处理组件（FFmpeg），需要手动安装：macOS 终端运行 <code>brew install ffmpeg-full</code>；Windows 到 ffmpeg.org 下载 full build。</div>':'');
-      if(cuda.reason){
-        const detail=document.createElement('div');
-        detail.textContent=cuda.reason;
-        b.appendChild(detail);
-      }
-    }
-  }
+  if(!_prepareBannerActive)renderEnvBanner(d,blocking,cuda,cudaText);
   _envCheckedOnce=true;
   if(typeof refreshStartupButton==='function')refreshStartupButton();
   // Fix #9: disable burn when libass missing; disable burn+mux when ffmpeg missing
@@ -878,6 +874,53 @@ function renderEnv(d){
       if(bs.value==='burn'){bs.value='mux';bs.dispatchEvent(new Event('change'));}
     }
     syncOutputModeUI();
+  }
+}
+function renderEnvBanner(d,blocking,cuda,cudaText){
+  const b=$('envBanner');
+  const allReady=blocking.length===0;
+  if(allReady&&!cuda.action&&!cuda.reason&&cuda.status!=='restart_required'&&!_prepareFailure){
+    b.classList.remove('show');
+    return;
+  }
+  const ffmpegMissing=d.ffmpeg?.installed===false;
+  const canPrepare=!ffmpegMissing&&blocking.some(it=>it.preparable===true);
+  const repairable=d.model_repair?.has_downloads===true&&blocking.some(it=>it.repairable===true);
+  const targets=d.model_repair?.targets||[];
+  let action;
+  if(_prepareFailure){
+    action={label:'重试',run:_prepareFailure.retry};
+  }else if(cuda.action==='upgrade'){
+    action={label:'一键升级',run:()=>startPrepareNow(true)};
+  }else if(repairable&&(canPrepare||targets.length)){
+    // 有受损的安装记录时走文件级修复。新增或下载了一部分的组件走补齐流程。
+    const target=targets.length===1?targets[0]:undefined;
+    action={label:'一键修复',run:targets.length?()=>repairFlow(target):()=>startPrepareNow()};
+  }else if(canPrepare||(allReady&&cuda.action==='prepare')){
+    action={label:'一键准备',run:()=>startPrepareNow()};
+  }
+  b.className='env-banner show warn';
+  b.innerHTML='<div class="env-banner-row"><span class="grow"><strong id="envBannerTitle"></strong></span>'+
+    (action?'<button type="button" class="btn-small" id="envBannerAction"></button>':'')+'</div>'+
+    (ffmpegMissing?'<div class="env-location">缺少视频处理组件（FFmpeg），需要手动安装：macOS 终端运行 <code>brew install ffmpeg-full</code>；Windows 到 ffmpeg.org 下载 full build。</div>':'')+
+    (action?'<div class="env-location"><span id="prepareSavePath"></span> <a href="#" id="prepareDataLocation">更改位置</a></div>':'');
+  $('envBannerTitle').textContent=_prepareFailure?.message||
+    (allReady?cudaText||'可准备 NVIDIA 显卡加速组件':'运行环境未准备好');
+  if(action){
+    const button=$('envBannerAction');
+    button.textContent=action.label;
+    button.onclick=async()=>{
+      if(_prepareBannerActive)return;
+      button.disabled=true;
+      try{await action.run()}finally{button.disabled=false}
+    };
+    updatePrepareSavePath();
+    $('prepareDataLocation').onclick=e=>{e.preventDefault();return viewDataDirectories()};
+  }
+  if(cuda.reason&&!_prepareFailure?.cuda){
+    const detail=document.createElement('div');
+    detail.textContent=cuda.reason;
+    b.appendChild(detail);
   }
 }
 // ============ Backends ============
@@ -1091,12 +1134,17 @@ function refreshStartBtn(){
 // ============ Save Path ============
 let _savePathChangedForResume=localStorage.getItem('resumeSavePathChoice')!==null;
 $('savePathBtn').addEventListener('click',()=>{
-  if(!settingsLocked)viewDataDirectories(null);
+  if(!settingsLocked)viewDataDirectories(true);
 });
-let actualOutputDirectory='', outputDirectoryRequest=0;
+let actualOutputDirectory='', downloadDirectory='', outputDirectoryRequest=0;
 function updateSavePathDisplay(){$('savePathDisplay').textContent=actualOutputDirectory||State.settings.savePath||'成品（数据目录内）'}
+function updatePrepareSavePath(){
+  const path=$('prepareSavePath');
+  if(path)path.textContent=downloadDirectory?'模型与组件将下载到：'+downloadDirectory:'正在读取模型与组件保存位置…';
+}
 function showActualOutputDirectory(data){
   if(typeof data?.output==='string'&&data.output){actualOutputDirectory=data.output;updateSavePathDisplay()}
+  if(typeof data?.root==='string'&&data.root){downloadDirectory=data.root;updatePrepareSavePath()}
 }
 async function loadActualOutputDirectory(){
   const request=++outputDirectoryRequest;
@@ -1130,7 +1178,14 @@ async function fetchModelStatus(){
     }
     // 页面加载时准备/修复还在跑 → 恢复进度横幅
     const p=data.prepare;
-    if(p&&(p.running||(p.repair&&p.repair.repairing))&&!_prepareBannerActive){pollPrepareUntilDone(null,(p.repair&&p.repair.repairing)?'repair':'prepare',p.cuda_queued===true)}
+    if(p&&!_prepareBannerActive){
+      if(p.running||p.repair?.repairing){
+        pollPrepareUntilDone(null,p.repair?.repairing?'repair':'prepare',p.cuda_queued===true);
+      }else if(!_prepareFailure){
+        _prepareFailure=prepareFailureFromStatus(p,p.repair?.error?'repair':'prepare');
+        if(_prepareFailure&&latestEnvStatus)renderEnv(latestEnvStatus);
+      }
+    }
     buildModelSlider();
     renderModelProgress();
   }catch(e){}
@@ -1227,9 +1282,22 @@ function renderModelProgress(){
     if(!active.includes(modelId))row.remove();
   });
 }
+function selectWhisperModel(modelId){
+  const changed=State.settings.model!==modelId;
+  State.settings.model=modelId;
+  const saved=changed?saveConfig():_configSavePromise;
+  buildModelSlider();
+  refreshStartBtn();
+  void saved.then(ok=>{
+    if(ok&&State.settings.model===modelId)reloadEnv();
+  });
+}
 async function onModelDotClick(modelId){
   const md=modelDownloads[modelId]||{downloaded:false,downloading:false};
-  if(md.downloaded){State.settings.model=modelId;buildModelSlider();refreshStartBtn();return}
+  if(md.downloaded){
+    if(State.settings.model!==modelId)selectWhisperModel(modelId);
+    return;
+  }
   if(md.downloading)return;
   // Start download
   try{
@@ -1273,9 +1341,9 @@ async function deleteModel(modelId){
       return
     }
     const fallback=MODELS.find(m=>m!==modelId&&modelDownloads[m]&&modelDownloads[m].downloaded)||DEFAULT_MODEL;
-    State.settings.model=fallback;
+    selectWhisperModel(fallback);
     showToast(data.deleted?'模型已删除':'模型文件不存在');
-    fetchModelStatus();refreshStartBtn();
+    fetchModelStatus();
   }catch(e){showToast('删除模型失败')}
 }
 function pollModelProgress(modelId){
@@ -1288,7 +1356,7 @@ function pollModelProgress(modelId){
       buildModelSlider();renderModelProgress();
       const md=data[modelId];
       if(md&&md.downloading)setTimeout(check,500);
-      else if(md&&md.downloaded){State.settings.model=modelId;buildModelSlider();refreshStartBtn()}
+      else if(md&&md.downloaded)selectWhisperModel(modelId);
       else if(md&&md.error)showToast('下载失败：'+md.error)
     }catch(e){setTimeout(check,1000)}
   };
@@ -2087,7 +2155,7 @@ function openRepairModal(target,onReady){
     {label:'取消'}
   ]);
 }
-async function viewDataDirectories(prepareMode){
+async function viewDataDirectories(showOutput=false){
   try{
     await _configSavePromise;
     const request=++outputDirectoryRequest;
@@ -2098,26 +2166,20 @@ async function viewDataDirectories(prepareMode){
     showActualOutputDirectory(data);
     const lines=[
       '模型与组件  '+data.models,
-      '任务缓存  '+data.jobs,
-      '成品  '+data.output
+      '任务缓存  '+data.jobs
     ];
+    if(showOutput)lines.push('成品  '+data.output);
     if(data.cuda)lines.push('显卡组件  '+data.cuda);
     if(data.previous?.length)lines.push('仍读取旧数据  '+data.previous.join('、'));
     if(data.warning)lines.push(data.warning);
     if(data.error)lines.push(data.error);
-    const actions=[
-      {label:'更改数据根目录',onClick:()=>chooseDataDirectory(data.root,prepareMode)},
-      {label:'更改成品位置',onClick:()=>chooseDataDirectory(data.output,prepareMode,true)}
-    ];
-    if(prepareMode!==null&&!data.error){
-      actions.push({label:prepareMode?'开始升级':'开始准备',primary:true,onClick:()=>submitPrepare(prepareMode)});
-    }
-    actions.push({label:prepareMode===null?'关闭':'取消'});
-    setInfoModal(prepareMode===null?'数据目录':prepareMode?'一键升级显卡组件':'一键准备前确认目录',
-      lines.join('\n'),actions);
+    const actions=[{label:'更改数据根目录',onClick:()=>chooseDataDirectory(data.root,showOutput)}];
+    if(showOutput)actions.push({label:'更改成品位置',onClick:()=>chooseDataDirectory(data.output,true,true)});
+    actions.push({label:'关闭'});
+    setInfoModal('数据目录',lines.join('\n'),actions);
   }catch(e){showToast('无法读取数据目录，请稍后重试')}
 }
-async function chooseDataDirectory(current,prepareMode,outputOnly=false){
+async function chooseDataDirectory(current,showOutput,outputOnly=false){
   const change=async root=>{
     if(settingsLocked){showToast('请等当前任务结束后再更改位置');return}
     try{
@@ -2127,7 +2189,7 @@ async function chooseDataDirectory(current,prepareMode,outputOnly=false){
           body:JSON.stringify({path:root})
         });
         const result=await response.json();
-        if(!response.ok||typeof result.savePath!=='string'){showToast(result.error||'无法更改成品位置');viewDataDirectories(prepareMode);return}
+        if(!response.ok||typeof result.savePath!=='string'){showToast(result.error||'无法更改成品位置');viewDataDirectories(showOutput);return}
         if(settingsLocked){showToast('请等当前任务结束后再更改位置');return}
         const previous=State.settings.savePath;
         State.settings.savePath=result.savePath;
@@ -2141,7 +2203,7 @@ async function chooseDataDirectory(current,prepareMode,outputOnly=false){
           localStorage.setItem('resumeSavePathChoice',result.savePath);
         }
         updateSavePathDisplay();
-        viewDataDirectories(prepareMode);
+        viewDataDirectories(showOutput);
         return;
       }
       const response=await fetch('/api/data-directory',{
@@ -2149,10 +2211,12 @@ async function chooseDataDirectory(current,prepareMode,outputOnly=false){
         body:JSON.stringify({root})
       });
       const result=await response.json();
-      if(!response.ok){showToast(result.error||'无法更改数据目录');viewDataDirectories(prepareMode);return}
+      if(!response.ok){showToast(result.error||'无法更改数据目录');viewDataDirectories(showOutput);return}
+      outputDirectoryRequest++;
+      showActualOutputDirectory(result);
       await reloadEnv();
       fetchModelStatus();
-      viewDataDirectories(prepareMode);
+      viewDataDirectories(showOutput);
     }catch(e){showToast('无法更改数据目录，请稍后重试')}
   };
   const input=document.createElement('input');
@@ -2164,25 +2228,36 @@ async function chooseDataDirectory(current,prepareMode,outputOnly=false){
       const root=await desktopInvoke('desktop_pick_video',{folder:true});
       if(root){await change(root);return}
     }catch(e){showToast('无法打开文件夹选择窗口')}
-    viewDataDirectories(prepareMode);
+    viewDataDirectories(showOutput);
   }});
-  actions.push({label:'取消',onClick:()=>viewDataDirectories(prepareMode)});
+  actions.push({label:'取消',onClick:()=>viewDataDirectories(showOutput)});
   setInfoModal(outputOnly?'更改成品位置':'更改数据根目录',
     outputOnly?'请选择父文件夹，听墨会在其中使用专用的「听墨成品」文件夹。清空路径可恢复默认位置。':'输入新目录的绝对路径。旧任务和已下载模型仍可使用。',
     actions);
   $('infoModalBody').appendChild(input);
   input.focus();
 }
-function startPrepareNow(upgrade=false){return viewDataDirectories(Boolean(upgrade))}
-async function submitPrepare(cudaOnly){
+function showPrepareFailure(message,retry,cuda=false){
+  _prepareFailure={message,retry,cuda};
+  if(latestEnvStatus)renderEnv(latestEnvStatus);
+}
+async function startPrepareNow(cudaOnly=false){
+  if(_prepareBannerActive)return;
+  const failureTitle=cudaOnly?'显卡组件安装失败':'运行环境准备失败';
+  const retry=()=>startPrepareNow(cudaOnly);
   try{
+    await _configSavePromise;
     const response=await fetch('/api/prepare',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({model:State.settings.model,cuda_only:cudaOnly})});
     const result=await response.json();
-    if(!response.ok||result.error){showToast(result.error||'一键准备启动失败');return}
+    if(!response.ok||result.error){
+      showPrepareFailure(failureTitle+'：'+(result.error||'无法开始，请重试。'),retry,cudaOnly);
+      return;
+    }
+    _prepareFailure=null;
     if(result.running)pollPrepareUntilDone(null,'prepare',result.queued?.includes('cuda_runtime'));
-    else reloadEnv();
-  }catch(e){showToast('一键准备启动失败')}
+    else await reloadEnv();
+  }catch(e){showPrepareFailure(failureTitle+'：无法连接本机后台，请重试。',retry,cudaOnly)}
 }
 // B2: 一键修复入口。target 缺省时后端自己定位坏项；多个坏项时给候选让用户选。
 async function repairFlow(target,onReady){
@@ -2191,12 +2266,16 @@ async function repairFlow(target,onReady){
     if(target)body.target=target;
     const r=await fetch('/api/repair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const d=await r.json();
-    if(d.error){showToast(d.error);return}
+    if(!r.ok||d.error){
+      showPrepareFailure('修复失败：'+(d.error||'无法开始，请重试。'),()=>repairFlow(target,onReady));
+      return;
+    }
+    _prepareFailure=null;
     if(d.status==='already_ready'){showToast('未发现缺失或损坏的模型');reloadEnv();return}
     if(d.status==='ambiguous'){showRepairCandidates(d.candidates||[],onReady);return}
     showToast('正在一键修复…');
     pollPrepareUntilDone(onReady,'repair');
-  }catch(e){showToast('一键修复启动失败')}
+  }catch(e){showPrepareFailure('修复失败：无法连接本机后台，请重试。',()=>repairFlow(target,onReady))}
 }
 function showRepairCandidates(candidates,onReady){
   const acts=candidates.map(c=>({
@@ -2235,26 +2314,40 @@ async function stopPrepareNow(){
   showToast('已停止准备，已下载部分已保留');
 }
 function pollPrepareUntilDone(onReady,source,includesCuda=false){
+  _prepareBannerActive=true;
   const check=async()=>{
     try{
       const r=await fetch('/api/models/status',{cache:'no-store'});
+      if(!r.ok)throw new Error('无法读取准备进度');
       const d=await r.json();
       const p=d.prepare||{};
       renderPrepareBanner(p);
       if(p.running||(p.repair&&p.repair.repairing)){setTimeout(check,1000);return}
-      _prepareBannerActive=false;
-      // 收口点③：只有修复发起的轮询才读 p.repair.error，否则一键准备结束时会把
-      // 上一轮修复的残留 error 误弹成"修复失败"。
-      if(source==='repair'&&p.repair&&p.repair.error)showToast('修复失败：'+p.repair.error);
+      _prepareFailure=prepareFailureFromStatus(p,source,onReady);
+      if(_prepareFailure&&latestEnvStatus)renderEnv(latestEnvStatus);
       const cuda=p.models?.cuda_runtime;
-      if(source==='prepare'&&cuda?.error)showToast('显卡组件安装失败：'+cuda.error);
-      if(source==='prepare'&&includesCuda&&cuda?.ready){
+      if(source==='prepare'&&includesCuda&&cuda?.ready&&!_prepareFailure){
         setInfoModal('显卡组件已就绪','重新打开听墨后启用显卡加速。',[{label:'知道了',primary:true}]);
       }
-      await reloadEnv();fetchModelStatus();if(onReady)onReady();
+      await reloadEnv();fetchModelStatus();
+      if(onReady&&source==='repair'&&p.repair?.ready&&!_prepareFailure)onReady();
     }catch(e){setTimeout(check,1200)}
   };
   setTimeout(check,500);
+}
+function prepareFailureFromStatus(p,source,onReady){
+  // 只读取这一轮操作的结果，避免把前一次修复的报错带到准备横幅。
+  if(source==='repair'){
+    const repair=p.repair;
+    return repair?.error?{message:'修复失败：'+repair.error,retry:()=>repairFlow(repair.target,onReady)}:null;
+  }
+  const failures=p.failures||[];
+  if(!failures.length)return null;
+  return {
+    message:failures.map(item=>item.message).join('；'),
+    retry:()=>startPrepareNow(p.cuda_only===true),
+    cuda:failures.some(item=>item.key==='cuda_runtime')
+  };
 }
 // 手风琴：点击某模块原地展开，其它自动收起（一次只开一个）
 function toggleAcc(name,forceOpen){

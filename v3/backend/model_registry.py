@@ -60,9 +60,12 @@ def current_whisper_model() -> str:
     """当前选定的 Whisper 型号（用户配置，兜底默认值）。"""
     try:
         from backend.config_manager import load_config
-        return load_config().get("model") or "large-v2"
+        selected = load_config().get("model")
+        if isinstance(selected, str) and selected in model_manager.MODELS:
+            return selected
     except Exception:
-        return "large-v2"
+        pass
+    return "large-v2"
 
 
 def get_entry(model_key: str, whisper_model_id: str | None = None) -> dict:
@@ -158,11 +161,45 @@ def is_model_resolvable(model_key: str,
         return False
 
 
+def model_repair_status(environment: dict, whisper_model_id: str) -> dict:
+    """区分首次下载、已有模型和带安装记录的损坏模型。"""
+    states = [
+        environment.get(key, {}) for key in ("whisper", "qwen_asr", "qwen_aligner", "sensevoice")
+    ]
+    has_downloads = any(info.get("model_ready") or info.get("models") for info in states)
+    targets = []
+    for key, info in zip(MODEL_KEYS, states):
+        if info.get("model_ready"):
+            continue
+        entry = get_entry(key, whisper_model_id)
+        directory = entry["local_dir"]
+        if directory.is_symlink():
+            continue
+        if entry["manifest_path"].is_file():
+            has_downloads = True
+            if info.get("installed_pkg") is not False and info.get("model_ready") is False:
+                targets.append(key)
+        elif not has_downloads:
+            # 空目录和 SDK 的点号元数据会在首次准备前就出现。只认模型内容。
+            try:
+                has_downloads = any(
+                    path.is_file() and (
+                        path.name == entry["probe_file"]
+                        or path.suffix.lower() in model_manager._MODEL_WEIGHT_SUFFIXES
+                    )
+                    for path in directory.iterdir()
+                )
+            except OSError:
+                pass
+    return {"has_downloads": bool(has_downloads), "targets": targets}
+
+
 CUDA_KEY = "cuda_runtime"
 CUDA_TAG = "py312-torch2.12-cu126"
 CUDA_REPO = "andy0519/tingmo-cuda-runtime"
 CUDA_WHEEL = "torch-2.12.0+cu126-cp312-cp312-win_amd64.whl"
 CUDA_WHEEL_SHA256 = "194f5bd0721b968e769777b8ab4dbe51dd7ffdfdf295db045093b94a1b9765bb"
+# 仅供尚未拿到 wheel 大小的队列预估。开始下载后由 SDK 提供实际字节数。
 CUDA_DOWNLOAD_ESTIMATE = 3 * 1024 ** 3
 _CUDA_TAG_PATTERN = re.compile(r"py\d+-torch\d+\.\d+-cu\d+")
 

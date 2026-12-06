@@ -226,8 +226,129 @@ def test_upgrade_menu_is_exposed_in_startup_environment(monkeypatch):
     assert main._startup_status[1]["cuda_component"]["action"] == "upgrade"
 
 
+def test_environment_distinguishes_fresh_partial_and_damaged_model_files(data_api, tmp_path, monkeypatch):
+    models = tmp_path / "models"
+    monkeypatch.setattr(model_registry, "MODELS_ROOT", models)
+    monkeypatch.setattr(prepare_manager.model_manager, "MODEL_ROOT", models / "whisper")
+    environment = {
+        "ffmpeg": {"installed": True},
+        "whisper": {"installed_pkg": True, "model_ready": False, "models": []},
+        "qwen_asr": {"installed_pkg": True, "model_ready": False},
+        "qwen_aligner": {"installed_pkg": True, "model_ready": False},
+        "sensevoice": {"installed_pkg": True, "model_ready": False},
+    }
+    monkeypatch.setattr(main, "check_all", lambda: environment)
+    voice = models / "qwen_asr"
+    voice.mkdir(parents=True)
+    (voice / ".msc").write_bytes(b"download metadata")
+    (models / "qwen_fa").mkdir()
+
+    def repair_status():
+        return data_api.get("/api/env").json()["model_repair"]
+
+    assert repair_status() == {"has_downloads": False, "targets": []}
+    (voice / "config.json").write_text("{}", encoding="utf-8")
+    assert repair_status() == {"has_downloads": True, "targets": []}
+    (voice / "manifest.json").write_text('{"status":"ready"}', encoding="utf-8")
+    assert repair_status() == {"has_downloads": True, "targets": ["qwen_asr"]}
+    environment["qwen_asr"]["model_ready"] = True
+    assert repair_status() == {"has_downloads": True, "targets": []}
+
+
+def test_env_uses_the_selected_whisper_model_even_when_another_one_is_ready(data_api, tmp_path, monkeypatch):
+    model_manager = prepare_manager.model_manager
+    monkeypatch.setattr(model_manager, "MODEL_ROOT", tmp_path / "whisper")
+    monkeypatch.setattr(model_registry, "MODELS_ROOT", tmp_path / "models")
+    monkeypatch.setattr(main, "check_all", lambda: {"whisper": {
+        "installed_pkg": True, "installed": True, "model_ready": True,
+        "runtime_ready": True, "models": ["large-v3"],
+    }})
+    selected = model_registry.get_entry("whisper", "large-v2")
+    selected["local_dir"].mkdir(parents=True)
+    selected["manifest_path"].write_text('{"status":"ready"}', encoding="utf-8")
+
+    environment = data_api.get("/api/env").json()
+    assert environment["whisper"]["model_ready"] is False
+    assert environment["model_repair"] == {"has_downloads": True, "targets": ["whisper"]}
+
+    assert data_api.put("/api/config", json={"model": "large-v3"}).status_code == 200
+    environment = data_api.get("/api/env").json()
+    assert environment["whisper"]["model_ready"] is True
+    assert environment["model_repair"] == {"has_downloads": True, "targets": []}
+
+
+def test_unknown_whisper_model_does_not_enter_the_prepare_queue(monkeypatch):
+    monkeypatch.setattr(prepare_manager, "_prepare", {"running": False})
+    monkeypatch.setattr(prepare_manager, "_start_thread", lambda *_a: pytest.fail("无效型号不能开始准备"))
+    assert prepare_manager.start_prepare("不存在的型号") == {"error": "所选语音识别模型不可用，请重新选择。"}
+    assert prepare_manager._prepare["running"] is False
+
+
+def test_prepare_failure_keeps_reason_and_retry_mode_after_queue_finishes(monkeypatch):
+    registry = model_registry
+    manager = prepare_manager
+    reason = "下载仓库缺少显卡组件清单（manifest.json）"
+    monkeypatch.setattr(manager, "_prepare", {"running": False})
+    monkeypatch.setattr(manager, "_repair_state", {})
+    monkeypatch.setattr(manager, "_start_thread", lambda fn, *args: fn(*args))
+    monkeypatch.setattr(registry, "cuda_component_status",
+                        lambda: {"available": True, "ready": False, "action": "upgrade"})
+    monkeypatch.setattr(manager, "_model_runtime_status",
+                        lambda *args: {"size_bytes": 1000, "progress": 100})
+
+    def fail(key):
+        assert key == registry.CUDA_KEY
+        manager._prepare["states"][key] = {"state": {"error": reason}}
+
+    monkeypatch.setattr(manager, "_download_one", fail)
+    manager.start_prepare(cuda_only=True)
+    status = manager.get_prepare_status()
+    assert status["running"] is False
+    assert status["cuda_only"] is True
+    assert status["failures"] == [{"key": registry.CUDA_KEY, "message": "显卡组件安装失败：" + reason}]
+
+    monkeypatch.setattr(registry, "cuda_component_status",
+                        lambda: {"available": True, "ready": True, "action": None})
+    manager.start_prepare(cuda_only=True)
+    assert manager.get_prepare_status()["failures"] == []
+
+
+def test_prepare_records_crashed_whisper_download_without_waiting_for_a_browser_poll(monkeypatch):
+    manager = prepare_manager
+    model_manager = manager.model_manager
+    state = {"downloading": True}
+    process = SimpleNamespace(exitcode=7, is_alive=lambda: False)
+    monkeypatch.setattr(manager, "_prepare", {
+        "stop": False, "whisper_model_id": "large-v2", "states": {},
+    })
+    monkeypatch.setattr(model_manager, "_downloads", {
+        "large-v2": {"process": process, "state": state},
+    })
+    monkeypatch.setattr(model_manager, "start_download", lambda _mid: {"ok": True})
+    monkeypatch.setattr(manager.time, "sleep", lambda _delay: pytest.fail("下载进程已退出，不能继续等待"))
+    assert "意外中止" in manager._download_one("whisper")
+    assert state["downloading"] is False
+
+
+def test_cuda_only_preparation_progress_counts_only_the_downloaded_wheel(monkeypatch):
+    registry = model_registry
+    key = registry.CUDA_KEY
+    monkeypatch.setattr(prepare_manager, "_prepare", {
+        "running": True, "queue": [key], "current": key, "index": 0, "unfixable": [],
+        "states": {key: {"state": {"progress": 40, "total_bytes": 2_500_000_000, "downloading": True}}},
+    })
+    monkeypatch.setattr(registry, "cuda_component_status", lambda: {"available": True, "ready": False})
+    monkeypatch.setattr(prepare_manager, "_model_runtime_status",
+                        lambda *args: {"size_bytes": 3_000_000_000, "progress": 100})
+    status = prepare_manager.get_prepare_status()
+    assert status["percent"] == status["overall_percent"] == 40
+    assert status["models"][key]["size_bytes"] == 2_500_000_000
+
+
 @pytest.mark.parametrize("outcome", ["hash_mismatch", "cancelled", "probe_failed", "old_busy", "ready"])
 def test_cuda_upgrade_publishes_only_verified_wheel_before_old_cleanup(tmp_path, monkeypatch, outcome):
+    from modelscope.hub import file_download, snapshot_download
+
     registry = model_registry
     data_root = tmp_path / "data"
     cuda_root = data_root / "cuda-runtime"
@@ -248,19 +369,34 @@ def test_cuda_upgrade_publishes_only_verified_wheel_before_old_cleanup(tmp_path,
     from threading import Event
     stop = Event()
 
-    def fetch(repo, target, allow_patterns, **kwargs):
-        assert repo == registry.CUDA_REPO
-        assert allow_patterns == ["manifest.json", f"wheels/{registry.CUDA_WHEEL}"]
+    downloads = []
+
+    def fetch_manifest(*, model_id, file_path, local_dir):
+        assert (model_id, file_path) == (registry.CUDA_REPO, "manifest.json")
+        downloads.append(file_path)
+        path = Path(local_dir) / file_path
+        path.write_text(json.dumps({"compatibility_tag": registry.CUDA_TAG}), encoding="utf-8")
+        return str(path)
+
+    def fetch_wheel(*, model_id, local_dir, allow_patterns, progress_callbacks):
+        assert model_id == registry.CUDA_REPO
+        assert allow_patterns == [f"wheels/{registry.CUDA_WHEEL}"]
+        assert downloads == ["manifest.json"]
         assert codes.read_bytes() == b"old"
         assert desktop_entry.find_cuda_extension(registry.CUDA_TAG) is None
-        (target / "manifest.json").write_text(json.dumps({"compatibility_tag": registry.CUDA_TAG}))
-        wheel = target / allow_patterns[1]
+        downloads.append(allow_patterns[0])
+        wheel = Path(local_dir) / allow_patterns[0]
         wheel.parent.mkdir()
         wheel.write_bytes(sample.read_bytes())
+        total = wheel.stat().st_size
+        progress_callbacks[0](wheel.name, total).update(total)
+        assert state["progress"] == 99
+        assert state["total_bytes"] == total
         if outcome == "cancelled":
             stop.set()
 
-    monkeypatch.setattr(prepare_manager, "_snapshot_download", fetch)
+    monkeypatch.setattr(file_download, "model_file_download", fetch_manifest)
+    monkeypatch.setattr(snapshot_download, "snapshot_download", fetch_wheel)
     monkeypatch.setattr(prepare_manager, "_cuda_pack_busy", lambda p: p == old and outcome == "old_busy")
     probed = []
 
@@ -284,9 +420,86 @@ def test_cuda_upgrade_publishes_only_verified_wheel_before_old_cleanup(tmp_path,
     else:
         assert installed is None
         assert state.get("cancelled" if outcome == "cancelled" else "error")
+        cached = cuda_root / ".downloads" / registry.CUDA_TAG / "wheels" / registry.CUDA_WHEEL
+        assert cached.exists() == (outcome != "hash_mismatch")
+        if outcome == "hash_mismatch":
+            assert "完整性校验失败" in state["error"]
     assert old.exists() == (outcome != "ready")
     if old.exists():
         assert codes.read_bytes() == b"old"
+
+
+def test_cuda_prepare_reuses_a_verified_wheel_with_missing_local_manifest(tmp_path, monkeypatch):
+    from modelscope.hub import file_download, snapshot_download
+    from threading import Event
+
+    registry = model_registry
+    cuda_root = tmp_path / "cuda-runtime"
+    download = cuda_root / ".downloads" / registry.CUDA_TAG
+    wheel = download / "wheels" / registry.CUDA_WHEEL
+    wheel.parent.mkdir(parents=True)
+    with ZipFile(wheel, "w") as archive:
+        archive.writestr("torch/__init__.py", "")
+        archive.writestr("torch/lib/mock.dll", "dll")
+    monkeypatch.setattr(runtime_paths, "data_root", lambda: tmp_path)
+    monkeypatch.setattr(runtime_paths, "previous_data_roots", lambda: ())
+    monkeypatch.setattr(registry, "CUDA_WHEEL_SHA256", hashlib.sha256(wheel.read_bytes()).hexdigest())
+    monkeypatch.setattr(desktop_entry, "probe_cuda_runtime", lambda _: None)
+
+    def fetch_manifest(*, model_id, file_path, local_dir):
+        assert model_id == registry.CUDA_REPO
+        assert Path(local_dir) == download
+        assert file_path == "manifest.json"
+        path = download / file_path
+        path.write_text(json.dumps({"compatibility_tag": registry.CUDA_TAG}), encoding="utf-8")
+        return str(path)
+
+    def no_redownload(**_kwargs):
+        pytest.fail("旧版本已下完的 wheel 可以通过哈希校验，本次只需补清单")
+
+    monkeypatch.setattr(file_download, "model_file_download", fetch_manifest)
+    monkeypatch.setattr(snapshot_download, "snapshot_download", no_redownload)
+    state = {}
+    prepare_manager._download_cuda_runtime(registry.CUDA_KEY, state, Event())
+    assert state.get("progress") == 100, state
+    assert desktop_entry.find_cuda_extension(registry.CUDA_TAG) == cuda_root / registry.CUDA_TAG / "site-packages"
+
+
+@pytest.mark.parametrize("failure, expected", [
+    ("remote_missing", "下载仓库缺少显卡组件清单（manifest.json）"),
+    ("local_missing", "显卡组件清单未保存"),
+    ("invalid_json", "显卡组件清单格式错误"),
+    ("sdk_bad_hash", "显卡组件清单校验失败"),
+    ("wrong_tag", "显卡包版本与当前软件不匹配"),
+    ("network", "无法连接到下载服务器"),
+])
+def test_cuda_manifest_failure_does_not_start_wheel(tmp_path, monkeypatch, failure, expected):
+    from modelscope.hub import file_download, snapshot_download
+    from modelscope.hub.errors import FileDownloadError, NotExistError
+    from requests.exceptions import ConnectionError
+    from threading import Event
+
+    monkeypatch.setattr(model_registry, "cuda_runtime_roots", lambda: (tmp_path,))
+    wheel_requests = []
+
+    def fetch_manifest(*, model_id, file_path, local_dir):
+        if failure == "remote_missing":
+            raise NotExistError("manifest.json missing on ModelScope")
+        if failure == "network":
+            raise ConnectionError("connection refused")
+        if failure == "sdk_bad_hash":
+            raise FileDownloadError("File manifest.json hash validation failed after 3 attempts")
+        path = Path(local_dir) / file_path
+        if failure != "local_missing":
+            path.write_text("not json" if failure == "invalid_json" else "{}", encoding="utf-8")
+        return str(path)
+
+    monkeypatch.setattr(file_download, "model_file_download", fetch_manifest)
+    monkeypatch.setattr(snapshot_download, "snapshot_download", lambda **kw: wheel_requests.append(kw))
+    state = {}
+    prepare_manager._download_cuda_runtime(model_registry.CUDA_KEY, state, Event())
+    assert expected in state["error"]
+    assert wheel_requests == []
 
 
 @pytest.mark.parametrize("per_user_install", [False, True])
@@ -493,29 +706,17 @@ def test_cuda_environment_follows_actual_startup_and_only_enabled_cleans(
 
 
 def test_frontend_does_not_hide_upgrade_after_gpu_probe_failure():
-    from test.test_d1b_frontend import _function_source, _run_node
+    from test.test_v310b_prepare_banner import _run_page
 
-    screen = _run_node("\n".join([
-        """
-const elements={};
-const $=id=>elements[id]??={
-  innerHTML:'', classList:{add(){},remove(){}},
-  appendChild(node){this.detail=node.textContent},
-};
-const document={getElementById:()=>null,createElement:()=>({})};
-const window={};
-let _prepareBannerActive=false,latestEnvStatus,_envCheckedOnce=false;
-const _envComponents=()=>[];
-""",
-        _function_source("renderEnvStatusLine"), _function_source("renderEnv"),
-        """
-renderEnv({cuda_component:{status:'probe_failed',action:'upgrade',reason:'探针超时'}});
-const failed={html:$('envBanner').innerHTML,detail:$('envBanner').detail};
-renderEnv({cuda_component:{status:'enabled',action:null}});
-console.log(JSON.stringify({failed,enabled:$('envPill').innerHTML}));
-""",
-    ]))
-    assert "已回退到 CPU" in screen["failed"]["html"]
-    assert "一键升级" in screen["failed"]["html"]
-    assert screen["failed"]["detail"] == "探针超时"
-    assert "PyTorch 显卡加速已启用" in screen["enabled"]
+    result = _run_page("""
+renderEnv({...base,cuda_component:{available:true,status:'probe_failed',action:'upgrade',reason:'探针超时'}});
+const failed=screen();
+renderEnv({...base,cuda_component:{available:true,status:'enabled',action:null}});
+console.log(JSON.stringify({failed,enabled:screen()}));
+""")
+    assert "已回退到 CPU" in result["failed"]["title"]
+    assert result["failed"]["button"] == "一键升级"
+    assert result["failed"]["detail"] == "探针超时"
+    assert result["enabled"]["cuda"] == "PyTorch 显卡加速已启用"
+    assert "env-dot ok" in result["enabled"]["dots"].split('id="envStatecuda"')[1]
+    assert "显卡组件</span>" in result["enabled"]["dots"]

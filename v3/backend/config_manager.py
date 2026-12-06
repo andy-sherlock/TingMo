@@ -1,6 +1,7 @@
 """用户设置、数据目录和成品位置历史。"""
 import copy
 import json
+import logging
 import stat
 import sys
 import threading
@@ -8,15 +9,18 @@ from pathlib import Path
 
 from . import runtime_paths
 from .core.safe_archive import write_json_archive
+from .global_logs import user_log
 from .output_artifacts import CUSTOM_OUTPUT_NAME, ensure_output_folder, output_folder_identity
 
 CONFIG_PATH = runtime_paths.settings_root() / "config.json"
 OUTPUT_HISTORY = "_outputHistory"
 _SETTINGS_LOCK = threading.RLock()
+_log = logging.getLogger(__name__)
 
 # V3.09: Whisper 三模型方案的唯一权威来源。worker 校验白名单也引用这里。
 VALID_MODELS = ("large-v3-turbo", "large-v2", "large-v3")
 DEFAULT_MODEL = "large-v2"
+_MODEL_LABELS = {"large-v3-turbo": "更快", "large-v2": "日常推荐", "large-v3": "高准确度"}
 DEFAULT_FONT = "Sarasa UI SC"
 # 已删除的旧型号——老 config.json / 旧 localStorage 里若残留，加载时兜底为默认。
 LEGACY_MODELS = ("tiny", "base", "small", "medium")
@@ -138,6 +142,12 @@ def save_config(config: dict):
         CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
         if not write_json_archive(CONFIG_PATH, data, chmod=0o600, indent=2):
             raise OSError("无法保存设置，请检查磁盘空间和文件权限。")
+        if new_value != old_value:
+            user_log.info("已更改成品保存位置：%s", new_value or "数据目录内的默认成品文件夹")
+        previous_model = coerce_model(current.get("model", DEFAULT_MODEL))
+        selected_model = coerce_model(data.get("model", DEFAULT_MODEL))
+        if isinstance(selected_model, str) and selected_model in _MODEL_LABELS and selected_model != previous_model:
+            user_log.info("已切换语音识别模型：%s", _MODEL_LABELS[selected_model])
 
 
 def _config_to_save(config: dict) -> dict:
@@ -254,6 +264,7 @@ def data_directory_status(root: Path | None = None) -> dict:
                 paths.validate_data_root(str(folder))
                 paths.check_writable_directory(folder)
         except (OSError, ValueError, RuntimeError):
+            _log.debug("目录检查失败：%s %s", key, folder, exc_info=True)
             errors.append(f"{labels[key]}目录无法写入或与其他目录冲突，请更改位置。")
     previous = [str(path) for path in paths.previous_data_roots() if path != root
                 and any((path / name).is_dir() for name in ("models", "jobs", "cuda-runtime"))]
@@ -268,19 +279,22 @@ def set_data_directory(value: str) -> dict:
         status = data_directory_status(root)
         if status["error"]:
             raise ValueError(status["error"])
-        previous = dict.fromkeys((paths.data_root(), *paths.previous_data_roots()))
+        old_root = paths.data_root()
+        previous = dict.fromkeys((old_root, *paths.previous_data_roots()))
         previous.pop(root, None)
         locations = paths._data_locations()
         history = locations.get("default_outputs")
         history = dict(history) if isinstance(history, dict) else {}
         if not load_config().get("savePath"):
-            for used_root in (paths.data_root(), root):
+            for used_root in (old_root, root):
                 _remember_output(history, "", used_root)
         target = paths.data_locations_path()
         target.parent.mkdir(parents=True, exist_ok=True)
         if not write_json_archive(target, {"root": str(root), "previous": list(map(str, previous)),
                                           "default_outputs": history}, chmod=0o600, indent=2):
             raise OSError("无法保存数据目录设置。")
+        if root != old_root:
+            user_log.info("已更改模型与组件、任务缓存的数据目录：%s", root)
         return {**status, "warning": ""}
 
 

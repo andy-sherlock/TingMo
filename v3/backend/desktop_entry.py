@@ -129,6 +129,7 @@ def probe_cuda_runtime(folder=None):
         lines = result.stderr.strip().splitlines()
         detail = lines[-1] if lines else f"退出码 {result.returncode}"
         _log.warning("外置 PyTorch 预检失败：%s", detail)
+        _log.debug("显卡预检输出（退出码 %s）\n%s\n%s", result.returncode, result.stdout, result.stderr)
         raise RuntimeError("显卡组件未通过 CUDA 运算检查，请检查 NVIDIA 驱动或重新准备组件")
 
 

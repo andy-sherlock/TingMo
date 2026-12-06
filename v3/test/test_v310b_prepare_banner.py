@@ -1,0 +1,219 @@
+"""用 Node 执行首页的准备流程，网络和时间由测试控制。"""
+import re
+
+from test.test_d1b_frontend import HTML, _function_source, _run_node
+
+
+_PAGE = r"""
+function element(){
+  return {
+    innerHTML:'',textContent:'',style:{},classList:{add(){},remove(){}},
+    setAttribute(){},focus(){},
+    appendChild(node){this.detail=node.textContent;this.child=node}
+  };
+}
+const elements={};
+const $=id=>elements[id]??=element();
+const document={getElementById:()=>null,createElement:element};
+const window={};
+let latestEnvStatus=null,_envCheckedOnce=false,_prepareBannerActive=false,_prepareFailure=null;
+let downloadDirectory='C:/TingMo/数据<目录>',outputDirectoryRequest=0;
+const State={settings:{model:'large-v2'}};
+const _configSavePromise=Promise.resolve(true);
+const ready={installed_pkg:true,model_ready:true,ready:true};
+const absent={installed_pkg:true,model_ready:false,ready:false};
+const base={ffmpeg:{installed:true},whisper:ready,qwen_asr:ready,qwen_aligner:ready,sensevoice:ready};
+const calls=[],modals=[],timers=[];
+const setTimeout=fn=>timers.push(fn);
+const setInfoModal=(...args)=>modals.push(args);
+const showToast=()=>{};
+const updateSavePathDisplay=()=>{};
+let actualOutputDirectory='';
+let modelDownloads={};
+const location={search:''};
+const buildModelSlider=()=>{},renderModelProgress=()=>{},refreshStartBtn=()=>{};
+const settingsLocked=false, desktopInvoke=null;
+const repairFlow=target=>calls.push({repair:target});
+let env=base, status={}, prepareResult={running:false};
+const reloadEnv=async()=>renderEnv(env);
+const fetch=async(url,options={})=>{
+  const body=options.body?JSON.parse(options.body):null;
+  calls.push({url,body});
+  const data=url==='/api/models/status'?{prepare:status}:
+    url==='/api/data-directory'?{root:body?.root||downloadDirectory,models:'models',jobs:'jobs',output:'成品'}:prepareResult;
+  return {ok:true,json:async()=>data};
+};
+function screen(){
+  const html=$('envBanner').innerHTML;
+  return {
+    title:$('envBannerTitle').textContent||html.match(/<strong>(.*?)<\/strong>/)?.[1]||'',
+    button:$('envBannerAction').textContent||html.match(/class="btn-small"[^>]*>([^<]*)/)?.[1]||'',
+    buttonCount:(html.match(/class="btn-small"/g)||[]).length,
+    detail:$('envBanner').detail,
+    path:$('prepareSavePath').textContent,
+    locationLink:html.includes('更改位置'),
+    outputLink:html.includes('更改成品位置'),
+    cuda:$('envStatecuda').title||'',
+    dots:$('envPill').innerHTML,
+    html
+  };
+}
+"""
+
+
+def _run_page(scenario, extra_functions=()):
+    copy = re.search(r"const _COMP_COPY=\{.*?\n\};", HTML, re.S).group(0)
+    functions = (
+        "_envComponents", "renderEnvStatusLine", "renderEnv", "renderEnvBanner",
+        "updatePrepareSavePath", "showActualOutputDirectory", "viewDataDirectories",
+        "chooseDataDirectory", "startPrepareNow", "fetchModelStatus",
+        "showPrepareFailure", "prepareFailureFromStatus",
+        "renderPrepareBanner", "pollPrepareUntilDone",
+    )
+    return _run_node("\n".join([
+        _PAGE, copy,
+        *(_function_source(name) for name in (*functions, *extra_functions)),
+        scenario,
+    ]))
+
+
+def test_banner_picks_one_action_for_fresh_damaged_missing_and_upgrade():
+    states = _run_page("""
+const fresh={...base,whisper:absent,qwen_asr:absent,model_repair:{has_downloads:false,targets:[]}};
+const damaged={...fresh,model_repair:{has_downloads:true,targets:['whisper']}};
+const missing={...fresh,model_repair:{has_downloads:true,targets:[]}};
+const upgrade={...damaged,cuda_component:{available:true,status:'incompatible',action:'upgrade',reason:'旧显卡组件需要更新'}};
+const noNvidia={...base,cuda_component:{available:false,status:'enabled'}};
+const shown=[];
+for(const sample of [fresh,damaged,missing,upgrade,noNvidia]){
+  $('envBannerAction').textContent='';
+  renderEnv(sample);
+  shown.push(screen());
+}
+console.log(JSON.stringify(shown));
+""")
+    fresh, damaged, missing, upgrade, no_nvidia = states
+    assert fresh["title"] == "运行环境未准备好"
+    assert [s["button"] for s in states[:4]] == ["一键准备", "一键修复", "一键修复", "一键升级"]
+    assert all(s["buttonCount"] == 1 for s in states[:4])
+    assert "模型与组件将下载到：C:/TingMo/数据<目录>" == fresh["path"]
+    assert "数据<目录>" not in fresh["html"]
+    assert fresh["locationLink"] and not fresh["outputLink"]
+    assert "显卡组件</span>" in upgrade["dots"]
+    assert "旧显卡组件需要更新" in upgrade["cuda"]
+    assert "envStatecuda" not in no_nvidia["dots"]
+
+
+def test_prepare_and_upgrade_submit_directly_and_directory_link_opens_settings():
+    data = _run_page("""
+(async()=>{
+  await startPrepareNow();
+  await startPrepareNow(true);
+  const before={calls:calls.slice(),modals:modals.slice()};
+  renderEnv({...base,whisper:absent,model_repair:{has_downloads:false}});
+  const link=$('prepareDataLocation').onclick;
+  if(link)await link({preventDefault(){}});
+  console.log(JSON.stringify({before,after:{calls,modals}}));
+})();
+""")
+    assert data["before"] == {
+        "calls": [
+            {"url": "/api/prepare", "body": {"model": "large-v2", "cuda_only": False}},
+            {"url": "/api/prepare", "body": {"model": "large-v2", "cuda_only": True}},
+        ],
+        "modals": [],
+    }
+    assert data["after"]["calls"][-1]["url"] == "/api/data-directory"
+    title, body, actions = data["after"]["modals"][0]
+    assert title == "数据目录"
+    assert "成品" not in body
+    assert [opt["label"] for opt in actions] == ["更改数据根目录", "关闭"]
+
+
+def test_cuda_failure_stays_visible_across_refresh_and_retries_the_same_operation():
+    data = _run_page("""
+(async()=>{
+  env={...base,cuda_component:{available:true,status:'not_installed',action:'upgrade',reason:'尚未找到匹配的显卡组件'}};
+  status={cuda_only:true,models:{cuda_runtime:{ready:false}},
+          failures:[{key:'cuda_runtime',message:'显卡组件安装失败：未找到清单 <img src=x>'}]};
+  pollPrepareUntilDone(null,'prepare',true);
+  await timers.shift()();
+  renderEnv(env);
+  const failed=screen();
+  const retry=$('envBannerAction').onclick;
+  if(retry)await retry();
+  console.log(JSON.stringify({failed,calls,modals}));
+})();
+""")
+    assert data["failed"]["title"] == "显卡组件安装失败：未找到清单 <img src=x>"
+    assert data["failed"]["button"] == "重试"
+    assert "<img" not in data["failed"]["html"]
+    assert data["calls"][-1] == {"url": "/api/prepare", "body": {"model": "large-v2", "cuda_only": True}}
+    assert data["modals"] == []
+
+
+def test_reload_restores_latest_prepare_failure():
+    result = _run_page("""
+(async()=>{
+  env={...base,sensevoice:absent,model_repair:{has_downloads:true,targets:[]}};
+  status={running:false,failures:[{key:'sensevoice',message:'人声分类组件准备失败：模型文件不完整'}]};
+  renderEnv(env);
+  await fetchModelStatus();
+  const afterReload=screen();
+  await $('envBannerAction').onclick();
+  console.log(JSON.stringify({afterReload,calls}));
+})();
+""")
+    assert result["afterReload"]["title"] == "人声分类组件准备失败：模型文件不完整"
+    assert result["afterReload"]["button"] == "重试"
+    assert result["calls"][-1] == {"url": "/api/prepare", "body": {"model": "large-v2", "cuda_only": False}}
+
+
+def test_change_location_updates_the_banner_and_keeps_output_settings_available():
+    result = _run_page(r"""
+(async()=>{
+  env={...base,whisper:absent,model_repair:{has_downloads:false}};
+  renderEnv(env);
+  await $('prepareDataLocation').onclick({preventDefault(){}});
+  modals.at(-1)[2][0].onClick();
+  $('infoModalBody').child.value='D:\\听墨数据';
+  await modals.at(-1)[2][0].onClick();
+  await viewDataDirectories(true);
+  console.log(JSON.stringify({view:screen(),calls,settings:modals.at(-1)}));
+})();
+""")
+    assert result["view"]["path"] == r"模型与组件将下载到：D:\听墨数据"
+    assert {"url": "/api/data-directory", "body": {"root": r"D:\听墨数据"}} in result["calls"]
+    assert any(action["label"] == "更改成品位置" for action in result["settings"][2])
+
+
+def test_repair_button_uses_the_existing_repair_endpoint_for_damaged_files():
+    result = _run_page("""
+(async()=>{
+  const broken={...base,whisper:absent,model_repair:{has_downloads:true,targets:['whisper']}};
+  renderEnv(broken);
+  await $('envBannerAction').onclick();
+  renderEnv({...broken,model_repair:{has_downloads:true,targets:[]}});
+  await $('envBannerAction').onclick();
+  console.log(JSON.stringify(calls));
+})();
+""")
+    # 有安装清单的坏模型按文件修，部分下载和升级缺项仍用可续传的准备接口。
+    assert result == [
+        {"repair": "whisper"},
+        {"url": "/api/prepare", "body": {"model": "large-v2", "cuda_only": False}},
+    ]
+
+
+def test_choose_installed_model_saves_the_setting_for_the_global_log():
+    data = _run_page("""
+modelDownloads={'large-v3':{downloaded:true}};
+const saved=[];
+const saveConfig=async()=>{saved.push(State.settings.model);return true};
+(async()=>{
+  await onModelDotClick('large-v3');
+  await onModelDotClick('large-v3');
+  console.log(JSON.stringify({saved,selected:State.settings.model}));
+})();
+""", ("onModelDotClick", "selectWhisperModel"))
+    assert data == {"saved": ["large-v3"], "selected": "large-v3"}

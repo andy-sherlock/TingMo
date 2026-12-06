@@ -63,6 +63,8 @@ def test_partial_retry_uses_this_run_keys(monkeypatch, tmp_path):
     starts = []
     monkeypatch.setattr(main, "JOBS_DIR", tmp_path)
     monkeypatch.setattr(main, "JOBS", {})
+    monkeypatch.setattr(main, "GLOBAL_HASH_INDEX", {})
+    monkeypatch.setattr(main, "JOB_ID_TO_HASH", {})
     monkeypatch.setattr(main.worker_manager, "is_alive", lambda jid: False)
     monkeypatch.setattr(
         main.worker_manager,
@@ -396,6 +398,8 @@ def test_partial_retry_passes_url_video_path_to_worker(monkeypatch, tmp_path):
     starts = []
     monkeypatch.setattr(main, "JOBS_DIR", tmp_path)
     monkeypatch.setattr(main, "JOBS", {})
+    monkeypatch.setattr(main, "GLOBAL_HASH_INDEX", {})
+    monkeypatch.setattr(main, "JOB_ID_TO_HASH", {})
     monkeypatch.setattr(main.worker_manager, "is_alive", lambda jid: False)
     monkeypatch.setattr(main.worker_manager, "start", lambda jid, directory, path, config, **kwargs: starts.append((path, config.copy())))
     monkeypatch.setattr("backend.config_manager.load_config", lambda: {"apiKeys": [], "translationPriority": []})

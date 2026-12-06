@@ -12,6 +12,7 @@ repair：文件级修复为主方案 —— manifest v2 按 size+sha256 定位�
 """
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import stat
@@ -22,23 +23,23 @@ import shutil
 import threading
 import time
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 from backend import env_check, model_manager, model_manifest, model_registry
-from backend.core.checkpoint import ensure_no_symlink
+from backend.core.checkpoint import UnsafeCachePath, ensure_no_symlink
 from backend.core.safe_archive import write_json_archive
+from backend.global_logs import download_log_queue, run_logged_download, user_log
 
 _log = logging.getLogger("prepare_manager")
 
 MODEL_ORDER = model_registry.MODEL_KEYS
 
 # 一键准备的进行中状态（主进程内存；子进程状态挂在 states 里）。
-# 顶层 error 目前恒为 None（预留给队列级致命错误位，当前无写入方）；单个模型下载
-# 失败写入 states[key]["error"]，经 get_prepare_status 的 models[key].error 曝光给前端。
+# failures 只收当前队列的失败，避免把单独下载模型留下的旧报错带进横幅。
 _prepare = {
     "running": False, "stop": False, "queue": [], "index": 0,
-    "current": None, "states": {}, "unfixable": [], "error": None,
-    "whisper_model_id": None,
+    "current": None, "states": {}, "unfixable": [], "failures": [],
+    "whisper_model_id": None, "cuda_only": False,
 }
 # P318（Codex 审查阻塞 2）：prepare / repair / download / delete 的"查状态 +
 # 置状态"必须在同一把锁内完成，否则慢校验期间有并发写同一目录的窗口。
@@ -64,7 +65,7 @@ def delete_model_if_idle(model_id: str) -> dict:
 
 
 def _snapshot_download(repo: str, target: Path, allow_patterns=None,
-                       state: dict | None = None, expected_bytes: int = 0,
+                       state: dict | None = None, expected_bytes: int | None = 0,
                        stop_event=None) -> None:
     """ModelScope snapshot_download 的统一入口（测试在此打桩）。"""
     from modelscope.hub.snapshot_download import snapshot_download
@@ -103,6 +104,10 @@ def assess_environment(whisper_model_id: str | None = None) -> dict:
 
 def start_prepare(whisper_model_id: str | None = None, *, cuda_only=False) -> dict:
     """检测四模型，缺哪个下哪个。幂等：进行中时重复调用不重复入队。"""
+    if whisper_model_id and (
+        not isinstance(whisper_model_id, str) or whisper_model_id not in model_manager.MODELS
+    ):
+        return {"error": "所选语音识别模型不可用，请重新选择。"}
     with _MODEL_OP_LOCK:
         if _repair_state.get("repairing"):
             return {"error": "正在修复模型，请等修复完成后再准备"}
@@ -121,26 +126,33 @@ def start_prepare(whisper_model_id: str | None = None, *, cuda_only=False) -> di
             return {"queued": list(remaining),
                     "already_ready": assessment["ready"],
                     "unfixable": assessment["unfixable"], "running": True}
-        if not assessment["missing"]:
-            _prepare["unfixable"] = assessment["unfixable"]
-            return {"queued": [], "already_ready": assessment["ready"],
-                    "unfixable": assessment["unfixable"], "running": False}
         _prepare.update({
-            "running": True, "stop": False,
+            "running": bool(assessment["missing"]), "stop": False,
             "queue": list(assessment["missing"]), "index": 0,
             "current": None, "states": {},
-            "unfixable": assessment["unfixable"], "error": None,
+            "unfixable": assessment["unfixable"], "failures": [], "cuda_only": cuda_only,
             "whisper_model_id":
                 whisper_model_id or model_registry.current_whisper_model(),
         })
-    _start_thread(_run_prepare)
+        running = _prepare["running"]
+    if running:
+        try:
+            _start_thread(_run_prepare)
+        except RuntimeError:
+            _log.exception("无法启动准备线程")
+            with _MODEL_OP_LOCK:
+                _prepare["running"] = False
+            user_log.warning("运行环境准备未能启动，请重试。")
+            return {"error": "无法启动准备操作，请重试。"}
     return {"queued": assessment["missing"],
             "already_ready": assessment["ready"],
-            "unfixable": assessment["unfixable"], "running": True}
+            "unfixable": assessment["unfixable"], "running": running}
 
 
 def _run_prepare() -> None:
     """准备线程：按固定顺序串行下载缺失模型。单项失败记录后继续下一项。"""
+    operation = "显卡组件升级" if _prepare["cuda_only"] else "一键准备"
+    user_log.info("%s已开始", operation)
     try:
         for i, key in enumerate(_prepare["queue"]):
             if _prepare["stop"]:
@@ -148,44 +160,75 @@ def _run_prepare() -> None:
             _prepare["index"] = i
             _prepare["current"] = key
             try:
-                _download_one(key)
-            except Exception as e:
-                _log.warning("一键准备：%s 下载失败: %s", key, e)
+                error = _download_one(key)
+                state = model_manager._download_state(_prepare["states"].get(key))
+                error = error or state.get("error")
+                cancelled = state.get("cancelled")
+                progress = state.get("progress")
+            except Exception:
+                _log.exception("一键准备未能完成 %s", key)
+                error = "未能完成安装，请重试。"
+                cancelled = _prepare["stop"]
+                progress = 0
+            if error and not cancelled:
+                if key == model_registry.CUDA_KEY:
+                    name = "显卡组件安装"
+                elif key == "whisper":
+                    name = "语音识别模型准备"
+                else:
+                    name = model_registry.get_entry(key)["display_name"] + "准备"
+                message = f"{name}失败：{error}"
+                _prepare["failures"].append({"key": key, "message": message})
+                user_log.warning("%s", message)
+            elif key == model_registry.CUDA_KEY and progress == 100:
+                user_log.info("显卡组件安装完成，重新打开听墨后启用。")
     finally:
         with _MODEL_OP_LOCK:
+            if _prepare["stop"]:
+                user_log.info("%s已停止，已下载部分已保留。", operation)
+            elif not _prepare["failures"] and not _prepare["cuda_only"]:
+                user_log.info("一键准备完成。")
             _prepare["current"] = None
             _prepare["running"] = False
 
 
-def _download_one(key: str) -> None:
+def _download_one(key: str) -> str | None:
     """下载一个模型并等它结束。whisper 走 model_manager 现有机制。"""
     # P319：stop 可能刚好落在项间——进程启动前再查一次，避免下一项白下几 GB
     if _prepare["stop"]:
-        return
+        return None
     if key == "whisper":
         mid = _prepare["whisper_model_id"]
         result = model_manager.start_download(mid)
         if result.get("error"):
-            raise RuntimeError(result["error"])
+            return result["error"]
         if result.get("already_downloaded"):
-            return
+            return None
         # P319：stop 可能落在入口检查之后、start_download 之后——再查一次并取消，
         # 否则 Whisper 分支会继续下载。
         if _prepare["stop"]:
             model_manager.cancel_download(mid)
-            return
+            return None
         _prepare["states"][key] = model_manager._downloads.get(mid)
         while True:
             entry = model_manager._downloads.get(mid)
             state = model_manager._download_state(entry)
             process = entry.get("process") if entry else None
-            if not state.get("downloading") and (
-                    process is None or not process.is_alive()):
+            if process is not None and not process.is_alive():
+                state["downloading"] = False
+                if process.exitcode and not _prepare["stop"] and not state.get("error"):
+                    _log.error("语音识别模型下载子进程意外中止，退出码 %s", process.exitcode)
+                    error = "语音识别模型下载意外中止，请重试。"
+                    state["error"] = error
+                    return error
+                break
+            if process is None and not state.get("downloading"):
                 break
             time.sleep(_POLL_INTERVAL_S)
-        return
+        return None
 
-    state = model_manager._get_manager().dict({
+    manager = model_manager._get_manager()
+    state = manager.dict({
         "downloading": True, "progress": 0,
         "speed_bytes_per_sec": 0, "speed_text": "等待网络",
         "speed_updated_at": time.monotonic(),
@@ -193,7 +236,7 @@ def _download_one(key: str) -> None:
     stop_event = multiprocessing.Event()
     target = _download_cuda_runtime if key == model_registry.CUDA_KEY else _download_registry_model
     process = multiprocessing.Process(
-        target=target, args=(key, state, stop_event),
+        target=run_logged_download, args=(download_log_queue(manager), target, key, state, stop_event),
         daemon=True)
     # P319：先登记再启动，且启动前后各查一次 stop——保证 stop_prepare 总能找到
     # 这个进程来终止它，不会出现"已登记但没人取消"或"没登记就启动"的空档。
@@ -203,18 +246,20 @@ def _download_one(key: str) -> None:
         stop_event.set()
         state["downloading"] = False
         state["cancelled"] = True
-        return
+        return None
     process.start()
     if _prepare["stop"]:
         stop_event.set()
     while process.is_alive():
         time.sleep(_POLL_INTERVAL_S)
     process.join()
+    if process.exitcode and not _prepare["stop"]:
+        _log.error("%s 下载子进程意外中止，退出码 %s", key, process.exitcode)
+        state["downloading"] = False
+        state["error"] = "安装意外中止，请重试。"
     if key == model_registry.CUDA_KEY:
-        if process.exitcode and not _prepare["stop"]:
-            state["downloading"] = False
-            state["error"] = "显卡组件安装意外中止，请重试。"
         model_registry.cuda_installation_verified = process.exitcode == 0 and state.get("progress") == 100
+    return None
 
 
 def _download_registry_model(model_key: str, state: dict,
@@ -245,11 +290,15 @@ def _download_registry_model(model_key: str, state: dict,
         state["speed_text"] = "已停止"
         state.pop("error", None)
     except Exception as e:
-        _log.warning("模型下载失败 %s: %s", model_key, e)
+        _log.exception("模型下载失败 %s", model_key)
         state["downloading"] = False
         state["speed_bytes_per_sec"] = 0
         state["speed_text"] = ""
         state["error"] = model_manager._friendly_error(str(e))
+
+
+class _CudaInstallError(ValueError):
+    """可直接显示给用户的显卡组件安装错误。"""
 
 
 def _extract_cuda_wheel(wheel: Path, packages: Path, stop_event) -> None:
@@ -261,11 +310,11 @@ def _extract_cuda_wheel(wheel: Path, packages: Path, stop_event) -> None:
             parts = member.filename.rstrip("/").split("/")
             if (any(p in {"", ".", ".."} for p in parts) or "\\" in member.filename
                     or ":" in member.filename or stat.S_ISLNK(member.external_attr >> 16)):
-                raise ValueError("显卡包内存在不安全的文件路径。")
+                raise _CudaInstallError("显卡安装包里有不安全的文件路径。")
             if is_cuda_wheel_package(parts[0]):
                 members.append(member)
         if shutil.disk_usage(packages).free < sum(m.file_size for m in members):
-            raise OSError("磁盘空间不足，无法解压显卡包。")
+            raise _CudaInstallError("磁盘空间不足，无法解压显卡安装包。")
         for member in members:
             if stop_event is not None and stop_event.is_set():
                 raise model_manager.DownloadStopped("用户已停止下载")
@@ -320,6 +369,43 @@ def _cuda_pack_busy(folder: Path) -> bool:
     return False
 
 
+def _check_cuda_stop(stop_event) -> None:
+    if stop_event is not None and stop_event.is_set():
+        raise model_manager.DownloadStopped("用户已停止下载")
+
+
+def _download_cuda_manifest(path: Path, tag: str, stop_event) -> None:
+    from modelscope.hub.errors import FileDownloadError, NotExistError
+    from modelscope.hub.file_download import model_file_download
+
+    # ModelScope 1.37.1 会从混合的 allow_patterns 提取 Root=wheels，
+    # 把根目录清单排除在列表外。单文件接口按仓库相对路径精确查找。
+    try:
+        model_file_download(model_id=model_registry.CUDA_REPO, file_path=path.name,
+                            local_dir=str(path.parent))
+    except NotExistError as exc:
+        raise _CudaInstallError("下载仓库缺少显卡组件清单（manifest.json），请反馈此问题。") from exc
+    except Exception as exc:
+        if isinstance(exc, FileDownloadError) and "hash validation failed" in str(exc).lower():
+            raise _CudaInstallError("显卡组件清单校验失败，请重试。") from exc
+        raise _CudaInstallError(model_manager._friendly_error(str(exc))) from exc
+    _check_cuda_stop(stop_event)
+    ensure_no_symlink(path.parent, path)
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise _CudaInstallError("显卡组件清单未保存，请重试。") from exc
+    except (ValueError, RecursionError) as exc:
+        # 防止 SDK 在下次重试时又命中本地的坏清单。
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            _log.warning("无法移除下载缓存中的坏清单", exc_info=True)
+        raise _CudaInstallError("显卡组件清单格式错误，请重试。") from exc
+    if not isinstance(manifest, dict) or manifest.get("compatibility_tag") != tag:
+        raise _CudaInstallError("下载仓库的显卡包版本与当前软件不匹配。")
+
+
 def _install_cuda_runtime(state: dict, stop_event) -> None:
     from backend.desktop_entry import _validated_extension, probe_cuda_runtime
 
@@ -333,24 +419,43 @@ def _install_cuda_runtime(state: dict, stop_event) -> None:
     remote_manifest = download / "manifest.json"
     ensure_no_symlink(root, target, download.parent, download, staging, wheel.parent, wheel, remote_manifest)
     if any(path.resolve() != path for path in (root, target, download, staging, wheel.parent, wheel, remote_manifest)):
-        raise ValueError("显卡组件目录指向其他位置。")
+        raise _CudaInstallError("显卡组件目录指向其他位置，请更改数据目录后重试。")
     root.mkdir(parents=True, exist_ok=True)
     if staging.exists():
         shutil.rmtree(staging)
     download.mkdir(parents=True, exist_ok=True)
-    _snapshot_download(registry.CUDA_REPO, download,
-                       allow_patterns=["manifest.json", f"wheels/{registry.CUDA_WHEEL}"],
-                       state=state, expected_bytes=registry.CUDA_DOWNLOAD_ESTIMATE,
-                       stop_event=stop_event)
-    if stop_event is not None and stop_event.is_set():
-        raise model_manager.DownloadStopped("用户已停止下载")
-    manifest = json.loads(remote_manifest.read_text(encoding="utf-8"))
-    if not isinstance(manifest, dict) or manifest.get("compatibility_tag") != tag:
-        raise ValueError("下载仓库的显卡包版本与当前软件不匹配。")
-    if model_manifest.sha256_file(wheel) != registry.CUDA_WHEEL_SHA256:
-        # 只移除这一份校验失败的 wheel，保留 SDK 的下载目录。
-        wheel.unlink()
-        raise ValueError("显卡包完整性校验失败，请重试下载。")
+    _check_cuda_stop(stop_event)
+    state["speed_text"] = "正在读取显卡组件清单"
+    _download_cuda_manifest(remote_manifest, tag, stop_event)
+    if wheel.is_file():
+        state["speed_text"] = "正在校验已下载的显卡安装包"
+        if model_manifest.sha256_file(wheel) != registry.CUDA_WHEEL_SHA256:
+            # 只移除这一份坏包，保留 SDK 的断点下载缓存。
+            wheel.unlink()
+    _check_cuda_stop(stop_event)
+    if not wheel.is_file():
+        state["speed_text"] = "等待网络"
+        try:
+            _snapshot_download(registry.CUDA_REPO, download,
+                               allow_patterns=[f"wheels/{registry.CUDA_WHEEL}"],
+                               state=state, expected_bytes=None, stop_event=stop_event)
+        except model_manager.DownloadStopped:
+            raise
+        except Exception as exc:
+            _check_cuda_stop(stop_event)
+            if "hash validation failed" in str(exc).lower():
+                raise _CudaInstallError("显卡包完整性校验失败，请重试下载。") from exc
+            raise _CudaInstallError(model_manager._friendly_error(str(exc))) from exc
+        _check_cuda_stop(stop_event)
+        ensure_no_symlink(wheel.parent, wheel)
+        if not wheel.is_file():
+            raise _CudaInstallError("未下载到显卡安装包，请重试。")
+        state.update(progress=99, speed_text="正在校验显卡安装包")
+        if model_manifest.sha256_file(wheel) != registry.CUDA_WHEEL_SHA256:
+            wheel.unlink()
+            raise _CudaInstallError("显卡包完整性校验失败，请重试下载。")
+    _check_cuda_stop(stop_event)
+    state["total_bytes"] = wheel.stat().st_size
     state["progress"] = 99
     state["speed_text"] = "正在解压并检查显卡组件"
     try:
@@ -359,26 +464,29 @@ def _install_cuda_runtime(state: dict, stop_event) -> None:
         _extract_cuda_wheel(wheel, packages, stop_event)
         if not write_json_archive(staging / "manifest.json",
                                   {"schema_version": 1, "ready": True, "compat_tag": tag}):
-            raise OSError("无法写入显卡组件就绪记录。")
-        _validated_extension(staging, tag)
-        if stop_event is not None and stop_event.is_set():
-            raise model_manager.DownloadStopped("用户已停止下载")
+            raise _CudaInstallError("无法保存显卡组件安装记录，请检查磁盘空间和目录权限。")
+        try:
+            _validated_extension(staging, tag)
+        except (ValueError, FileNotFoundError) as exc:
+            raise _CudaInstallError("解压后的显卡组件文件不完整或版本不匹配，请重试。") from exc
+        _check_cuda_stop(stop_event)
         state["speed_text"] = "正在验证显卡组件能否运行"
         try:
             probe_cuda_runtime(staging)
         except subprocess.TimeoutExpired as exc:
-            raise RuntimeError("显卡组件运算检查超时，请检查 NVIDIA 驱动后重试") from exc
-        if stop_event is not None and stop_event.is_set():
-            raise model_manager.DownloadStopped("用户已停止下载")
+            raise _CudaInstallError("显卡组件运算检查超时，请检查 NVIDIA 驱动后重试。") from exc
+        except RuntimeError as exc:
+            raise _CudaInstallError(str(exc)) from exc
+        _check_cuda_stop(stop_event)
         if target.exists():
             if not _is_managed_cuda_pack(target):
                 try:
                     target.rmdir()
                 except OSError as exc:
-                    raise OSError("显卡组件目标已有未知文件，请更改数据目录后重试。") from exc
+                    raise _CudaInstallError("显卡组件目录内已有未知文件，请更改数据目录后重试。") from exc
             else:
                 if _cuda_pack_busy(target):
-                    raise OSError("显卡组件正在使用，请重启听墨后重试。")
+                    raise _CudaInstallError("显卡组件正在使用，请重启听墨后重试。")
                 shutil.rmtree(target)
         staging.rename(target)
     finally:
@@ -396,8 +504,22 @@ def _download_cuda_runtime(_key: str, state: dict, stop_event) -> None:
     except model_manager.DownloadStopped:
         state["cancelled"] = True
     except Exception as exc:
-        _log.warning("显卡组件安装失败：%s", exc)
-        state["error"] = model_manager._friendly_error(str(exc))
+        if stop_event is not None and stop_event.is_set():
+            state["cancelled"] = True
+            return
+        _log.exception("显卡组件安装失败")
+        if isinstance(exc, _CudaInstallError):
+            state["error"] = str(exc)
+        elif isinstance(exc, UnsafeCachePath):
+            state["error"] = "显卡组件目录指向其他位置，请更改数据目录后重试。"
+        elif isinstance(exc, BadZipFile):
+            state["error"] = "无法解压显卡安装包，文件可能已损坏。"
+        elif isinstance(exc, PermissionError):
+            state["error"] = "无法写入显卡组件目录，请更改数据目录后重试。"
+        elif isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+            state["error"] = "磁盘空间不足，请清理后重试。"
+        else:
+            state["error"] = "显卡组件未能完成安装，具体原因已记录在开发者日志。"
     finally:
         state["downloading"] = False
         state["speed_bytes_per_sec"] = 0
@@ -471,43 +593,45 @@ def _model_runtime_status(key: str, whisper_model_id: str | None) -> dict:
 
 def get_prepare_status() -> dict:
     """四模型状态：整体进度、当前项、百分比、网速（㉔ 合同一进度通道）。"""
-    whisper_model_id = (_prepare.get("whisper_model_id")
+    prepare = _prepare.copy()
+    queue = prepare["queue"]
+    running = prepare["running"]
+    whisper_model_id = ((prepare.get("whisper_model_id") if running else None)
                         or model_registry.current_whisper_model())
     models = {}
-    total_size = 0
-    done_size = 0.0
     for key in MODEL_ORDER:
-        info = _model_runtime_status(key, whisper_model_id)
-        models[key] = info
-        total_size += info["size_bytes"]
-        done_size += info["size_bytes"] * (info["progress"] / 100.0)
+        models[key] = _model_runtime_status(key, whisper_model_id)
 
     cuda = model_registry.cuda_component_status()
     key = model_registry.CUDA_KEY
-    if cuda.get("available") or key in _prepare["queue"]:
-        download = model_manager._download_state(_prepare["states"].get(key))
-        estimate = model_registry.CUDA_DOWNLOAD_ESTIMATE
+    if cuda.get("available") or key in queue:
+        download = model_manager._download_state(prepare["states"].get(key))
+        size = download.get("total_bytes") or model_registry.CUDA_DOWNLOAD_ESTIMATE
         percent = 100 if cuda.get("ready") else download.get("progress", 0)
         models[key] = {
             "display_name": "NVIDIA 显卡加速组件",
-            "ready": bool(cuda.get("ready")), "size_bytes": estimate,
+            "ready": bool(cuda.get("ready")), "size_bytes": size,
             "progress": percent, "downloading": bool(download.get("downloading")),
             "speed_text": download.get("speed_text", ""), "error": download.get("error"),
         }
-        total_size += estimate
-        done_size += estimate * percent / 100
-    current = _prepare["current"]
+    # 进行中只统计这次排队的项目。只升级显卡时，总进度就是显卡进度。
+    work = [models[k] for k in queue] if running else list(models.values())
+    total_size = sum(info["size_bytes"] for info in work)
+    done_percent_bytes = sum(info["size_bytes"] * info["progress"] for info in work)
+    current = prepare["current"]
     current_info = models.get(current) if current else None
     return {
-        "running": _prepare["running"],
-        "cuda_queued": key in _prepare["queue"],
+        "running": running,
+        "cuda_queued": key in queue,
+        "cuda_only": prepare.get("cuda_only", False),
         "current_item": current_info["display_name"] if current_info else "",
-        "item_index": (_prepare["index"] + 1) if _prepare["running"] else 0,
-        "total": len(_prepare["queue"]) if _prepare["queue"] else 0,
+        "item_index": (prepare["index"] + 1) if running else 0,
+        "total": len(queue),
         "percent": current_info["progress"] if current_info else 0,
         "speed_text": current_info["speed_text"] if current_info else "",
-        "overall_percent": int(done_size / total_size * 100) if total_size else 0,
-        "unfixable": list(_prepare["unfixable"]),
+        "overall_percent": done_percent_bytes // total_size if total_size else 0,
+        "unfixable": list(prepare["unfixable"]),
+        "failures": list(prepare.get("failures", ())) if not running else [],
         "models": models,
         "repair": dict(_repair_state) if _repair_state else None,
     }
@@ -579,6 +703,7 @@ def _execute_repair(plan: dict, state: dict | None = None) -> None:
                 # 堵住 start_prepare 在中间窗口看到"没在修复"就清状态的缝隙。
                 state["ready"] = True
                 state["error"] = None
+                user_log.info("%s修复完成。", entry["display_name"])
                 state["repairing"] = False
                 return
             _log.warning("文件级修复复验仍坏 %s，转整模型兜底", still_bad)
@@ -601,13 +726,18 @@ def _execute_repair(plan: dict, state: dict | None = None) -> None:
         # 收口点②：先备 ready/error，最后翻 repairing:False。
         state["ready"] = ready
         state["error"] = (None if ready
-                          else "修复后校验未通过，请检查网络后重试")
+                          else "修复后的模型文件仍不完整，请重试。")
+        if ready:
+            user_log.info("%s修复完成。", entry["display_name"])
+        else:
+            user_log.warning("%s修复失败：%s", entry["display_name"], state["error"])
         state["repairing"] = False
     except Exception as e:
-        _log.warning("修复失败 %s: %s", entry["model_key"], e)
+        _log.exception("修复失败 %s", entry["model_key"])
         # 收口点②：先备 error，最后翻 repairing:False。
         state["ready"] = False
         state["error"] = model_manager._friendly_error(str(e))
+        user_log.warning("%s修复失败：%s", entry["display_name"], state["error"])
         state["repairing"] = False
 
 
@@ -642,6 +772,7 @@ def repair_model(target: str | None = None,
             target = broken[0]
 
         _repair_state.clear()
+        _prepare["failures"] = []
         _repair_state.update({"repairing": True, "target": target, "mode": None})
 
     # 锁外跑慢校验；此时 repairing 已置位，任何新请求都会被上面的闸门挡住。
@@ -654,9 +785,10 @@ def repair_model(target: str | None = None,
             return {"status": "already_ready", "target": target,
                     "download_size_bytes": 0}
         _repair_state["mode"] = plan["mode"]
+        user_log.info("开始修复%s。", plan["entry"]["display_name"])
         _start_thread(_execute_repair, plan, _repair_state)
     except Exception as e:
-        _log.warning("修复启动失败 %s: %s", target, e)
+        _log.exception("修复启动失败 %s", target)
         _repair_state.clear()
         return {"error": model_manager._friendly_error(str(e))}
     return {"target": target,

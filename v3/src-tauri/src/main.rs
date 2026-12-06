@@ -94,8 +94,38 @@ impl StartupLog {
 }
 
 struct Instance {
-    _lock: File,
+    lease: InstanceLease,
     listener: TcpListener,
+}
+
+struct InstanceLease {
+    _lock: File,
+    address_file: PathBuf,
+}
+
+impl InstanceLease {
+    fn publish(&self, address: SocketAddr) -> io::Result<()> {
+        // 这是重复启动时通知首个窗口的地址。HTTP 后台另外分配端口。
+        fs::write(
+            &self.address_file,
+            format!("{} {address}", std::process::id()),
+        )
+    }
+
+    fn clear_address(&self) {
+        // 必须先删地址再放锁，否则可能删掉刚启动的下一实例写的地址。
+        if let Err(err) = fs::remove_file(&self.address_file) {
+            if err.kind() != io::ErrorKind::NotFound {
+                eprintln!("无法清理听墨的桌面通知地址：{err}");
+            }
+        }
+    }
+}
+
+impl Drop for InstanceLease {
+    fn drop(&mut self) {
+        self.clear_address();
+    }
 }
 
 fn desktop_home() -> PathBuf {
@@ -154,9 +184,8 @@ fn wait_exclusive_instance(timeout: Duration) -> io::Result<File> {
     }
 }
 
-fn claim_instance(request_update: bool) -> io::Result<Option<Instance>> {
-    let dir = instance_dir();
-    let lock = open_instance_lock(&dir)?;
+fn claim_instance(dir: &Path, request_update: bool) -> io::Result<Option<Instance>> {
+    let lock = open_instance_lock(dir)?;
     let address_file = dir.join("desktop-instance-address");
     let message = if request_update {
         UPDATE_INSTANCE
@@ -167,15 +196,13 @@ fn claim_instance(request_update: bool) -> io::Result<Option<Instance>> {
     loop {
         match lock.try_lock() {
             Ok(()) => {
-                let listener = TcpListener::bind((LOOPBACK, 0))?;
-                fs::write(
-                    &address_file,
-                    format!("{} {}", std::process::id(), listener.local_addr()?),
-                )?;
-                return Ok(Some(Instance {
+                let lease = InstanceLease {
                     _lock: lock,
-                    listener,
-                }));
+                    address_file,
+                };
+                let listener = TcpListener::bind((LOOPBACK, 0))?;
+                lease.publish(listener.local_addr()?)?;
+                return Ok(Some(Instance { lease, listener }));
             }
             Err(TryLockError::WouldBlock) => {}
             Err(TryLockError::Error(err)) => return Err(err),
@@ -742,7 +769,7 @@ fn main() {
     };
     #[cfg(not(windows))]
     let intent = 0;
-    let instance = match claim_instance(intent == INTENT_UPDATE) {
+    let instance = match claim_instance(&instance_dir(), intent == INTENT_UPDATE) {
         Ok(Some(instance)) => instance,
         Ok(None) => return,
         Err(err) => {
@@ -764,7 +791,8 @@ fn main() {
             return;
         }
     };
-    let Instance { _lock, listener } = instance;
+    let Instance { lease, listener } = instance;
+    let lease = Arc::new(lease);
     #[cfg(windows)]
     if let Err(error) = update::check_desktop_installation() {
         update::show_setup_message(&error);
@@ -782,8 +810,14 @@ fn main() {
         log,
     };
     let signal_state = state.clone();
+    let signal_lease = Arc::downgrade(&lease);
     ctrlc::set_handler(move || {
         kill_backend(&signal_state);
+        // process::exit 跳过 Drop。持锁清理后直接退出，期间不让新实例写入。
+        let lease = signal_lease.upgrade();
+        if let Some(lease) = &lease {
+            lease.clear_address();
+        }
         std::process::exit(130);
     })
     .expect("无法注册桌面退出处理");
@@ -855,7 +889,7 @@ fn main() {
         .build(desktop_context())
         .expect("听墨桌面窗口初始化失败");
 
-    app.run(|handle, event| match event {
+    app.run(move |handle, event| match event {
         tauri::RunEvent::ExitRequested { api, .. } => {
             if !handle
                 .state::<DesktopLifecycle>()
@@ -870,6 +904,8 @@ fn main() {
         }
         tauri::RunEvent::Exit => {
             kill_backend(&handle.state::<BackendState>());
+            // Tauri 在退出事件后直接结束进程，不能只靠析构。
+            lease.clear_address();
         }
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Reopen { .. } => {
@@ -884,6 +920,53 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instance_address_tracks_the_notification_listener_and_clears_on_exit() {
+        let dir =
+            std::env::temp_dir().join(format!("tingmo-instance-test-{}", desktop_token().unwrap()));
+        fs::create_dir(&dir).unwrap();
+        let address_file = dir.join("desktop-instance-address");
+        fs::write(&address_file, "1 127.0.0.1:3109").unwrap();
+        let own = || {
+            let lock = open_instance_lock(&dir).unwrap();
+            lock.try_lock().unwrap();
+            InstanceLease {
+                _lock: lock,
+                address_file: address_file.clone(),
+            }
+        };
+        let lease = own();
+        // 3110 是通知地址，后端的 3122 来自另外的监听器。
+        lease.publish(SocketAddr::from((LOOPBACK, 3110))).unwrap();
+        assert_eq!(
+            fs::read_to_string(&address_file).unwrap(),
+            format!("{} 127.0.0.1:3110", std::process::id())
+        );
+        let competitor = open_instance_lock(&dir).unwrap();
+        assert!(matches!(
+            competitor.try_lock(),
+            Err(TryLockError::WouldBlock)
+        ));
+
+        drop(lease);
+        let was_cleared = !address_file.exists();
+        let next = own();
+        next.publish(SocketAddr::from((LOOPBACK, 3111))).unwrap();
+        assert!(fs::read_to_string(&address_file)
+            .unwrap()
+            .ends_with(":3111"));
+        next.clear_address(); // 模拟绕过析构的信号退出。
+        assert!(!address_file.exists());
+        assert!(matches!(
+            competitor.try_lock(),
+            Err(TryLockError::WouldBlock)
+        ));
+        drop(next);
+        drop(competitor);
+        fs::remove_dir_all(dir).unwrap();
+        assert!(was_cleared, "正常退出后不能留下已无效的通知地址");
+    }
 
     #[test]
     fn model_status_must_be_complete_before_exit_can_assume_no_writes() {

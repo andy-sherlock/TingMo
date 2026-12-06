@@ -27,7 +27,8 @@ def _reset_prepare_state():
     from backend import prepare_manager as pm
     pm._prepare.update({
         "running": False, "stop": False, "queue": [], "index": 0,
-        "current": None, "states": {}, "unfixable": [], "error": None,
+        "current": None, "states": {}, "unfixable": [], "failures": [],
+        "cuda_only": False, "whisper_model_id": None,
     })
     pm._repair_state.clear()
 
@@ -273,8 +274,8 @@ class TestA1FrontendSourceGating(unittest.TestCase):
     def test_poll_gates_repair_error_by_source(self):
         """收口点③：只有修复发起的轮询结束才读 p.repair.error。"""
         body = self._fn_body("pollPrepareUntilDone")
-        self.assertIn("source==='repair'", body,
-                      "pollPrepareUntilDone 必须按来源门控修复失败提示")
+        self.assertIn("prepareFailureFromStatus(p,source,onReady)", body)
+        self.assertIn("if(source==='repair')", self._fn_body("prepareFailureFromStatus"))
 
     def test_repair_flow_uses_repair_source(self):
         body = self._fn_body("repairFlow")
@@ -282,15 +283,15 @@ class TestA1FrontendSourceGating(unittest.TestCase):
                       "修复发起必须标记 repair 来源")
 
     def test_start_prepare_uses_prepare_source(self):
-        body = self._fn_body("submitPrepare")
+        body = self._fn_body("startPrepareNow")
         self.assertIn("pollPrepareUntilDone(null,'prepare',", body,
                       "一键准备发起必须标记 prepare 来源，不读 repair.error")
 
     def test_recovery_poll_uses_repair_source_when_repairing(self):
         """收口点①：页面刷新恢复轮询，正在修复时也要按 repair 来源，否则真失败被吞。"""
         self.assertIn(
-            "pollPrepareUntilDone(null,(p.repair&&p.repair.repairing)?'repair':'prepare',",
-            self.compact,
+            "pollPrepareUntilDone(null,p.repair?.repairing?'repair':'prepare',",
+            self._fn_body("fetchModelStatus"),
             "恢复轮询必须按 p.repair.repairing 决定来源")
 
 
@@ -555,14 +556,12 @@ class TestC3FinalInformationArchitecture(unittest.TestCase):
         render = self._fn_body("renderEnv")
         self.assertIn("renderEnvStatusLine(items)", render,
                       "renderEnv 应刷新主界面的轻量环境状态行")
-        self.assertIn('onclick="repairFlow()"', render,
-                      "异常横幅必须提供一键修复入口")
-        self.assertIn("constrepairable=", render,
-                      "异常横幅应先判断是否有模型类问题可修复")
-        self.assertIn("it.repairable===true", render,
+        banner = self._fn_body("renderEnvBanner")
+        self.assertIn("label:'一键修复'", banner)
+        self.assertIn("d.model_repair?.has_downloads===true", banner,
+                      "有本地模型内容才把缺失项当成修复")
+        self.assertIn("it.repairable===true", banner,
                       "一键修复只能看组件自己声明的可修复状态，不能只排除 video")
-        self.assertIn("repairable?", render,
-                      "只有模型文件问题才显示一键修复；组件未安装时不应显示")
 
     def test_repair_button_only_targets_missing_model_files(self):
         """一键修复只修模型文件，不承诺安装 Python 包或 FFmpeg。"""
@@ -698,15 +697,16 @@ console.log(JSON.stringify({
             "classList:{add:c=>s.add(c),remove:c=>s.delete(c),"
             "toggle:(c,v)=>{v?s.add(c):s.delete(c);return s.has(c)},"
             "contains:c=>s.has(c)}};}",
-            "const _els={envPill:mkEl(),envBanner:mkEl()};",
+            "const _els={envPill:mkEl(),envBanner:mkEl(),envBannerTitle:mkEl()};",
             "const $=id=>_els[id];",
             "const document={getElementById:()=>null,createElement:()=>({})};",
             "const window={};",
-            "let _prepareBannerActive=false,_envCheckedOnce=false,latestEnvStatus=null;",
+            "let _prepareBannerActive=false,_envCheckedOnce=false,latestEnvStatus=null,_prepareFailure=null;",
             copy_match.group(0),
             self._fn_source("_envComponents"),
             self._fn_source("renderEnvStatusLine"),
             self._fn_source("renderEnv"),
+            self._fn_source("renderEnvBanner"),
             """
 const sample={ffmpeg:{installed:true},
  whisper:{installed:false,installed_pkg:true,model_ready:true,

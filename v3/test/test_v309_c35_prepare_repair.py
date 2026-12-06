@@ -23,7 +23,8 @@ def _reset_prepare_state():
     from backend import prepare_manager as pm
     pm._prepare.update({
         "running": False, "stop": False, "queue": [], "index": 0,
-        "current": None, "states": {}, "unfixable": [], "error": None,
+        "current": None, "states": {}, "unfixable": [], "failures": [],
+        "cuda_only": False, "whisper_model_id": None,
     })
     pm._repair_state.clear()
 

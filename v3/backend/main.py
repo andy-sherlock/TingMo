@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers
 
 from .env_check import check_all, health_summary_line, missing_checks
+from .global_logs import start_global_logging, stop_global_logging, user_log
 from .ws_manager import ws_manager
 from . import job_state, license_client, model_cache
 from .worker_manager import worker_manager
@@ -22,7 +23,7 @@ from .output_artifacts import (
 )
 from .runtime_paths import (
     LEGACY_OUTPUT, data_root, frontend_dir, legacy_data_root, prepend_bundled_bin_to_path,
-    output_directory, previous_data_roots, pyproject_path, read_app_version,
+    output_directory, previous_data_roots, pyproject_path, read_app_version, settings_root,
 )
 from .core.zh_script import is_chinese_language
 from .core.sound_map import (
@@ -551,7 +552,8 @@ def _run_startup_checks():
     _log.warning("正在执行启动环境自检")
     try:
         environment = get_env()
-        required = {key: info for key, info in environment.items() if key != "cuda_component"}
+        required = {key: info for key, info in environment.items()
+                    if key not in {"cuda_component", "model_repair"}}
         _log.warning("启动健康检查: %s", health_summary_line(required))
         missing = missing_checks(required)
         if missing:
@@ -571,6 +573,7 @@ def _run_startup_checks():
 @app.on_event("startup")
 async def startup():
     global _startup_status
+    start_global_logging(settings_root() / "logs")
     _startup_status = ("checking", None)
     from .config_manager import remember_windows_data_directory
     remember_windows_data_directory()
@@ -747,7 +750,10 @@ def _scan_jobs_into_index(roots=None) -> None:
 
 @app.on_event("shutdown")
 async def shutdown():
-    worker_manager.shutdown_all()
+    try:
+        worker_manager.shutdown_all()
+    finally:
+        stop_global_logging()
 
 
 def _cleanup_old_cache():
@@ -835,10 +841,16 @@ def _detect_version() -> str:
 @app.get("/api/env")
 def get_env(simulate: str = ""):
     """Return environment status. ?simulate=noffmpeg,nowhisper to fake missing deps for testing."""
-    from .model_registry import cuda_component_status
+    from .model_registry import cuda_component_status, current_whisper_model, model_repair_status
     data = check_all()
+    selected = current_whisper_model()
+    whisper = data.get("whisper", {})
+    if isinstance(whisper.get("models"), list):
+        ready = selected in whisper["models"]
+        data["whisper"] = {**whisper, "model_ready": ready,
+                           "installed": ready and bool(whisper.get("installed"))}
     cuda = cuda_component_status()
-    if cuda.get("available") or cuda.get("status") in {"enabled", "incompatible", "probe_failed", "load_failed"}:
+    if cuda.get("available"):
         data["cuda_component"] = cuda
     sims = simulate.split(",") if simulate else []
     if "noffmpeg" in sims:
@@ -847,10 +859,10 @@ def get_env(simulate: str = ""):
         _sim_path = r"C:\ffmpeg\bin\ffmpeg.exe" if __import__("sys").platform == "win32" else "/usr/local/bin/ffmpeg"
         data["ffmpeg"] = {"installed": True, "has_libass": False, "path": _sim_path}
     if "nowhisper" in sims:
-        # 模拟"包在、模型没下载"这一现实缺失态：installed_pkg 为真、model_ready 为假，
-        # 前端 split() 据此显示"语音识别模型未下载"并给出一键修复入口。
+        # 模拟运行组件在、选中的模型缺失。准备还是修复由已有下载记录决定。
         data["whisper"] = {"installed": False, "installed_pkg": True,
                            "model_ready": False, "models": []}
+    data["model_repair"] = model_repair_status(data, selected)
     return data
 
 
@@ -899,8 +911,10 @@ def check_output_directory(payload: dict, request: Request):
     try:
         path = validate_output_choice(payload.get("path"))
     except (ValueError, RuntimeError) as exc:
+        _log.debug("成品目录检查失败", exc_info=True)
         return JSONResponse({"error": str(exc)}, status_code=400)
     except OSError:
+        _log.warning("无法写入成品目录", exc_info=True)
         return JSONResponse({"error": "成品目录无法写入，请改选其他文件夹。"}, status_code=400)
     return {"savePath": path}
 
@@ -921,6 +935,8 @@ def change_data_directory(payload: dict, request: Request):
         try:
             status = set_data_directory(payload.get("root"))
         except (ValueError, OSError, RuntimeError) as exc:
+            _log.warning("更改数据目录失败", exc_info=True)
+            user_log.warning("未能更改数据目录，请检查目录位置和权限。")
             return JSONResponse({"error": str(exc)}, status_code=400)
         new_jobs = Path(status["jobs"])
         if JOBS_DIR != new_jobs:
@@ -934,12 +950,14 @@ def api_prepare(payload: dict = None):
     """一键准备：检测四模型，缺哪个下哪个。幂等，重复调用只补缺失项。"""
     from .prepare_manager import start_prepare
     whisper_model_id = (payload or {}).get("model")
+    cuda_only = (payload or {}).get("cuda_only") is True
     from .config_manager import data_directory_status
     folders = data_directory_status()
     if folders["error"]:
+        operation = "显卡组件安装" if cuda_only else "运行环境准备"
+        user_log.warning("%s未能开始：%s", operation, folders["error"])
         return JSONResponse({"error": folders["error"]}, status_code=400)
-    return start_prepare(whisper_model_id=whisper_model_id,
-                         cuda_only=(payload or {}).get("cuda_only") is True)
+    return start_prepare(whisper_model_id=whisper_model_id, cuda_only=cuda_only)
 
 
 @app.post("/api/prepare/stop")
@@ -1221,8 +1239,10 @@ async def save_config(payload: dict):
     try:
         save_config(payload)
     except (ValueError, RuntimeError) as exc:
+        _log.debug("设置未保存", exc_info=True)
         return JSONResponse({"error": str(exc)}, status_code=400)
     except OSError:
+        _log.warning("无法写入设置", exc_info=True)
         return JSONResponse({"error": "无法保存设置，请检查磁盘空间和文件权限。"}, status_code=500)
     return {"ok": True}
 

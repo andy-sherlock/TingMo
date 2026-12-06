@@ -179,6 +179,7 @@ def test_isolated_startup_does_not_prepare_removed_model(monkeypatch, tmp_path):
     ):
         monkeypatch.setattr(env_check, name, lambda: {"ready": True})
     monkeypatch.setattr(main.worker_manager, "set_main_loop", lambda _loop: None)
+    monkeypatch.setattr(main.worker_manager, "shutdown_all", lambda: None)
     thread_targets = []
 
     class IdleThread:
@@ -198,8 +199,14 @@ def test_isolated_startup_does_not_prepare_removed_model(monkeypatch, tmp_path):
             raise ImportError("专用模型不可用")
         return original_import(name, *args, **kwargs)
 
+    async def run_server_lifecycle():
+        try:
+            await main.startup()
+        finally:
+            await main.shutdown()
+
     monkeypatch.setattr(builtins, "__import__", checked_import)
-    asyncio.run(main.startup())
+    asyncio.run(run_server_lifecycle())
     assert not attempted
     assert "preload_resemblyzer" not in thread_targets
     assert "_cleanup_old_cache" in thread_targets

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from backend import runtime_paths
 from backend.core.whisper_runner import MLX_WHISPER_MODELS, choose_whisper_backend
+from backend.global_logs import download_log_queue, run_logged_download
 
 _log = logging.getLogger("model_manager")
 
@@ -91,6 +92,8 @@ def _manifest_path(model_dir: Path) -> Path:
 def _friendly_error(raw: str) -> str:
     """把下载的原始技术错误翻译成用户能看懂的人话。"""
     low = (raw or "").lower()
+    if "模型文件不完整" in low:
+        return "下载的模型文件不完整，请重试。"
     if "proxy" in low:
         return "网络代理连接失败，请关闭代理软件后重试，或检查代理设置"
     if "timeout" in low or "timed out" in low:
@@ -290,7 +293,7 @@ def _has_enough_disk_space(target_dir: Path, expected_bytes: int) -> bool:
     return usage.free >= expected_bytes + _DISK_SPACE_BUFFER
 
 
-def _make_progress_callback(state: dict, expected_bytes: int, stop_event=None):
+def _make_progress_callback(state: dict, expected_bytes: int | None, stop_event=None):
     """ModelScope 的 progress_callbacks 适配成前端百分比。"""
     from modelscope.hub.callback import ProgressCallback
 
@@ -299,6 +302,13 @@ def _make_progress_callback(state: dict, expected_bytes: int, stop_event=None):
         _downloaded = 0
         _last_bytes = 0
         _last_at = None
+
+        def __init__(self, filename: str, file_size: int):
+            super().__init__(filename, file_size)
+            # 单文件下载可直接用 SDK 给出的字节数。多文件下载仍使用整包大小。
+            self.total_bytes = file_size if expected_bytes is None else expected_bytes
+            if expected_bytes is None:
+                state["total_bytes"] = file_size
 
         def update(self, size: int):
             if stop_event is not None and stop_event.is_set():
@@ -313,7 +323,7 @@ def _make_progress_callback(state: dict, expected_bytes: int, stop_event=None):
                 now = time.monotonic()
                 self.__class__._downloaded += inc
                 downloaded = self.__class__._downloaded
-                pct = _compute_progress(self.__class__._downloaded, expected_bytes)
+                pct = _compute_progress(downloaded, self.total_bytes)
                 if pct > state.get("progress", 0):
                     state["progress"] = pct
                 state["downloaded_bytes"] = downloaded
@@ -390,7 +400,8 @@ def start_download(model_id: str) -> dict:
     if not _has_enough_disk_space(target.parent, expected):
         return {"error": "磁盘空间不足，请清理后重试"}
 
-    state = _get_manager().dict({
+    manager = _get_manager()
+    state = manager.dict({
         "downloading": True,
             "progress": 0,
             "speed_bytes_per_sec": 0,
@@ -399,8 +410,8 @@ def start_download(model_id: str) -> dict:
         })
     stop_event = multiprocessing.Event()
     process = multiprocessing.Process(
-        target=_download_model,
-        args=(model_id, state, stop_event),
+        target=run_logged_download,
+        args=(download_log_queue(manager), _download_model, model_id, state, stop_event),
         daemon=True,
     )
     _downloads[model_id] = {"state": state, "process": process, "stop_event": stop_event}
@@ -487,7 +498,7 @@ def _download_model(model_id: str, state: dict, stop_event=None):
         state.pop("error", None)
 
     except Exception as e:
-        _log.warning("Model download failed for %s: %s", model_id, e)
+        _log.exception("Model download failed for %s", model_id)
         state["downloading"] = False
         state["speed_bytes_per_sec"] = 0
         state["speed_text"] = ""

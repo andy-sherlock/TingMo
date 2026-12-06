@@ -1037,7 +1037,7 @@ class TestC3ReviewFixBatch(unittest.TestCase):
         for token in ['id="envBanner"', 'id="envPill"', "env-status-line",
                       "正在检测运行环境", "运行环境未准备好",
                       "语音识别", "识别增强", "声音分类", "视频处理",
-                      "renderEnvStatusLine", "repairFlow()"]:
+                      "renderEnvStatusLine", "renderEnvBanner"]:
             self.assertIn(token, self.html, f"检测三层表达缺少 {token}")
         self.assertNotIn('id="envBar"', self.html,
                          "就绪态不应再有 7 个环境药丸常驻主界面")
@@ -1060,7 +1060,7 @@ class TestC3ReviewFixBatch(unittest.TestCase):
     def test_b2_repair_reachable_and_handles_ambiguous(self):
         """一键修复必须有 UI 入口，并处理 ambiguous 候选列表。"""
         for token in ["repairFlow", "'/api/repair'", "ambiguous", "candidates",
-                      ">一键修复<"]:
+                      "label:'一键修复'"]:
             self.assertIn(token, self.html, f"repair 接线缺少 {token}")
 
     def test_b2_job_error_offers_prepare_or_repair_action(self):
@@ -1152,8 +1152,9 @@ class TestCodexReviewFix2(unittest.TestCase):
     def test_repair_failure_surfaced(self):
         """B2 阻塞1: repair 失败（p.repair.error）不能静默消失。"""
         poll = self._fn_body("pollPrepareUntilDone")
-        self.assertIn("repair", poll)
-        self.assertIn("error", poll, "修复失败未向用户提示")
+        self.assertIn("prepareFailureFromStatus(p,source,onReady)", poll)
+        self.assertIn("repair?.error", self._fn_body("prepareFailureFromStatus"),
+                      "修复失败未向用户提示")
 
     def test_lockui_locks_drawer_and_main_tier(self):
         """任务运行中锁住抽屉设置和主界面的转录模式。"""
