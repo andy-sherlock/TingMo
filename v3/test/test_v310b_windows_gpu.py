@@ -1,5 +1,6 @@
 """Windows GPU 路由和验包的离线回归。"""
 import json
+import logging
 from pathlib import Path
 import subprocess
 import sys
@@ -228,7 +229,17 @@ def test_extension_mounts_only_after_preflight(extension, tmp_path, monkeypatch,
         assert calls == ["probe", (packages, tag)]
 
 
-def test_gpu_probe_timeout_starts_server_with_cpu_torch(extension, tmp_path, monkeypatch, caplog):
+@pytest.mark.parametrize("stdout,stderr,expected", [
+    (b"CUDA initialization", b"CUDA error\xff", "CUDA initialization\nCUDA error\ufffd"),
+    (None, "CUDA 运算卡住", "\nCUDA 运算卡住"),
+    ("CUDA 已加载", None, "CUDA 已加载\n"),
+])
+def test_gpu_probe_timeout_starts_server_with_cpu_torch(
+    extension, tmp_path, monkeypatch, caplog, stdout, stderr, expected,
+):
+    from backend.global_logs import start_global_logging, stop_global_logging
+    from backend.runtime_paths import settings_root
+
     _, packages, _ = extension
     bundled_packages = tmp_path / "bundled"
     bundled_packages.mkdir()
@@ -242,10 +253,18 @@ def test_gpu_probe_timeout_starts_server_with_cpu_torch(extension, tmp_path, mon
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(desktop_entry.importlib.metadata, "version", lambda _: "2.12.0+cpu")
     calls = []
+    server_logs = (
+        (logging.getLogger("uvicorn"), "HTTP 后台已启动"),
+        (logging.getLogger("uvicorn.access"), "HTTP 访问记录"),
+    )
+    for logger, _message in server_logs:
+        monkeypatch.setattr(logger, "handlers", logger.handlers.copy())
+        monkeypatch.setattr(logger, "level", logging.INFO)
+        monkeypatch.setattr(logger, "propagate", False)
 
     def time_out_probe(cmd, *, timeout, **kwargs):
         calls.append(("probe", cmd[1:], timeout))
-        raise subprocess.TimeoutExpired(cmd, timeout)
+        raise subprocess.TimeoutExpired(cmd, timeout, output=stdout, stderr=stderr)
 
     def load_extension(*args, **kwargs):
         pytest.fail("探针超时后不能挂载 GPU 扩展")
@@ -256,6 +275,12 @@ def test_gpu_probe_timeout_starts_server_with_cpu_torch(extension, tmp_path, mon
         assert Path(torch.__file__).parent == bundled_packages
         assert torch.__version__ == "2.12.0+cpu"
         assert str(packages) not in sys.path
+        # Uvicorn 先替换两组日志写入器，FastAPI startup 随后重新挂载文件日志。
+        for logger, _message in server_logs:
+            logger.handlers.clear()
+        start_global_logging(settings_root() / "logs")
+        for logger, message in server_logs:
+            logger.info(message)
         calls.append(("server", argv))
         return 0
 
@@ -266,11 +291,16 @@ def test_gpu_probe_timeout_starts_server_with_cpu_torch(extension, tmp_path, mon
     try:
         assert desktop_entry.main(argv) == 0
     finally:
+        stop_global_logging()
         sys.modules.pop("torch", None)
 
-    assert calls == [("probe", ["--probe-cuda-runtime"], 8), ("server", argv)]
-    assert "探针等待超过 8 秒" in caplog.text
+    assert calls == [("probe", ["--probe-cuda-runtime"], 60), ("server", argv)]
+    assert "探针等待超过 60 秒" in caplog.text
     assert "内置 CPU 版 PyTorch" in caplog.text
+    log = (settings_root() / "logs" / "debug.log").read_text(encoding="utf-8")
+    assert f"显卡预检超时（60 秒）\n{expected}" in log
+    for logger, message in server_logs:
+        assert f"[INFO] {logger.name}: {message}" in log
 
 
 def test_extension_rejects_unrelated_top_level_module(extension):

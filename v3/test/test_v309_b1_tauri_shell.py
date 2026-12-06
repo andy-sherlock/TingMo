@@ -297,7 +297,7 @@ def test_tauri_b1_startup_failure_and_health_timeout_are_wired():
     source = (root / "src-tauri" / "src" / "main.rs").read_text(encoding="utf-8")
 
     html = (root / "frontend" / "index.html").read_text(encoding="utf-8")
-    assert "SERVICE_START_LIMIT=30000" in html
+    assert "SERVICE_START_LIMIT=90000" in html
     assert "fetchWithTimeout('/api/health" in html
     assert "desktop-startup-error.html" in source
     assert "restart_desktop_backend" in source and "restart_desktop_backend" in html

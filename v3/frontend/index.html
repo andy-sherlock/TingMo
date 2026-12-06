@@ -34,6 +34,17 @@ body{
 .app-header h1{font-size:28px;font-weight:700;margin-bottom:4px}
 .app-header p{font-size:15px;color:var(--sub);font-weight:400}
 .header-actions{position:fixed;top:22px;left:22px;z-index:60;display:flex;align-items:center;gap:6px}
+.header-update-actions{position:fixed;top:22px;right:22px;z-index:60;min-height:40px;display:flex;align-items:center}
+.update-pill{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 14px;border:1px solid transparent;border-radius:999px;background:var(--blue);color:#fff;font:inherit;font-size:12px;font-weight:600}
+.update-pill[hidden]{display:none}
+button.update-pill{cursor:pointer}
+button.update-pill:hover{background:#0066ce}
+.update-pill.waiting{padding-right:5px;background:#eef5ff;color:#005ebc;border-color:#bfd9f8}
+#desktopWaitCancel{width:24px;height:24px;padding:0;border:0;border-radius:50%;background:transparent;color:inherit;font:inherit;cursor:pointer}
+#desktopWaitCancel:hover{background:rgba(0,113,227,.15)}
+@media(prefers-color-scheme:dark){
+  .update-pill.waiting{background:#22374e;color:#a8cfff;border-color:#46607e}
+}
 .settings-btn{width:40px;height:40px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--card);color:var(--text);font-size:18px;box-shadow:0 8px 22px rgba(0,0,0,.08)}
 #licenseEntryBtn{min-height:32px;padding:4px 8px;border:0;border-radius:var(--r-sm);background:transparent;color:var(--drawer-sub);font-family:inherit;font-size:12px;cursor:pointer}
 #licenseEntryBtn:hover,#licenseEntryBtn:focus-visible{background:var(--surface);color:var(--text)}
@@ -108,8 +119,9 @@ body{
 .env-banner.show{display:block}
 .env-banner.warn{background:rgba(255,149,0,.08);border-color:rgba(255,149,0,.35)}
 .env-banner.err{background:rgba(255,59,48,.08);border-color:rgba(255,59,48,.35)}
-.env-banner-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.env-banner-row .grow{flex:1;min-width:200px}
+.env-banner-row{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.env-banner-row .grow{flex:1;min-width:0}
+.env-banner-row button{flex:none}
 .env-banner .btn-small{border:1px solid var(--blue);background:var(--blue);color:#fff;border-radius:var(--r-sm);padding:6px 14px;font-size:12px;cursor:pointer}
 .env-banner .btn-plain{border:1px solid var(--border);background:var(--card);color:var(--text);border-radius:var(--r-sm);padding:6px 14px;font-size:12px;cursor:pointer}
 .env-location{font-size:12px;color:var(--sub);margin-top:6px;overflow-wrap:anywhere}
@@ -417,9 +429,6 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 }
 
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:0.01ms!important;animation-iteration-count:1!important;transition-duration:0.01ms!important}}
-.desktop-update-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 12px;padding:9px 14px;background:#edf5ff;color:#183b64;border:1px solid #d6e6fa;border-radius:var(--r-md);font-size:13px}
-.desktop-update-banner[hidden]{display:none}
-.desktop-update-banner button{flex:none}
 #desktopLifecycle{margin:auto;max-width:min(430px,calc(100vw - 32px));width:100%;box-sizing:border-box;border:1px solid var(--border);border-radius:var(--r-lg);padding:22px;background:var(--card);color:var(--text)}
 #desktopLifecycle::backdrop{background:#18253955}
 #desktopLifecycle .info-modal-actions{flex-wrap:wrap}
@@ -430,6 +439,13 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 <div class="header-actions">
   <button class="settings-btn" id="settingsBtn" type="button" title="设置">⚙</button>
   <button id="licenseEntryBtn" type="button" hidden>内测激活</button>
+</div>
+<div class="header-update-actions">
+  <button class="update-pill" id="desktopUpdateBtn" type="button" hidden>更新</button>
+  <div class="update-pill waiting" id="desktopUpdateWaiting" hidden>
+    <span role="status">任务完成后更新</span>
+    <button id="desktopWaitCancel" type="button" aria-label="取消自动更新">✕</button>
+  </div>
 </div>
 <button class="edge-handle" id="edgeHandle" type="button" title="打开设置">›</button>
 <div class="settings-scrim" id="settingsScrim"></div>
@@ -466,21 +482,14 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
   <p>拖进去，等一会，就能看懂 <span style="font-size:10px;color:var(--sub);opacity:.5" id="versionTag"></span></p>
 </header>
 
-<!-- 检测三层表达：就绪时直接显示轻量组件状态；异常/准备/修复时显示横幅 -->
+<!-- 就绪时显示轻量组件状态；异常/准备/修复时显示横幅 -->
 <div class="env-status-line" id="envPill">
   <span class="env-status-item" id="envStatevoice"><span class="env-dot ok"></span>语音识别</span>
   <span class="env-status-item" id="envStateenhance"><span class="env-dot ok"></span>识别增强</span>
   <span class="env-status-item" id="envStatesound"><span class="env-dot ok"></span>声音分类</span>
   <span class="env-status-item" id="envStatevideo"><span class="env-dot ok"></span>视频处理</span>
 </div>
-<!-- 启动检测瞬间 / 未准备 / 下载准备中 才出现的横幅 -->
-<div class="env-banner show" id="envBanner"><div class="env-banner-row"><span class="grow" id="envBannerText">正在检测运行环境…</span></div></div>
-<div class="desktop-update-banner" id="desktopUpdateBanner" hidden>
-  <span>听墨更新已准备好</span><button class="btn-small" id="desktopUpdateBtn" type="button">更新</button>
-</div>
-<div class="desktop-update-banner" id="desktopUpdateWaiting" hidden>
-  <span role="status">任务完成并保存后，听墨将自动更新</span><button class="btn-plain" id="desktopWaitCancel" type="button">取消自动更新</button>
-</div>
+<div class="env-banner" id="envBanner"></div>
 
 <!-- ═══════════════ Region 1: Upload ═══════════════ -->
 <div class="card main-input-card" id="mainInputCard">
@@ -852,15 +861,18 @@ function renderEnv(d){
     probe_failed:'显卡组件启动检查失败，PyTorch 已回退到 CPU',
     load_failed:'显卡组件加载失败，PyTorch 已回退到 CPU'
   };
-  const cudaText=cudaTexts[cuda.status];
+  const cudaProbeTimedOut=cuda.status==='probe_failed'&&typeof cuda.reason==='string'&&cuda.reason.includes('超时');
+  const cudaText=cudaProbeTimedOut
+    ?'显卡组件启动检查超时，PyTorch 已回退到 CPU':cudaTexts[cuda.status];
   if(cuda.available){
     const failed=_prepareFailure?.cuda||['incompatible','probe_failed','load_failed'].includes(cuda.status);
-    const detail=_prepareFailure?.cuda?_prepareFailure.message:[cudaText,cuda.reason].filter(Boolean).join('。');
+    const reason=cudaText?.includes(cuda.reason)?'':cuda.reason;
+    const detail=_prepareFailure?.cuda?_prepareFailure.message:[cudaText,reason].filter(Boolean).join('。');
     items.push({key:'cuda',dot:cuda.status==='enabled'?'ok':failed?'err':'warn',name:'显卡组件',detail});
   }
   renderEnvStatusLine(items);
   $('envPill').classList.add('show');
-  if(!_prepareBannerActive)renderEnvBanner(d,blocking,cuda,cudaText);
+  if(!_prepareBannerActive)renderEnvBanner(d,blocking,cuda,cudaText,cudaProbeTimedOut);
   _envCheckedOnce=true;
   if(typeof refreshStartupButton==='function')refreshStartupButton();
   // Fix #9: disable burn when libass missing; disable burn+mux when ffmpeg missing
@@ -876,7 +888,7 @@ function renderEnv(d){
     syncOutputModeUI();
   }
 }
-function renderEnvBanner(d,blocking,cuda,cudaText){
+function renderEnvBanner(d,blocking,cuda,cudaText,cudaProbeTimedOut){
   const b=$('envBanner');
   const allReady=blocking.length===0;
   if(allReady&&!cuda.action&&!cuda.reason&&cuda.status!=='restart_required'&&!_prepareFailure){
@@ -900,12 +912,13 @@ function renderEnvBanner(d,blocking,cuda,cudaText){
     action={label:'一键准备',run:()=>startPrepareNow()};
   }
   b.className='env-banner show warn';
-  b.innerHTML='<div class="env-banner-row"><span class="grow"><strong id="envBannerTitle"></strong></span>'+
-    (action?'<button type="button" class="btn-small" id="envBannerAction"></button>':'')+'</div>'+
+  b.innerHTML='<div class="env-banner-row"><div class="env-banner-text grow"><strong id="envBannerTitle"></strong>'+
     (ffmpegMissing?'<div class="env-location">缺少视频处理组件（FFmpeg），需要手动安装：macOS 终端运行 <code>brew install ffmpeg-full</code>；Windows 到 ffmpeg.org 下载 full build。</div>':'')+
-    (action?'<div class="env-location"><span id="prepareSavePath"></span> <a href="#" id="prepareDataLocation">更改位置</a></div>':'');
+    (action?'<div class="env-location"><span id="prepareSavePath"></span> <a href="#" id="prepareDataLocation">更改位置</a></div>':'')+'</div>'+
+    (action?'<button type="button" class="btn-small" id="envBannerAction"></button>':'')+'</div>';
+  const missingTitle=cudaProbeTimedOut?'运行环境未准备好（显卡组件启动检查超时）':'运行环境未准备好';
   $('envBannerTitle').textContent=_prepareFailure?.message||
-    (allReady?cudaText||'可准备 NVIDIA 显卡加速组件':'运行环境未准备好');
+    (allReady?cudaText||'可准备 NVIDIA 显卡加速组件':missingTitle);
   if(action){
     const button=$('envBannerAction');
     button.textContent=action.label;
@@ -916,11 +929,6 @@ function renderEnvBanner(d,blocking,cuda,cudaText){
     };
     updatePrepareSavePath();
     $('prepareDataLocation').onclick=e=>{e.preventDefault();return viewDataDirectories()};
-  }
-  if(cuda.reason&&!_prepareFailure?.cuda){
-    const detail=document.createElement('div');
-    detail.textContent=cuda.reason;
-    b.appendChild(detail);
   }
 }
 // ============ Backends ============
@@ -3527,7 +3535,7 @@ async function submitLicense(event){
 }
 
 // ============ Init ============
-const SERVICE_START_LIMIT=30000, STARTUP_CHECK_LIMIT=120000;
+const SERVICE_START_LIMIT=90000, STARTUP_CHECK_LIMIT=120000;
 let startupPhase='starting', backendDeadline=0, backendMisses=0;
 let backendFailureReason='', backendPollTimer, backendPollGeneration=0;
 let backendEverReady=false, backendsRequested=false;
@@ -3652,7 +3660,8 @@ let desktopUpdateSucceeded=false;
 
 function renderDesktopUpdate(status){
   desktopUpdatePhase=status.phase;
-  $('desktopUpdateBanner').hidden=status.phase!=='ready'||desktopWaitActive;
+  $('desktopUpdateBtn').hidden=status.phase!=='ready'||desktopWaitActive;
+  $('desktopUpdateWaiting').hidden=!desktopWaitActive||desktopClosing;
 }
 
 function desktopDialog(title,message,{wait=false,now='',retry=false,cancel='取消'}={}){
@@ -3701,43 +3710,42 @@ function showDesktopConfirm(action,busy){
   const update=action==='update';
   const pending=busy===true?'还有任务在排队、处理或保存。':'暂时无法确认后台是否还有任务。';
   const note='中断的任务下次只能从已保存的进度继续。';
-  if(update&&busy===false){
-    desktopDialog('安装听墨更新','听墨会先关闭，安装成功后会重新打开。',{now:'更新并重开'});
-  }else{
-    desktopDialog(update?'安装听墨更新':'退出听墨',pending+note,
-      {wait:update,now:update?'立即更新':'仍然退出'});
-  }
+  desktopDialog(update?'安装听墨更新':'退出听墨',pending+note,
+    {wait:update,now:update?'立即更新':'仍然退出'});
 }
 
 async function requestDesktopFinish(action){
-  if(desktopClosing||desktopActionCheck)return;
+  const dialogWasOpen=$('desktopLifecycle').open;
+  if(desktopClosing||desktopActionCheck||(dialogWasOpen&&desktopAction&&desktopAction!==action))return;
   if(action==='update'&&desktopWaitActive)return;
   desktopActionCheck=true;
-  desktopAction=action;
-  // 清楚显示查询中，同时先挡住新的鼠标操作。
-  desktopDialog(action==='update'?'安装听墨更新':'退出听墨','正在确认任务状态…');
   const busy=await readDesktopBusy();
   desktopActionCheck=false;
-  if(desktopAction!==action)return;
-  if(action==='exit'&&busy===false){await finishDesktop(false);return}
+  if(dialogWasOpen&&!$('desktopLifecycle').open)return;
+  if(busy===false){await finishDesktop(action,false);return}
+  desktopAction=action;
   showDesktopConfirm(action,busy);
-  if(action==='update')$('desktopFinishNow').dataset.force=String(busy!==false);
 }
 
-async function finishDesktop(force){
-  if(!desktopAction||desktopClosing)return false;
-  const update=desktopAction==='update';
+async function finishDesktop(action,force){
+  if(!action||desktopClosing)return false;
+  const update=action==='update';
   desktopClosing=true;
-  desktopDialog(update?'安装听墨更新':'退出听墨',update?'正在复核安装包并关闭后台…':'正在关闭后台…');
-  $('desktopFinishCancel').disabled=true;
+  if(update)renderDesktopUpdate({phase:desktopUpdatePhase});
+  if($('desktopLifecycle').open){
+    desktopDialog(update?'安装听墨更新':'退出听墨',update?'正在复核安装包并关闭后台…':'正在关闭后台…');
+    $('desktopFinishCancel').disabled=true;
+  }
   try{
     if(await desktopInvoke('desktop_finish',{update,force}))return true;
     desktopClosing=false;
+    if(update)renderDesktopUpdate({phase:desktopUpdatePhase});
     if(desktopWaitActive&&update){$('desktopLifecycle').close();return false}
-    showDesktopConfirm(desktopAction,null);
-    if(update)$('desktopFinishNow').dataset.force='true';
+    desktopAction=action;
+    showDesktopConfirm(action,null);
   }catch(e){
     desktopClosing=false;
+    desktopAction=action;
     cancelDesktopWait();
     if(update)renderDesktopUpdate({phase:'failed'});
     desktopDialog(update?'暂时无法安装更新':'暂时无法退出',
@@ -3755,16 +3763,15 @@ function cancelDesktopFinish(){
 
 async function waitForDesktopUpdate(){
   $('desktopLifecycle').close();
+  desktopAction=null;
   desktopWaitActive=true;
-  $('desktopUpdateWaiting').hidden=false;
   renderDesktopUpdate({phase:desktopUpdatePhase});
   const generation=++desktopWaitGeneration;
   async function check(){
     const busy=await readDesktopBusy();
     if(generation!==desktopWaitGeneration)return;
     if(busy===false&&!desktopActionCheck&&(!$('desktopLifecycle').open||desktopAction==='update')){
-      desktopAction='update';
-      if(await finishDesktop(false))return;
+      if(await finishDesktop('update',false))return;
     }
     if(generation===desktopWaitGeneration)desktopWaitTimer=setTimeout(check,1800);
   }
@@ -3772,10 +3779,10 @@ async function waitForDesktopUpdate(){
 }
 
 function cancelDesktopWait(){
+  if(desktopClosing)return;
   clearTimeout(desktopWaitTimer);
   desktopWaitGeneration++;
   desktopWaitActive=false;
-  $('desktopUpdateWaiting').hidden=true;
   renderDesktopUpdate({phase:desktopUpdatePhase});
 }
 
@@ -3806,7 +3813,7 @@ function mountDesktopLifecycle(){
   if(!desktopInvoke)return;
   window.addEventListener('tingmo-desktop-intent',drainDesktopIntent);
   $('desktopUpdateBtn').onclick=()=>requestDesktopFinish('update');
-  $('desktopFinishNow').onclick=()=>finishDesktop(desktopAction==='exit'||$('desktopFinishNow').dataset.force==='true');
+  $('desktopFinishNow').onclick=()=>finishDesktop(desktopAction,true);
   $('desktopWaitUpdate').onclick=waitForDesktopUpdate;
   $('desktopWaitCancel').onclick=cancelDesktopWait;
   $('desktopFinishCancel').onclick=cancelDesktopFinish;

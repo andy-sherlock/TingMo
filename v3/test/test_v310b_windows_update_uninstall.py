@@ -31,6 +31,29 @@ def test_installer_release_version_stays_at_three_ten():
     assert tomllib.loads((V3 / "pyproject.toml").read_text())["project"]["version"] == "3.10"
 
 
+def test_updater_runs_silent_setup_with_a_local_waiting_page():
+    updater = (TAURI / "src/update.rs").read_text(encoding="utf-8")
+    assert '.args(["/S", "/UPDATE"])' in updater
+    assert ".raw_arg(directory)" in updater
+    assert 'crate::local_desktop_page(url, "/desktop-updating.html")' in updater
+    assert "api.prevent_close()" in updater
+    assert "updating" not in json.loads((TAURI / "capabilities/default.json").read_text())["windows"]
+
+    page = (V3 / "frontend/desktop-updating.html").read_text(encoding="utf-8")
+    assert "正在更新听墨" in page
+    assert "正在安装新版本，完成后将自动重新打开…" in page
+    assert "prefers-color-scheme" in page and "@keyframes" in page
+    assert "href=" not in page and "src=" not in page
+
+
+def test_update_waiting_window_shows_only_after_the_old_instance_exits():
+    updater = (TAURI / "src/update.rs").read_text(encoding="utf-8")
+    helper = updater.split("pub(crate) fn run_helper(", 1)[1].split("#[cfg(windows)]", 1)[0]
+    install = updater.split("    pub(super) fn run(", 1)[1].split("    pub(super) fn update_message(", 1)[0]
+    assert ".visible(false)" in helper
+    assert install.index("wait_exclusive_instance(") < install.index("window.show()")
+
+
 def test_partial_install_has_a_process_guard_before_any_version_registration():
     files = TAURI / "windows"
     template = (files / "prepare_installer.py").read_text(encoding="utf-8")

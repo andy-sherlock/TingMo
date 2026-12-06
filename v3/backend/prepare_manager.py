@@ -474,7 +474,7 @@ def _install_cuda_runtime(state: dict, stop_event) -> None:
         try:
             probe_cuda_runtime(staging)
         except subprocess.TimeoutExpired as exc:
-            raise _CudaInstallError("显卡组件运算检查超时，请检查 NVIDIA 驱动后重试。") from exc
+            raise _CudaInstallError("显卡组件初始化超时，请重试") from exc
         except RuntimeError as exc:
             raise _CudaInstallError(str(exc)) from exc
         _check_cuda_stop(stop_event)

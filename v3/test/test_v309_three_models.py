@@ -1033,9 +1033,11 @@ class TestC3ReviewFixBatch(unittest.TestCase):
         self.assertIn(".app.scene-selected #videoBox", self.html)
 
     def test_b1_env_three_layer_expression(self):
-        """检测表达：启动检测横幅、顶部轻量状态行、异常/下载橙色横幅；旧抽屉环境详情删除。"""
+        """启动时静默检测，保留顶部状态行和异常/下载横幅。"""
+        self.assertIn('<div class="env-banner" id="envBanner"></div>', self.html)
+        self.assertNotIn("正在检测运行环境", self.html)
         for token in ['id="envBanner"', 'id="envPill"', "env-status-line",
-                      "正在检测运行环境", "运行环境未准备好",
+                      "运行环境未准备好",
                       "语音识别", "识别增强", "声音分类", "视频处理",
                       "renderEnvStatusLine", "renderEnvBanner"]:
             self.assertIn(token, self.html, f"检测三层表达缺少 {token}")

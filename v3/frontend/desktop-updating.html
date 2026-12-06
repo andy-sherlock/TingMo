@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>正在更新听墨</title>
+  <style>
+    *{box-sizing:border-box}
+    :root{color-scheme:light dark;--card:#fdfdfe;--ink:#1d1d1f;--sub:#575b64;--edge:#d2d7df;--track:#e7eef8;--blue:#0071e3}
+    @media(prefers-color-scheme:dark){
+      :root{--card:#25272b;--ink:#f5f5f7;--sub:#c4c8d1;--edge:#555b66;--track:#353e4d;--blue:#65aaff}
+    }
+    body{margin:0;min-height:100vh;display:grid;padding:1px;background:transparent;color:var(--ink);font:13px/1.55 system-ui,"Segoe UI","Microsoft YaHei UI",sans-serif}
+    main{display:flex;flex-direction:column;justify-content:center;padding:22px 24px;background:var(--card);border:1px solid var(--edge);border-radius:16px}
+    h1{margin:0 0 6px;font-size:18px;font-weight:600}
+    p{margin:0 0 19px;color:var(--sub)}
+    .progress{height:6px;overflow:hidden;border-radius:999px;background:var(--track)}
+    .progress::before{content:"";display:block;width:42%;height:100%;border-radius:inherit;background:var(--blue);animation:installing 1.4s ease-in-out infinite}
+    @keyframes installing{from{transform:translateX(-100%)}to{transform:translateX(240%)}}
+    @media(prefers-reduced-motion:reduce){.progress::before{animation:none;transform:translateX(70%)}}
+  </style>
+</head>
+<body>
+  <main aria-labelledby="title">
+    <h1 id="title">正在更新听墨</h1>
+    <p>正在安装新版本，完成后将自动重新打开…</p>
+    <div class="progress" role="progressbar" aria-label="正在安装新版本"></div>
+  </main>
+</body>
+</html>

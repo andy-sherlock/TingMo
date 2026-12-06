@@ -10,15 +10,15 @@ import re
 import subprocess
 import sys
 
-from backend.runtime_paths import cuda_runtime_roots, is_frozen, subprocess_no_window_kwargs
+from backend.runtime_paths import cuda_runtime_roots, is_frozen, settings_root, subprocess_no_window_kwargs
 
 _log = logging.getLogger(__name__)
 _CUDA_VERSION = "12.6"
 _CUDA_VARIANT = "cu" + _CUDA_VERSION.replace(".", "")
 _PROBE_ARG = "--probe-cuda-runtime"
 _INVENTORY_ARG = "--uninstall-inventory"
-# 首页等服务最多 30 秒，探针超时后还要留出时间启动 HTTP 服务。
-_PROBE_TIMEOUT_SECONDS = 8
+# 首页等服务最多 90 秒，60 秒探针超时后仍留有时间启动 HTTP 服务。
+_PROBE_TIMEOUT_SECONDS = 60
 _dll_handles = []
 _cuda_startup_result = {"status": "not_checked", "reason": None}
 
@@ -120,11 +120,17 @@ def probe_cuda_runtime(folder=None):
     command = [sys.executable, _PROBE_ARG]
     if folder is not None:
         command.append(str(folder))
-    result = subprocess.run(
-        command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-        encoding="utf-8", errors="replace", timeout=_PROBE_TIMEOUT_SECONDS,
-        **subprocess_no_window_kwargs(),
-    )
+    try:
+        result = subprocess.run(
+            command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=_PROBE_TIMEOUT_SECONDS,
+            **subprocess_no_window_kwargs(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        stdout = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else exc.stdout or ""
+        stderr = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr or ""
+        _log.debug("显卡预检超时（%s 秒）\n%s\n%s", exc.timeout, stdout, stderr)
+        raise
     if result.returncode != 0:
         lines = result.stderr.strip().splitlines()
         detail = lines[-1] if lines else f"退出码 {result.returncode}"
@@ -201,7 +207,14 @@ def main(argv=None):
         folder = argv[1] if len(argv) == 2 else None
         return 0 if _mount_windows_cuda_runtime(probe=True, staged_folder=folder) else 1
     if argv[:1] != ["--sound-map"]:
+        log_startup_probe = sys.platform == "win32" and is_frozen() and argv[:1] != ["--worker"]
+        if log_startup_probe:
+            from backend.global_logs import start_global_logging, stop_global_logging
+            start_global_logging(settings_root() / "logs")
         _mount_windows_cuda_runtime()
+        if log_startup_probe:
+            # Uvicorn 会重设日志，交由 FastAPI startup 重新挂载文件日志。
+            stop_global_logging()
     if argv[:1] == ["--worker"]:
         sys.argv[1:] = argv[1:]
         from backend import worker

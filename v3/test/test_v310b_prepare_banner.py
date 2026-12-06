@@ -99,9 +99,26 @@ console.log(JSON.stringify(shown));
     assert "模型与组件将下载到：C:/TingMo/数据<目录>" == fresh["path"]
     assert "数据<目录>" not in fresh["html"]
     assert fresh["locationLink"] and not fresh["outputLink"]
+    assert re.search(
+        r'<div class="env-banner-text grow"><strong id="envBannerTitle"></strong>'
+        r'<div class="env-location">.*?id="prepareDataLocation".*?</div></div>'
+        r'<button type="button" class="btn-small" id="envBannerAction"',
+        fresh["html"],
+    )
     assert "显卡组件</span>" in upgrade["dots"]
     assert "旧显卡组件需要更新" in upgrade["cuda"]
+    assert "detail" not in upgrade
     assert "envStatecuda" not in no_nvidia["dots"]
+
+
+def test_prepare_progress_keeps_its_stop_button_and_total():
+    state = _run_page("""
+renderPrepareBanner({running:true,current_item:'显卡组件',item_index:1,total:3,percent:42,overall_percent:19});
+console.log(JSON.stringify(screen()));
+""")
+    assert 'class="btn-plain" onclick="stopPrepareNow()">停止' in state["html"]
+    assert "总进度 19%" in state["html"]
+    assert 'class="progress-fill" style="width:19%"' in state["html"]
 
 
 def test_prepare_and_upgrade_submit_directly_and_directory_link_opens_settings():

@@ -1043,6 +1043,24 @@ mod tests {
         }
         let url = url::Url::parse("http://tauri.localhost/desktop-maintenance.html").unwrap();
         assert!(local_desktop_page(&url, "/desktop-maintenance.html"));
+        let updating = "/desktop-updating.html";
+        let update_url = url::Url::parse("http://tauri.localhost/desktop-updating.html").unwrap();
+        assert!(local_desktop_page(&update_url, updating));
+        assert!(!local_desktop_page(&update_url, "/index.html"));
+        assert!(!local_desktop_page(
+            &update_url,
+            "/desktop-maintenance.html"
+        ));
+        for address in [
+            "http://tauri.localhost/",
+            "http://tauri.localhost/desktop-maintenance.html",
+            "https://example.test/desktop-updating.html",
+        ] {
+            assert!(!local_desktop_page(
+                &url::Url::parse(address).unwrap(),
+                updating
+            ));
+        }
     }
 
     #[test]

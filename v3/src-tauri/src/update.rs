@@ -470,7 +470,10 @@ mod windows {
         }
     }
 
-    pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
+    pub(super) fn run(
+        args: &[OsString],
+        waiting: Option<&tauri::WebviewWindow>,
+    ) -> Result<(), String> {
         let [desktop, file, sha256] = args else {
             return Err("更新参数有误。".into());
         };
@@ -495,6 +498,9 @@ mod windows {
         }
         let lock = crate::wait_exclusive_instance(Duration::from_secs(30))
             .map_err(|_| "无法确认听墨和后台已退出。请退出听墨后再试。")?;
+        if let Some(window) = waiting {
+            let _ = window.show();
+        }
         cache::finish_install(
             || {
                 let _verified = cache::verified_file(file, sha256)
@@ -507,7 +513,7 @@ mod windows {
                 let mut directory = OsString::from("/D=");
                 directory.push(install);
                 let status = Command::new(file)
-                    .args(["/P", "/UPDATE"])
+                    .args(["/S", "/UPDATE"])
                     .raw_arg(directory)
                     .current_dir(&dir)
                     .stdin(Stdio::null())
@@ -519,7 +525,7 @@ mod windows {
             },
             || {
                 let message = format!("更新未完成。请检查安装目录是否可写，再点“重试”。\n安装包已保留，关闭后也可重新运行它。\n{}", file.display());
-                message_box("听墨更新", &message, 0x15) == 4
+                update_message(waiting, &message, 0x15) == 4
             },
             || {
                 drop(lock);
@@ -537,6 +543,23 @@ mod windows {
                     })
             },
         )
+    }
+
+    pub(super) fn update_message(
+        waiting: Option<&tauri::WebviewWindow>,
+        text: &str,
+        style: u32,
+    ) -> i32 {
+        if let Some(window) = waiting {
+            let _ = window.hide();
+            // 隐藏请求从安装线程发出，等窗口线程处理后再弹出系统提示。
+            let _ = window.is_visible();
+        }
+        let choice = message_box("听墨更新", text, style);
+        if let (Some(window), 4) = (waiting, choice) {
+            let _ = window.show();
+        }
+        choice
     }
 
     pub(super) fn message_box(title: &str, text: &str, style: u32) -> i32 {
@@ -564,9 +587,48 @@ mod windows {
 
 #[cfg(windows)]
 pub(crate) fn run_helper(args: &[std::ffi::OsString]) {
-    if let Err(error) = windows::run(args) {
-        windows::message_box("听墨更新", &error, 0x10);
-    }
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+
+    let run = |args: &[std::ffi::OsString], waiting: Option<&tauri::WebviewWindow>| {
+        if let Err(error) = windows::run(args, waiting) {
+            windows::update_message(waiting, &error, 0x10);
+        }
+    };
+    let helper = tauri::Builder::default()
+        .build(crate::desktop_context())
+        .and_then(|app| {
+            let window = WebviewWindowBuilder::new(
+                &app,
+                "updating",
+                WebviewUrl::App("desktop-updating.html".into()),
+            )
+            .title("正在更新听墨")
+            .inner_size(380.0, 180.0)
+            .center()
+            .resizable(false)
+            .decorations(false)
+            .visible(false)
+            .transparent(true)
+            .on_navigation(|url| crate::local_desktop_page(url, "/desktop-updating.html"))
+            .build()?;
+            Ok((app, window))
+        });
+    let Ok((app, window)) = helper else {
+        run(args, None);
+        return;
+    };
+    window.on_window_event(|event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+        }
+    });
+    let args = args.to_vec();
+    let handle = app.handle().clone();
+    std::thread::spawn(move || {
+        run(&args, Some(&window));
+        handle.exit(0);
+    });
+    app.run(|_, _| {});
 }
 
 #[cfg(windows)]

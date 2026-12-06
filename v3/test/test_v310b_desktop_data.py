@@ -1,6 +1,7 @@
 """第三波会话 4 的离线回归。"""
 import hashlib
 import json
+import subprocess
 from types import SimpleNamespace
 from pathlib import Path
 from zipfile import ZipFile
@@ -345,7 +346,7 @@ def test_cuda_only_preparation_progress_counts_only_the_downloaded_wheel(monkeyp
     assert status["models"][key]["size_bytes"] == 2_500_000_000
 
 
-@pytest.mark.parametrize("outcome", ["hash_mismatch", "cancelled", "probe_failed", "old_busy", "ready"])
+@pytest.mark.parametrize("outcome", ["hash_mismatch", "cancelled", "probe_failed", "probe_timeout", "old_busy", "ready"])
 def test_cuda_upgrade_publishes_only_verified_wheel_before_old_cleanup(tmp_path, monkeypatch, outcome):
     from modelscope.hub import file_download, snapshot_download
 
@@ -406,12 +407,14 @@ def test_cuda_upgrade_publishes_only_verified_wheel_before_old_cleanup(tmp_path,
         assert folder.name == ".installing-" + registry.CUDA_TAG
         if outcome == "probe_failed":
             raise RuntimeError("显卡探针失败")
+        if outcome == "probe_timeout":
+            raise subprocess.TimeoutExpired(["--probe-cuda-runtime"], 60)
 
     monkeypatch.setattr(desktop_entry, "probe_cuda_runtime", probe)
     state = {}
     prepare_manager._download_cuda_runtime(registry.CUDA_KEY, state, stop)
     installed = desktop_entry.find_cuda_extension(registry.CUDA_TAG)
-    assert bool(probed) == (outcome in ("probe_failed", "ready", "old_busy"))
+    assert bool(probed) == (outcome in ("probe_failed", "probe_timeout", "ready", "old_busy"))
     assert old.exists(), "主后台真正挂载成功之前保留旧包"
     if outcome in ("ready", "old_busy"):
         assert installed == cuda_root / registry.CUDA_TAG / "site-packages"
@@ -424,6 +427,9 @@ def test_cuda_upgrade_publishes_only_verified_wheel_before_old_cleanup(tmp_path,
         assert cached.exists() == (outcome != "hash_mismatch")
         if outcome == "hash_mismatch":
             assert "完整性校验失败" in state["error"]
+        if outcome == "probe_timeout":
+            assert state["error"] == "显卡组件初始化超时，请重试"
+            assert "NVIDIA 驱动" not in state["error"]
     assert old.exists() == (outcome != "ready")
     if old.exists():
         assert codes.read_bytes() == b"old"
@@ -714,9 +720,24 @@ const failed=screen();
 renderEnv({...base,cuda_component:{available:true,status:'enabled',action:null}});
 console.log(JSON.stringify({failed,enabled:screen()}));
 """)
+    assert "超时" in result["failed"]["title"]
     assert "已回退到 CPU" in result["failed"]["title"]
     assert result["failed"]["button"] == "一键升级"
-    assert result["failed"]["detail"] == "探针超时"
+    assert "detail" not in result["failed"]
+    assert "探针超时" in result["failed"]["cuda"]
     assert result["enabled"]["cuda"] == "PyTorch 显卡加速已启用"
     assert "env-dot ok" in result["enabled"]["dots"].split('id="envStatecuda"')[1]
     assert "显卡组件</span>" in result["enabled"]["dots"]
+
+
+def test_frontend_shows_gpu_probe_timeout_when_voice_model_is_missing():
+    from test.test_v310b_prepare_banner import _run_page
+
+    state = _run_page("""
+const cuda={available:true,status:'probe_failed',action:'upgrade',reason:'显卡组件启动检查超时'};
+renderEnv({...base,whisper:absent,cuda_component:cuda});
+console.log(JSON.stringify(screen()));
+""")
+    assert state["title"] == "运行环境未准备好（显卡组件启动检查超时）"
+    assert "detail" not in state
+    assert state["cuda"].count("显卡组件启动检查超时") == 1
