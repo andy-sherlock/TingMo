@@ -541,8 +541,7 @@ def test_interrupted_save_card_does_not_require_original_video():
         _function_source("resumeInterruptedJob"), _function_source("renderInterruptedCard"),
         "renderInterruptedCard('J','save');console.log(JSON.stringify(els['err-J'].children.map(x=>x.textContent)));",
     ])
-    text, button = _run_node(script)
-    assert "原视频" not in text and "保存" in text and button == "一键继续"
+    assert _run_node(script) == ["继续保存成品"]
 
 
 @pytest.mark.parametrize("status", ["done", "partial"])
@@ -565,7 +564,7 @@ def test_stale_retry_card_rechecks_backend_before_requiring_account():
     from test.test_d1b_frontend import _function_source, _run_node
     script = "\n".join([
         "const box={style:{},classList:{add(){},remove(){},contains(){return false}}};const $=()=>box;const document={getElementById:()=>null};const activeJobs={};let gates=0,calls=[],connected=[],toast=null;",
-        "const startGate=async()=>{gates++;return null};const showToast=text=>{toast=text};",
+        "const State={};const startGate=async()=>{gates++;return null};const showToast=text=>{toast=text};",
         "const saveActiveJobs=()=>{};const showVideoBox=()=>{};const setScene=()=>{};const connectCard=jid=>connected.push(jid);",
         "const fetch=async(url,opts)=>{calls.push({url,method:opts?.method||'GET'});return {ok:true,json:async()=>opts?.method==='POST'?{status:'running',config:{}}:{state:{status:'interrupted',actions:{resume_action:'save'}}}}};",
         _function_source("resumeInterruptedJob"),
@@ -584,7 +583,7 @@ def test_stale_retry_card_reports_status_write_error_without_checking_account():
     from test.test_d1b_frontend import _function_source, _run_node
     script = "\n".join([
         "const box={};const $=()=>box;const document={getElementById:()=>null};const activeJobs={};let gates=0,calls=0,toast='';",
-        "const startGate=async()=>{gates++;return null};const showToast=x=>{toast=x};",
+        "const State={};const startGate=async()=>{gates++;return null};const showToast=x=>{toast=x};",
         "const fetch=async()=>{calls++;return {ok:false,json:async()=>({error:'保存任务状态失败，请检查磁盘空间或文件权限后重试。'})}};",
         _function_source("resumeInterruptedJob"),
         "resumeInterruptedJob('J',null,{recheck:true}).then(ok=>console.log(JSON.stringify({ok,gates,calls,toast})));",
@@ -598,7 +597,7 @@ def test_confirmed_retry_still_checks_account_before_starting():
     from test.test_d1b_frontend import _function_source, _run_node
     script = "\n".join([
         "const box={};const $=()=>box;const document={getElementById:()=>null};const activeJobs={};let gates=0,calls=0;",
-        "const startGate=async()=>{gates++;return null};const showToast=()=>{};",
+        "const State={};const startGate=async()=>{gates++;return null};const showToast=()=>{};",
         "const fetch=async()=>{calls++;return {ok:true,json:async()=>({state:{status:'interrupted',actions:{resume_action:'retry'}}})}};",
         _function_source('resumeInterruptedJob'),
         "resumeInterruptedJob('J',null,{recheck:true}).then(ok=>console.log(JSON.stringify({ok,gates,calls})));",

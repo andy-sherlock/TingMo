@@ -320,6 +320,26 @@ struct BackendProcess {
     stopping: bool,
 }
 
+impl BackendProcess {
+    fn request_restart(&mut self) {
+        self.restart = true;
+        self.port = 0;
+        self.token.clear();
+        self.failure = None;
+    }
+
+    fn status(&self) -> (u16, String, String) {
+        if self.restart {
+            return (0, String::new(), String::new());
+        }
+        (
+            self.port,
+            self.token.clone(),
+            self.failure.clone().unwrap_or_default(),
+        )
+    }
+}
+
 #[derive(Clone)]
 struct BackendState {
     process: Arc<Mutex<BackendProcess>>,
@@ -466,22 +486,14 @@ async fn desktop_backend_status(
     state: tauri::State<'_, BackendState>,
 ) -> Result<(u16, String, String, String), String> {
     let process = state.process.lock().expect("backend mutex poisoned");
-    Ok((
-        process.port,
-        process.token.clone(),
-        if process.restart {
-            String::new()
-        } else {
-            process.failure.clone().unwrap_or_default()
-        },
-        state.log.path.to_string_lossy().into_owned(),
-    ))
+    let (port, token, failure) = process.status();
+    Ok((port, token, failure, state.log.path.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]
 async fn restart_desktop_backend(state: tauri::State<'_, BackendState>) -> Result<(), String> {
     let mut process = state.process.lock().expect("backend mutex poisoned");
-    process.restart = true;
+    process.request_restart();
     Ok(())
 }
 
@@ -701,13 +713,14 @@ fn launch_backend(state: BackendState, resources: Option<PathBuf>) {
                     process.port = 0;
                     process.token.clear();
                     let child = prepare_backend(&state.log).and_then(|(port, token)| {
-                        process.port = port;
-                        process.token = token;
                         state.log.event(&format!("正在启动后台，端口 {port}"));
-                        spawn_backend(resources.as_deref(), port, &process.token)
+                        let child = spawn_backend(resources.as_deref(), port, &token)?;
+                        Ok((child, port, token))
                     });
                     match child {
-                        Ok(mut child) => {
+                        Ok((mut child, port, token)) => {
+                            process.port = port;
+                            process.token = token;
                             state
                                 .log
                                 .event(&format!("后台进程已创建，PID {}", child.id()));
@@ -920,6 +933,31 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_immediately_forgets_the_previous_backend_session() {
+        let mut process = BackendProcess {
+            port: 8766,
+            token: "previous-token".into(),
+            failure: Some("previous failure".into()),
+            ..Default::default()
+        };
+        assert_eq!(process.status().0, 8766);
+        process.restart = true;
+        assert_eq!(process.status(), (0, String::new(), String::new()));
+        process.restart = false;
+
+        process.request_restart();
+        assert!(process.restart);
+        assert_eq!(process.port, 0);
+        assert!(process.token.is_empty());
+        assert!(process.failure.is_none());
+
+        process.restart = false;
+        process.port = 9020;
+        process.token = "new-token".into();
+        assert_eq!(process.status(), (9020, "new-token".into(), String::new()));
+    }
 
     #[test]
     fn instance_address_tracks_the_notification_listener_and_clears_on_exit() {

@@ -50,6 +50,7 @@ const fetch=(url,opts)=>{fetched.push({url,method:(opts||{}).method});
   return Promise.resolve({ok:true,json:async()=>({status:'running',config:{}})})};
 const showToast=()=>{};
 const activeJobs={};
+const State={};
 const setScene=()=>{};const showVideoBox=()=>{};const saveActiveJobs=()=>{};
 const connectCard=()=>{};
 const failMilestones=()=>{};
@@ -87,8 +88,8 @@ console.log(JSON.stringify({buttons}));
 
     data = _run_node(js)
 
-    assert any("继续" in text for text in data["buttons"]), (
-        f"error 卡必须给出中文继续按钮，实际按钮：{data['buttons']}"
+    assert "重试未翻译的句子" in data["buttons"], (
+        f"出错卡必须给出重试未翻译句子的按钮，实际按钮：{data['buttons']}"
     )
 
 

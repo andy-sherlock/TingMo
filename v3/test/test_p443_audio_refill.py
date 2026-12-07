@@ -385,6 +385,7 @@ def test_force_fresh_actually_disables_yt_dlp_resume(monkeypatch, tmp_path):
     fake.YoutubeDL = _FakeYDL
     monkeypatch.setitem(sys.modules, "yt_dlp", fake)
     monkeypatch.setattr(vd, "_detect_system_proxy", lambda: None)
+    monkeypatch.setattr(vd, "verify_safe_url", lambda candidate: candidate == URL)
 
     vd.download_audio_only(URL, str(tmp_path))
     vd.download_audio_only(URL, str(tmp_path), force_fresh=True)

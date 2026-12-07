@@ -57,7 +57,8 @@ def read_json_archive(path, *, max_bytes: int | None = None):
 
 def write_json_archive(path, payload, *, chmod: int | None = None,
                        indent: int | None = None,
-                       allow_nan: bool = True, before_replace=None) -> bool:
+                       allow_nan: bool = True, before_replace=None,
+                       raise_oserror: bool = False) -> bool:
     """原子写入一份 JSON 存档；写不成功返回 False，且**老存档保持原样**。
 
     步骤固定四步：确认目标没被做手脚 → 写草稿并确认落盘 → 一瞬间顶替 → 失败清理。
@@ -111,6 +112,8 @@ def write_json_archive(path, payload, *, chmod: int | None = None,
         return True
     except (OSError, TypeError, ValueError) as exc:
         _log.warning("存档写入失败，保留原有存档 (%s): %s", path.name, exc)
+        if raise_oserror and isinstance(exc, OSError):
+            raise
         return False
     finally:
         if temp_path is not None:

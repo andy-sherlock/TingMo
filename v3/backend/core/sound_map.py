@@ -8,10 +8,12 @@ import bisect
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
 import hashlib
+from importlib.util import find_spec
 import json
 import math
 import os
 from pathlib import Path
+import subprocess
 import sys
 import threading
 import time
@@ -23,9 +25,12 @@ _MILLISECOND = Decimal("0.001")
 MAP_RECORD_VERSION = 1
 MAP_PRODUCER_VERSION = 1
 MAP_SAMPLING_RATE = 16000
+_FFMPEG_TIMEOUT_SECONDS = 90
+_ffmpeg_lock = threading.Lock()
+_active_ffmpeg = set()
 HINT_FORMAT_VERSION = 1
 HINT_RULE_VERSION = 1
-SOUND_REFERENCE_UNAVAILABLE_MESSAGE = "声音参考未使用，字幕仍已生成。"
+SOUND_REFERENCE_UNAVAILABLE_MESSAGE = "本次已跳过人声检查。"
 VAD_OPTIONS = {
     "speech_pad_ms": 0,
     "min_silence_duration_ms": 200,
@@ -322,21 +327,61 @@ def _peak_memory_bytes():
         return None
 
 
-def bundled_vad_asset_path() -> Path:
-    from faster_whisper.vad import get_assets_path
+def bundled_vad_asset_path(package_dir=None) -> Path:
+    if package_dir is None:
+        # 主任务只需要模型文件指纹。把语音库导入留给有超时限制的子进程。
+        spec = find_spec("faster_whisper")
+        if spec is None or spec.origin is None:
+            raise RuntimeError("包内 Silero VAD 资源不可用")
+        package_dir = Path(spec.origin).parent
 
-    asset = Path(get_assets_path()) / "silero_vad_v6.onnx"
+    asset = package_dir / "assets" / "silero_vad_v6.onnx"
     if not asset.is_file():
         raise RuntimeError("包内 Silero VAD 资源不可用")
     return asset
 
 
+def _decode_ffmpeg_pcm(media_path):
+    from backend.core.extractor import media_tool_path
+    from backend.runtime_paths import subprocess_no_window_kwargs
+
+    command = [
+        media_tool_path("ffmpeg"), "-nostdin", "-v", "error", "-i", str(media_path),
+        "-map", "0:a:0", "-vn", "-ac", "1", "-ar", str(MAP_SAMPLING_RATE),
+        "-f", "s16le", "-acodec", "pcm_s16le", "pipe:1",
+    ]
+    # 启动与登记用同一把锁，父进程断连时看门狗不会漏掉刚启动的 FFmpeg。
+    with _ffmpeg_lock:
+        process = subprocess.Popen(
+            command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            **subprocess_no_window_kwargs(),
+        )
+        _active_ffmpeg.add(process)
+    try:
+        with process:
+            try:
+                pcm, _ = process.communicate(timeout=_FFMPEG_TIMEOUT_SECONDS)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+        if process.returncode != 0:
+            raise RuntimeError(f"FFmpeg 解码失败（退出码 {process.returncode}）")
+        return pcm
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"FFmpeg 解码超过 {_FFMPEG_TIMEOUT_SECONDS} 秒") from exc
+    finally:
+        with _ffmpeg_lock:
+            _active_ffmpeg.discard(process)
+
+
 def compute_sound_map(media_path, *, map_input_identity=None, diagnostics=None):
-    from faster_whisper.audio import decode_audio
+    import numpy as np
     from faster_whisper.vad import VadOptions, get_speech_timestamps
 
     from backend.core.extractor import probe_audio_track_identity
 
+    print("sound-map stage=import_done", file=sys.stderr, flush=True)
     if diagnostics is not None and not isinstance(diagnostics, dict):
         raise ValueError("声音地图诊断容器无效")
     started = time.monotonic()
@@ -348,8 +393,10 @@ def compute_sound_map(media_path, *, map_input_identity=None, diagnostics=None):
     else:
         identity = validate_map_input_identity(map_input_identity)
     decode_started = time.monotonic()
-    audio = decode_audio(str(media_path), sampling_rate=MAP_SAMPLING_RATE)
+    audio = np.frombuffer(_decode_ffmpeg_pcm(media_path), dtype="<i2").astype(np.float32)
+    audio /= 32768.0
     decode_seconds = time.monotonic() - decode_started
+    print("sound-map stage=decode_done", file=sys.stderr, flush=True)
     options = VadOptions(**VAD_OPTIONS)
     vad_started = time.monotonic()
     raw_intervals = get_speech_timestamps(
@@ -358,6 +405,7 @@ def compute_sound_map(media_path, *, map_input_identity=None, diagnostics=None):
         sampling_rate=MAP_SAMPLING_RATE,
     )
     vad_seconds = time.monotonic() - vad_started
+    print("sound-map stage=vad_done", file=sys.stderr, flush=True)
     intervals = [
         {
             "start_sample": int(interval["start"]),
@@ -505,7 +553,25 @@ def _watch_parent_pipe():
         stream.read(1)
     except Exception:
         pass
-    os._exit(72)
+    with _ffmpeg_lock:
+        try:
+            for process in _active_ffmpeg:
+                process.kill()
+                process.wait()
+        finally:
+            os._exit(72)
+
+
+def stop_sound_map_process(process):
+    """先让看门狗回收 FFmpeg，子进程若无响应则强制结束。"""
+    process.stdin.close()
+    try:
+        return process.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        from backend.worker_manager import _kill_worker
+
+        _kill_worker(process, stop_download_children=True)
+        return process.wait()
 
 
 def _run_cli(request_path, result_path) -> int:
@@ -543,7 +609,8 @@ def _run_cli(request_path, result_path) -> int:
         return 0 if write_json_archive(
             result_path, result, chmod=0o600, allow_nan=False
         ) else 3
-    except Exception:
+    except Exception as exc:
+        print(f"sound-map error={type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         return 4
 
 

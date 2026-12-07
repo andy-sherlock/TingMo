@@ -1,4 +1,4 @@
-"""从独立的临时用户目录启动已打包的后端，通过本机 HTTP 检查实际安装资源。"""
+"""从独立的临时用户目录检查已打包的命令行入口、HTTP 服务和随包资源。"""
 
 import argparse
 import http.client
@@ -14,7 +14,11 @@ import time
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from backend.core.extractor import probe_audio_track_identity
 from backend.core.hardware_detector import WHISPER_CUDA_DIR, WHISPER_CUDA_DLLS
+from backend.core.safe_archive import write_json_archive
+from backend.core.sound_map import bundled_vad_asset_path, build_map_input_identity, stop_sound_map_process
+from backend.runtime_paths import subprocess_no_window_kwargs
 
 
 def check_windows_cuda_files(resources):
@@ -46,6 +50,56 @@ def check_uninstall_inventory(backend, install, env):
     print("包内后端卸载清单入口及当前用户上下文检查通过。", flush=True)
 
 
+def check_sound_map(backend, resources, home, env):
+    suffix = ".exe" if os.name == "nt" else ""
+    bundled_bin = resources / "bin"
+    ffmpeg = bundled_bin / ("ffmpeg" + suffix)
+    ffprobe = bundled_bin / ("ffprobe" + suffix)
+    media = home / "人声 测试 (样本 1).m4a"
+    sample = subprocess.run(
+        [ffmpeg, "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+         "sine=frequency=440:sample_rate=48000:duration=0.4", "-ac", "2", "-c:a", "aac", str(media)],
+        stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=20,
+        **subprocess_no_window_kwargs(),
+    )
+    if sample.returncode != 0:
+        raise RuntimeError(f"声音地图验包样本生成失败：{sample.stderr.decode('utf-8', errors='replace')}")
+    track = probe_audio_track_identity(media, ffprobe_path=ffprobe, env=env)
+    asset = bundled_vad_asset_path(backend.parent / "_internal/faster_whisper")
+    identity = build_map_input_identity(media, track, asset)
+    request, result = home / "sound-map-request.json", home / "sound-map-result.json"
+    if not write_json_archive(request, {"version": 1, "media_path": str(media), "map_input_identity": identity},
+                              chmod=0o600, allow_nan=False):
+        raise RuntimeError("声音地图验包请求写入失败")
+
+    command = [backend, "--sound-map", "--request", str(request), "--result", str(result)]
+    timed_out = False
+    with tempfile.TemporaryFile(dir=home) as stderr:
+        # wait 不关闭 stdin，让看门狗看到与正式任务一致的父进程连接。
+        with subprocess.Popen(command, cwd=home, env=env, stdin=subprocess.PIPE,
+                              stdout=subprocess.DEVNULL, stderr=stderr,
+                              **subprocess_no_window_kwargs()) as child:
+            try:
+                return_code = child.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                return_code = stop_sound_map_process(child)
+        if timed_out or return_code != 0:
+            stderr.seek(max(0, stderr.seek(0, os.SEEK_END) - 4096))
+            detail = stderr.read().decode("utf-8", errors="replace").strip()
+            reason = "超过 60 秒" if timed_out else "运行失败"
+            raise RuntimeError(f"包内声音地图{reason}（退出码 {return_code}）\n{detail}")
+
+    try:
+        record = json.loads(result.read_text(encoding="utf-8"))["map_record"]
+        samples = record["total_samples"]
+        if record["map_status"] != "ok" or type(samples) is not int or samples <= 0:
+            raise ValueError("声音地图不可用或没有采样")
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError("包内声音地图未返回有效的结果") from exc
+    print(f"包内声音地图检查通过，共 {samples} 个采样。", flush=True)
+
+
 def isolated_env(resources, home, port):
     # 只继承 Windows 系统运行库需要的环境。用户配置、Python 环境和开发工具均来自空白起点。
     env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "SystemDrive", "COMSPEC",
@@ -62,11 +116,13 @@ def isolated_env(resources, home, port):
             directory.mkdir(parents=True)
             env[key] = str(directory)
     # 下载组件能借用本机的 GMP 数学库，验包时使用它自带的计算实现。
+    bundled_bin = str(resources / "bin")
     return dict(env, HOME=str(home), USERPROFILE=str(home), CFFIXED_USER_HOME=str(home),
-                TMPDIR=str(home), TEMP=str(home), TMP=str(home), LANG="en_US.UTF-8", PATH=path,
+                TMPDIR=str(home), TEMP=str(home), TMP=str(home), LANG="en_US.UTF-8",
+                PATH=os.pathsep.join((bundled_bin, path)),
                 HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1",
                 DO_NOT_TRACK="1", PYCRYPTODOME_DISABLE_GMP="1", VSUB_PORT=str(port),
-                VSUB_BUNDLED_BIN_DIR=str(resources / "bin"))
+                VSUB_BUNDLED_BIN_DIR=bundled_bin)
 
 
 def get(port, path, timeout=120):
@@ -192,6 +248,7 @@ def main():
         worker = subprocess.run([backend, "--worker"], cwd=tmp, env=env, capture_output=True, timeout=120)
         if worker.returncode != 1 or b"backend.worker <config.json>" not in worker.stderr:
             raise RuntimeError(f"worker 入口异常 ({worker.returncode}): {worker.stderr.decode(errors='replace')}")
+        check_sound_map(backend, resources, Path(tmp), env)
         with subprocess.Popen([backend, "--host", "127.0.0.1", "--port", str(args.port), "--no-reload"],
                               cwd=tmp, env=env, stdin=subprocess.DEVNULL) as server:
             try:

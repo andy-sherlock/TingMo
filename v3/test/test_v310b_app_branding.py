@@ -51,7 +51,7 @@ def test_frontend_save_path_display_and_defaults():
     assert '<span id="savePathDisplay">成品</span>' in html
     assert f'savePath:"{DEFAULT_SAVE_PATH}"' in html
     fallbacks = re.findall(r"""State\.settings\.savePath\s*\|\|\s*['"]([^'"]*)['"]""", html)
-    assert "成品（数据目录内）" in fallbacks
+    assert "默认成品文件夹" in fallbacks
 
 
 def test_fresh_config_save_path(tmp_path, monkeypatch):

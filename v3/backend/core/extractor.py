@@ -1,9 +1,10 @@
 """Audio extraction via ffmpeg. Migrated from V1.3 in V2.08."""
 import json
 import subprocess
+import sys
 from pathlib import Path
 
-from backend.runtime_paths import subprocess_no_window_kwargs
+from backend.runtime_paths import bundled_bin_dirs, subprocess_no_window_kwargs
 
 # P346: 外部进程超时护栏。ffprobe 只读元数据，应秒级；ffmpeg 抽音频是 I/O 型，
 # 30 分钟是纯安全网——只兜真卡死，不会误杀正常长视频。stdin 一并隔离，
@@ -98,10 +99,20 @@ def get_video_duration(video_path: str) -> float:
         return 0.0
 
 
-def probe_audio_track_identity(media_path) -> dict:
-    """返回 ffmpeg 默认解码的第一条音轨身份。"""
+def media_tool_path(name: str) -> str:
+    """安装版优先用随包工具，源码版可从 PATH 查找。"""
+    filename = name + ".exe" if sys.platform == "win32" else name
+    for directory in bundled_bin_dirs():
+        candidate = directory / filename
+        if candidate.is_file():
+            return str(candidate)
+    return name
+
+
+def probe_audio_track_identity(media_path, *, ffprobe_path=None, env=None) -> dict:
+    """返回 FFmpeg `-map 0:a:0` 选中的第一条音轨身份。"""
     cmd = [
-        "ffprobe", "-v", "error",
+        ffprobe_path or media_tool_path("ffprobe"), "-v", "error",
         "-select_streams", "a:0",
         "-show_entries", "stream=index,codec_name,sample_rate,channels",
         "-of", "json",
@@ -116,6 +127,7 @@ def probe_audio_track_identity(media_path) -> dict:
             errors="replace",
             stdin=subprocess.DEVNULL,
             timeout=_FFPROBE_TIMEOUT,
+            env=env,
             **subprocess_no_window_kwargs(),
         )
         payload = json.loads(result.stdout or "{}")

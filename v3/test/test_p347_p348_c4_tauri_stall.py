@@ -31,6 +31,8 @@ def _run_cmd(mock_run):
 
 def _js_function(html: str, name: str) -> str:
     start = html.index(f"function {name}(")
+    if html[start - len("async "):start] == "async ":
+        start -= len("async ")
     i = html.index("(", start)
     paren = 0
     while i < len(html):
@@ -240,27 +242,27 @@ class TestP348CancelCardModal(unittest.TestCase):
         self.assertIn("AbortController", self.html)
         self.assertIn("fetchWithTimeout", self.html)
         self.assertRegex(self.html, r"fetchWithTimeout\('/api/jobs/'\+jid,\{method:'DELETE'\},\d+\)")
-        self.assertIn("取消任务失败", self.html)
-        self.assertIn("正在取消", self.html)
+        self.assertIn("删除任务失败", self.html)
+        self.assertIn("正在删除任务", self.html)
 
     def test_p349_cancel_modal_uses_unambiguous_actions(self):
-        """P349: 运行中点取消时，两个按钮不能都带“取消”造成误解。"""
-        self.assertIn("取消这个任务？", self.html)
-        self.assertIn("已识别的进度会全部丢失，无法恢复。", self.html)
-        self.assertIn("继续处理", self.html)
-        self.assertIn("取消任务", self.html)
+        """P349: 运行中删除任务须说明影响，并给出方向明确的两个按钮。"""
+        self.assertIn("确定删除这个任务？", self.cancel_body)
+        self.assertIn("已下载的视频和当前进度，之后无法继续。", self.cancel_body)
+        self.assertIn("已导出的成品和你自己的原视频会保留。", self.cancel_body)
+        self.assertIn("label:'继续处理',primary:true", self.cancel_body)
+        self.assertIn("label:'删除任务',danger:true", self.cancel_body)
         self.assertNotIn("确定要取消", self.cancel_body)
         self.assertNotIn("确定取消", self.cancel_body)
 
-    def test_p350_terminal_error_card_close_does_not_need_active_job(self):
-        """P350: error 卡片右上角关闭应能移除卡片，不再依赖 activeJobs。"""
-        compact = self.html.replace(" ", "")
+    def test_p350_confirmed_terminal_error_delete_does_not_need_active_job(self):
+        """P350: 已确认的终态卡删除不依赖 activeJobs 里的运行记录。"""
         m = re.search(r"async function requestCancelCard\(jid\)\{(?P<body>.*?)\n\}", self.html, re.S)
         self.assertIsNotNone(m, "找不到 requestCancelCard")
         request_body = m.group("body").replace(" ", "")
         self.assertIn("function dismissTerminalCard(jid)", self.html)
-        self.assertIn("if(!job){dismissTerminalCard(jid);return}", compact)
-        self.assertNotIn("if(!job)return", request_body)
+        self.assertIn("if(!job){", request_body)
+        self.assertIn("returndiscardInterruptedCard(jid)", request_body)
 
     def test_p351_user_cancel_resets_to_clean_first_scene(self):
         """P351: 用户主动取消后回到初始态，视频框不能残留处理中。"""
@@ -332,6 +334,7 @@ class El {
       this.parentNode.children = this.parentNode.children.filter(c => c !== this);
     }
   }
+  querySelector() { return null; }
   querySelectorAll() { return []; }
   addEventListener() {}
   removeAttribute() {}
@@ -352,6 +355,9 @@ function $(id){ return els[id] || null; }
 function unlockUI(){}
 function refreshStartBtn(){}
 function showToast(){}
+let modalActions;
+function setInfoModal(title,body,actions){modalActions=actions}
+const fetchWithTimeout=async()=>({ok:true,json:async()=>({ok:true})});
 """,
             _js_function(self.html, "hasUserAdvice"),
             _js_function(self.html, "formatJobErrorText"),
@@ -376,6 +382,7 @@ function showToast(){}
             _js_function(self.html, "applyTaskState"),
             _js_function(self.html, "handleCardMsg"),
             _js_function(self.html, "dismissTerminalCard"),
+            _js_function(self.html, "discardInterruptedCard"),
             # 外审第四轮④：关掉卡片后要按剩余失败卡重算顶部提示。
             # 缺这行桩，上面那句 dismissTerminalCard 会 ReferenceError。
             _js_function(self.html, "refreshShortfallBanner"),
@@ -386,7 +393,7 @@ function showToast(){}
             _js_function(self.html, "checkAllDone"),
             _js_function(self.html, "removeActiveJobId"),
             r"""
-function runCase(jid, message) {
+async function runCase(jid, message) {
   Object.keys(activeJobs).forEach(k => delete activeJobs[k]);
   els.jobCards.children = [];
   settingsLocked = true;
@@ -406,17 +413,20 @@ function runCase(jid, message) {
   const afterTerminal = currentScene();
   const subtitleAfterTerminal = els.vbSub.textContent;
   cancelCard(jid);
+  const cardBeforeConfirm=!!els['card-'+jid];
+  await modalActions.find(action=>action.danger).onClick();
   return {
     afterTerminal,
     afterDismiss: currentScene(),
     subtitleAfterTerminal,
+    cardBeforeConfirm,
     cardExists: !!els['card-' + jid]
   };
 }
-console.log(JSON.stringify({
-  failed: runCase('job_error', '后端失败'),
-  interrupted: runCase('job_interrupted', '任务已中断，请重新提交以恢复。')
-}));
+(async()=>console.log(JSON.stringify({
+  failed: await runCase('job_error', '后端失败'),
+  interrupted: await runCase('job_interrupted', '任务已中断，请重新提交以恢复。')
+})))().catch(error=>{console.error(error);process.exitCode=1});
 """,
         ])
         result = subprocess.run(["node", "-e", js], text=True,
@@ -426,6 +436,7 @@ console.log(JSON.stringify({
         for key in ["failed", "interrupted"]:
             self.assertNotEqual(data[key]["afterTerminal"], "scene-processing")
             self.assertIn(data[key]["afterDismiss"], ["scene-done", "scene-first"])
+            self.assertTrue(data[key]["cardBeforeConfirm"])
             self.assertFalse(data[key]["cardExists"])
         self.assertIn("失败", data["failed"]["subtitleAfterTerminal"])
         self.assertIn("中断", data["interrupted"]["subtitleAfterTerminal"])

@@ -4,20 +4,60 @@ P249: Auto-detect system proxy so yt-dlp works through Clash/V2Ray/soft-router
 without requiring the user to configure anything.
 """
 import hashlib
+import ipaddress
 import logging
 import os
 import platform
 import re
+import socket
 import stat
 import subprocess
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .safe_archive import read_json_archive, write_json_archive
 
 _log = logging.getLogger(__name__)
+_PROXY_FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
 _PICTURE_RECEIPT = "download-picture.json"
 _VIDEO_CONTAINERS = {".mp4", ".webm", ".m4v", ".mov", ".mkv", ".flv", ".ts", ".m2ts",
                      ".avi", ".mpg", ".mpeg", ".3gp", ".3g2", ".f4v", ".ogv"}
+
+
+def verify_safe_url(url: str) -> bool:
+    """校验 HTTP(S) 链接及已知的目标 IP，允许系统代理代为解析域名。"""
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urlsplit(url)
+        host, _ = parsed.hostname, parsed.port  # 读取 port 时才会校验显式端口。
+        if parsed.scheme not in {"http", "https"} or not host:
+            return False
+        is_domain = False
+        try:
+            addresses = [ipaddress.ip_address(host)]
+        except ValueError:
+            try:
+                # 系统也识别缩写等 IPv4 写法，仍按字面 IP 校验。
+                addresses = [ipaddress.IPv4Address(socket.inet_aton(host))]
+            except OSError:
+                is_domain = True
+                resolved = socket.getaddrinfo(host, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
+                addresses = [ipaddress.ip_address(result[4][0]) for result in resolved]
+        for addr in addresses:
+            addr = getattr(addr, "ipv4_mapped", None) or addr
+            if addr in _PROXY_FAKE_IP_NETWORK:
+                if is_domain:
+                    continue
+                return False
+            if addr.is_private or addr.is_loopback or addr.is_reserved or addr.is_multicast:
+                return False
+    except ValueError:
+        return False
+    except (socket.gaierror, OSError):
+        # P249：本机 DNS 可能查不到域名，继续交给 Clash/V2Ray 等代理解析。
+        pass
+    return True
 
 
 def is_ytdlp_available() -> bool:
@@ -180,6 +220,8 @@ def _download_stream(url, output_dir, fmt, suffix, progress_callback, proxy=None
         ydl_opts["proxy"] = proxy
 
     try:
+        if not verify_safe_url(url):
+            raise ValueError("链接地址无法验证，或解析到了非公网地址。")
         if suffix == "audio" and progress_callback:
             progress_callback({"download_kind": suffix, "download_percent": None})
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:

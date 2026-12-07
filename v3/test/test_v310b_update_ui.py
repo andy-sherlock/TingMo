@@ -382,7 +382,7 @@ const fetchWithTimeout=path=>{assert.equal(path,'/api/data-directory');return ne
 """ + source + r"""
 (async()=>{
   updateSavePathDisplay();
-  assert.equal(display.textContent,'成品（数据目录内）');
+  assert.equal(display.textContent,'默认成品文件夹');
   const old=loadActualOutputDirectory(), current=loadActualOutputDirectory();
   requests[1]({ok:true,json:async()=>({output:'D:\\选择的文件夹\\听墨成品'})});
   await current;

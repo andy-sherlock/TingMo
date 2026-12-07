@@ -127,7 +127,7 @@ def test_transcription_ui_shows_phase_text_without_fake_numbers():
         "transcription_phase": "analyzing_sound",
     })
     assert recognizing["display_message"] == "正在识别语音，请稍等"
-    assert analyzing["display_message"] == "正在分析声音类型，请稍等"
+    assert analyzing["display_message"] == "正在分辨说话声和其他声音"
     assert recognizing["progress"] == dict.fromkeys(job_state.PROGRESS_FIELDS)
 
 
@@ -194,9 +194,10 @@ def test_running_progress_callers_forward_run_id_and_transcription_does_not_writ
     apply_start = source.index("function applyTaskState")
     apply_block = source[apply_start:source.index("function connectCard", apply_start)]
     compact = "".join(apply_block.split())
-    assert "setJobProgress(" in compact
-    assert "state.run_id" in compact, "进度渲染没有带上 run_id"
-    assert compact.count("setJobProgress(jid,state.percent,state.phase,state.display_message,state.activity,state.run_id)") >= 1
+    assert compact.count("setJobProgress(jid,state)") == 1
+    progress_start = source.index("function setJobProgress")
+    render = source[progress_start:source.index("function updateMilestones", progress_start)]
+    assert "applyWorkflowProgress(jid,percent,run_id)" in render, "进度渲染没有带上 run_id"
 
 
 def test_engine_status_only_wins_during_translate_stage():
@@ -443,7 +444,7 @@ def test_worker_terminal_paths_attach_private_summary_without_changing_three_tup
     assert "return failed, sub_splits, ok_count" in source
 
 
-def test_frontend_done_summary_copy_covers_api_tiers():
+def test_frontend_done_summary_uses_known_translation_counts():
     source = _source("frontend/index.html")
     summary_start = source.index("function renderTranslationSummary")
     summary_block = source[summary_start:source.index("function renderCardError", summary_start)]
@@ -453,8 +454,8 @@ def test_frontend_done_summary_copy_covers_api_tiers():
     assert "历史任务，翻译层级未知" not in summary_block
     # D-6 P503：免费翻译三行文案已删。
     assert "免费" not in summary_block
-    assert "API 上下文专业翻译" in summary_block and "API 逐段翻译" in summary_block
-    assert "本轮 API 成功" in summary_block
+    assert "本轮译好了" in summary_block and "保留了原文" in summary_block
+    assert "requested_tier" not in summary_block
     done_start = source.index("function renderCardDone")
     done_block = source[done_start:source.index("function dismissRestoredCard", done_start)]
     assert "renderTranslationSummary(jid,msg)" in done_block

@@ -16,7 +16,7 @@ _POPEN_TYPE = subprocess.Popen
 
 def _kill_worker(proc, *, stop_download_children=False):
     if stop_download_children and sys.platform == "win32" and proc.poll() is None:
-        # 重试校验时 ffmpeg 正打开着画面。先结束整棵进程树，取消接口才能删文件。
+        # 下载或合成的子进程也可能打开了任务文件。先结束整棵进程树再清理。
         try:
             result = subprocess.run(
                 ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
@@ -26,7 +26,7 @@ def _kill_worker(proc, *, stop_download_children=False):
             if result.returncode == 0 or proc.poll() is not None:
                 return
         except (OSError, subprocess.TimeoutExpired) as exc:
-            _log.warning("停止下载重试的子进程失败: %s", exc)
+            _log.warning("停止任务的子进程失败: %s", exc)
     if getattr(proc, "_video_subber_owns_process_group", False) is True and proc.returncode is None:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -110,7 +110,7 @@ class WorkerManager:
             return
         self._send(job_id, {"type": "state", "state": trusted}, loop)
 
-    def _kill_if_alive(self, job_id: str, timeout: float = 5):
+    def _kill_if_alive(self, job_id: str, timeout: float = 5, *, stop_children=False):
         """Stop a worker and keep it visible until it has actually stopped.
         Shared by cancel() and shutdown_all().
         Waiting is critical: without it, a subsequent start() can race the dying process.
@@ -120,7 +120,7 @@ class WorkerManager:
         current = self._current_runs.pop(job_id, None) or {}
         if proc:
             try:
-                _kill_worker(proc, stop_download_children=current.get("run_kind") == "download_retry")
+                _kill_worker(proc, stop_download_children=stop_children or current.get("run_kind") == "download_retry")
             except ProcessLookupError:
                 pass
             try:
@@ -236,11 +236,8 @@ class WorkerManager:
         return bool(self._processes)
 
     def cancel(self, job_id: str):
-        """Kill the worker process. Does NOT delete job_dir.
-        Cache files (audio.wav, transcript.json, translated.json) are expensive
-        to regenerate. The caller (cancel_job endpoint) decides what to clean up.
-        """
-        self._kill_if_alive(job_id)
+        """Stop this task and let the caller decide which files to keep."""
+        self._kill_if_alive(job_id, stop_children=True)
 
     def shutdown_all(self, timeout: float = 5):
         """Kill all tracked workers before the backend process exits."""

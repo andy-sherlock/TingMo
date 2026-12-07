@@ -12,7 +12,7 @@
   --blue:#0071e3;--red:#ff3b30;--green:#34c759;--yellow:#ff9500;
   --border:#c7c7cc;--surface:#f0f0f0;
   --drawer-sub:#626269;--drawer-open:#eef5ff;--warning-ink:#805100;
-  --r-sm:8px;--r-md:12px;--r-lg:16px;
+  --r-sm:8px;--r-md:12px;--r-lg:16px;--r-pill:999px;
   transition:background-color .3s,color .3s;
 }
 @media(prefers-color-scheme:dark){
@@ -33,9 +33,10 @@ body{
 .app-header{text-align:center;margin-bottom:18px}
 .app-header h1{font-size:28px;font-weight:700;margin-bottom:4px}
 .app-header p{font-size:15px;color:var(--sub);font-weight:400}
+#backendReconnect{position:absolute;z-index:10;top:8px;left:50%;transform:translateX(-50%);padding:2px 10px;border-radius:var(--r-pill);background:var(--card);color:var(--drawer-sub);font-size:12px;white-space:nowrap}
 .header-actions{position:fixed;top:22px;left:22px;z-index:60;display:flex;align-items:center;gap:6px}
 .header-update-actions{position:fixed;top:22px;right:22px;z-index:60;min-height:40px;display:flex;align-items:center}
-.update-pill{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 14px;border:1px solid transparent;border-radius:999px;background:var(--blue);color:#fff;font:inherit;font-size:12px;font-weight:600}
+.update-pill{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 14px;border:1px solid transparent;border-radius:var(--r-pill);background:var(--blue);color:#fff;font:inherit;font-size:12px;font-weight:600}
 .update-pill[hidden]{display:none}
 button.update-pill{cursor:pointer}
 button.update-pill:hover{background:#0066ce}
@@ -112,9 +113,15 @@ button.update-pill:hover{background:#0066ce}
 .info-modal-actions .danger{background:var(--red);border-color:var(--red);color:#fff}
 
 	/* ── C3: 检测三层表达（主界面轻量状态行 / 异常横幅） ── */
-	.env-status-line{display:none;margin:0 auto 14px;max-width:100%;align-items:center;justify-content:center;gap:14px 22px;flex-wrap:wrap;font-size:12px;color:var(--sub);line-height:1.5}
+	.env-status-line{display:none;margin:0 auto 14px;max-width:100%;align-items:center;justify-content:center;gap:6px 22px;font-size:12px;color:var(--sub);line-height:1.5}
 	.env-status-line.show{display:flex}
 	.env-status-item{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+	.env-status-item.is-link{color:var(--blue);text-decoration:underline}
+.env-startup-cuda{display:none}
+.windows-ui .env-startup-cuda{display:inline-flex}
+@media(max-width:520px){
+  .env-status-line.show{display:grid;grid-template-columns:repeat(3,max-content);grid-auto-rows:1.5em}
+}
 .env-banner{display:none;margin-bottom:12px;padding:12px 16px;border-radius:var(--r-md);font-size:13px;line-height:1.6;background:var(--card);border:1px solid var(--border)}
 .env-banner.show{display:block}
 .env-banner.warn{background:rgba(255,149,0,.08);border-color:rgba(255,149,0,.35)}
@@ -128,6 +135,8 @@ button.update-pill:hover{background:#0066ce}
 .env-location a{color:var(--blue);white-space:nowrap}
 .env-banner .progress-bar{height:5px;background:var(--surface);border-radius:3px;overflow:hidden;margin-top:8px}
 .env-banner .progress-fill{height:100%;width:0;background:var(--blue);border-radius:3px;transition:width .3s}
+.env-banner .progress-fill.indeterminate{width:35%;animation:env-progress-slide 1.4s ease-in-out infinite}
+@keyframes env-progress-slide{from{transform:translateX(-100%)}to{transform:translateX(290%)}}
 .comp-row{display:flex;align-items:flex-start;gap:8px;padding:7px 0;font-size:12px;color:var(--sub);border-bottom:1px solid rgba(199,199,204,.35)}
 .comp-row:last-child{border-bottom:0}
 .comp-row b{color:var(--text);font-weight:600;display:block;font-size:12px}
@@ -139,6 +148,7 @@ button.update-pill:hover{background:#0066ce}
 .app.scene-selected .url-input-row,.app.scene-processing .url-input-row,.app.scene-done .url-input-row{display:none}
 #videoBox{display:none;border:2px solid var(--border);border-radius:var(--r-lg);padding:38px 20px;text-align:center;min-height:178px;flex-direction:column;align-items:center;justify-content:center;gap:6px}
 .app.scene-selected #videoBox,.app.scene-processing #videoBox,.app.scene-done #videoBox{display:flex}
+.app.scene-processing.scene-locked #mainInputCard{display:none}
 .app.scene-processing .main-action-panel,.app.scene-done .main-action-panel{display:none}
 .app.scene-processing .video-change,.app.scene-processing .video-replace-hint{display:none}
 .video-thumb{width:56px;height:56px;border-radius:var(--r-md);background:var(--surface);display:grid;place-items:center;color:var(--blue);font-size:20px}
@@ -165,6 +175,9 @@ button.update-pill:hover{background:#0066ce}
 .env-item{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--sub);background:var(--card);border-radius:20px;padding:6px 14px;position:relative}
 .env-dot{width:7px;height:7px;border-radius:50%;flex-shrink:0}
 .env-dot.ok{background:var(--green)}.env-dot.warn{background:var(--yellow)}.env-dot.err{background:var(--red)}
+.env-dot.checking{background:var(--sub);animation:d1pulse 1.4s ease-in-out infinite alternate}
+.env-status-line.env-first-result .env-dot{animation:env-dot-ready .3s ease-out}
+@keyframes env-dot-ready{from{background:var(--sub)}}
 .env-guide-btn{font-size:11px;background:none;border:none;color:var(--blue);cursor:pointer;padding:0}
 .env-guide{display:none;position:absolute;top:100%;left:0;margin-top:4px;background:var(--card);border:1px solid var(--border);border-radius:var(--r-sm);padding:10px 14px;font-size:11px;line-height:1.7;z-index:10;min-width:260px;box-shadow:0 4px 12px rgba(0,0,0,.1)}
 .env-guide.open{display:block}
@@ -356,7 +369,7 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 @keyframes fadein{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.5}}
 @keyframes flash{0%,100%{background:var(--card)}50%{background:var(--blue);box-shadow:0 0 12px rgba(0,113,227,.4)}}
-.job-card.flash-highlight{animation:flash .6s ease-in-out 2}
+.job-card.flash-highlight .job-card-body{animation:flash .6s ease-in-out 2}
 .progress-step{font-size:13px;color:var(--sub);margin-top:6px}
 
 /* ── Results ── */
@@ -388,11 +401,16 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 
 /* ── Job Cards ── */
 #jobCards{display:flex;flex-direction:column;gap:8px;margin-top:16px}
-.job-card{background:var(--card);border-radius:var(--r-md);padding:14px 18px}
+.job-card-body{background:var(--card);border-radius:var(--r-md);padding:14px 18px}
 .job-card-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
 .job-card-name{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:85%}
-.job-card-close{background:none;border:none;color:var(--sub);cursor:pointer;font-size:18px;width:30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;transition:all .15s}
+.job-card-close{background:none;border:none;color:var(--sub);cursor:pointer;font-size:18px;width:30px;height:30px;border-radius:50%;display:none;align-items:center;justify-content:center;transition:all .15s}
 .job-card-close:hover{color:var(--red);background:rgba(255,59,48,.08)}
+.job-card-error-terminal .job-card-close,.job-card-interrupted .job-card-close,.job-card-partial .job-card-close{display:flex}
+.job-card-meta,.job-card-wait,.job-card-note{font-size:12px;color:var(--drawer-sub);line-height:1.5;overflow-wrap:anywhere}
+.job-card-wait{margin-top:8px}
+.job-card-note{margin:6px 0 0}
+.job-card:is(.job-card-done,.job-card-error-terminal,.job-card-interrupted,.job-card-partial) :is(.job-card-meta,.job-card-wait,.job-card-note){display:none}
 .job-card .progress-bar{height:4px;background:var(--surface);border-radius:2px;overflow:hidden;margin:6px 0}
 .job-card .progress-fill{height:100%;width:0;background:var(--blue);border-radius:2px;transition:width .3s}
 .job-card .progress-fill.working{animation:pulse 2s ease-in-out infinite}
@@ -466,11 +484,11 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
       </div>
     </section>
     <section class="acc-item" data-acc="smart-translate">
-      <button class="acc-head" type="button" onclick="toggleAcc('smart-translate')"><div class="nav-icon">智</div><div class="acc-title"><strong>智能翻译</strong><span>API Key</span></div><div class="chev">›</div></button>
+      <button class="acc-head" type="button" onclick="toggleAcc('smart-translate')"><div class="nav-icon">智</div><div class="acc-title"><strong>智能翻译</strong><span>翻译密钥</span></div><div class="chev">›</div></button>
       <div class="acc-body" id="accBodySmartTranslate"></div>
     </section>
     <section class="acc-item" data-acc="output">
-      <button class="acc-head" type="button" onclick="toggleAcc('output')"><div class="nav-icon">出</div><div class="acc-title"><strong>字幕与输出</strong><span>烧录、封装、样式、保存位置</span></div><div class="chev">›</div></button>
+      <button class="acc-head" type="button" onclick="toggleAcc('output')"><div class="nav-icon">出</div><div class="acc-title"><strong>字幕与输出</strong><span>输出方式、字幕样式、保存位置</span></div><div class="chev">›</div></button>
       <div class="acc-body" id="accBodyOutput"></div>
     </section>
   </div>
@@ -482,12 +500,14 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
   <p>拖进去，等一会，就能看懂 <span style="font-size:10px;color:var(--sub);opacity:.5" id="versionTag"></span></p>
 </header>
 
-<!-- 就绪时显示轻量组件状态；异常/准备/修复时显示横幅 -->
-<div class="env-status-line" id="envPill">
-  <span class="env-status-item" id="envStatevoice"><span class="env-dot ok"></span>语音识别</span>
-  <span class="env-status-item" id="envStateenhance"><span class="env-dot ok"></span>识别增强</span>
-  <span class="env-status-item" id="envStatesound"><span class="env-dot ok"></span>声音分类</span>
-  <span class="env-status-item" id="envStatevideo"><span class="env-dot ok"></span>视频处理</span>
+<p id="backendReconnect" role="status" hidden>暂时连不上听墨的处理服务，正在重新连接…</p>
+<!-- 检查前先占住顶部状态行的位置；准备或修复另用横幅。 -->
+<div class="env-status-line show" id="envPill">
+  <span class="env-status-item" id="envStatevoice"><span class="env-dot checking"></span>语音识别</span>
+  <span class="env-status-item" id="envStateenhance"><span class="env-dot checking"></span>辅助识别</span>
+  <span class="env-status-item" id="envStatesound"><span class="env-dot checking"></span>分辨说话声</span>
+  <span class="env-status-item" id="envStatevideo"><span class="env-dot checking"></span>视频处理</span>
+  <span class="env-status-item env-startup-cuda" id="envStatecuda"><span class="env-dot checking"></span>显卡组件</span>
 </div>
 <div class="env-banner" id="envBanner"></div>
 
@@ -553,19 +573,19 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
   <div class="row" style="margin-top:8px">
     <span style="font-size:13px;min-width:80px">输出方式</span>
     <select id="outputModeSelect">
-      <option value="burn">烧录字幕到视频</option>
-      <option value="mux">封装字幕到视频 (可开关)</option>
-      <option value="srt">仅生成 SRT 文件</option>
+      <option value="burn">字幕固定在画面上</option>
+      <option value="mux">字幕可在播放器里开关</option>
+      <option value="srt">仅保存字幕文件（.srt）</option>
       <option value="txt">仅导出纯文稿 (.txt)</option>
     </select>
   </div>
-  <div id="audioOnlyHint" style="display:none;font-size:12px;color:var(--sub);margin-top:4px">音频文件可导出 SRT 字幕或纯文稿</div>
-  <div class="burn-warn" id="burnWarn">烧录后字幕将永久固定在视频画面上，无法更改或去除。</div>
-  <div class="info-note" id="muxHint" style="display:none">封装后可在播放器中开关字幕，视频画质不变，处理速度极快。</div>
+  <div id="audioOnlyHint" style="display:none;font-size:12px;color:var(--sub);margin-top:4px">音频文件可保存为字幕文件（.srt）或纯文稿。</div>
+  <div class="burn-warn" id="burnWarn">保存后，成品画面里的字幕无法改动或去掉。</div>
+  <div class="info-note" id="muxHint" style="display:none">视频画质保持原样。播放时可在支持字幕的播放器里开关字幕。</div>
   <div class="row" style="font-size:12px;color:var(--sub);margin-top:4px">
     <span style="min-width:80px">保存位置</span>
     <span id="savePathDisplay">成品</span>
-    <button id="savePathBtn" style="font-size:11px;background:none;border:none;color:var(--blue);cursor:pointer;padding:0">查看或更改数据目录</button>
+    <button id="savePathBtn" style="font-size:11px;background:none;border:none;color:var(--blue);cursor:pointer;padding:0">查看或更改保存位置</button>
   </div>
 </div>
 
@@ -599,24 +619,24 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 <!-- ═══════════════ Region 4: Translation ═══════════════ -->
 <div class="card settings-panel" id="smartTransSection">
   <div class="trans-section-title">智能翻译</div>
-  <div class="trans-section-sub">用 Claude、GPT 这类大模型翻译，更懂上下文和专业词，需要你自己的 API Key。</div>
+  <div class="trans-section-sub">用 Claude、GPT 等平台翻译字幕，需要你自己的翻译密钥。</div>
   <div class="smart-trans-config" id="smartTransConfigBody">
     <div class="key-guide" id="keyGuide" hidden>
-      <div class="key-guide-title">还没有 Key？三步拿到 DeepSeek 的 Key</div>
-      <div class="key-guide-sub">软件免费，翻译用你自己的 Key，一部 30 分钟片约一毛钱。</div>
+      <div class="key-guide-title">还没有翻译密钥？可以到 DeepSeek 创建</div>
+      <div class="key-guide-sub">听墨免费，翻译费用由平台按实际用量收取。</div>
       <ol class="key-guide-steps">
         <li data-step="1">打开 DeepSeek 开放平台并登录：<code id="keyGuideUrl">https://platform.deepseek.com/api_keys</code> <button type="button" class="key-guide-copy" onclick="copyKeyGuideUrl(this)">复制网址</button></li>
-        <li data-step="2">点「创建 API Key」，复制生成的那一串 Key</li>
-        <li data-step="3">粘贴到下面的「API Key」框里，平台选 DeepSeek，软件会自动检测能不能用</li>
+        <li data-step="2">点平台上的「创建 API Key」，复制生成的密钥</li>
+        <li data-step="3">粘贴到下方的翻译密钥输入框，平台选 DeepSeek，听墨会检查能否使用</li>
       </ol>
     </div><!-- /keyGuide -->
-    <div class="api-tip" id="apiTip">暂未配置 API Key</div>
+    <div class="api-tip" id="apiTip">暂未添加翻译密钥</div>
     <div class="api-row" id="apiRow">
       <div class="api-line">
         <div class="api-field api-key-field">
-          <label class="api-field-label" for="apiKeyInput">API Key</label>
+          <label class="api-field-label" for="apiKeyInput">翻译密钥（API Key）</label>
           <div class="api-key-wrap">
-            <input type="password" id="apiKeyInput" placeholder="粘贴 API Key">
+            <input type="password" id="apiKeyInput" placeholder="粘贴翻译密钥">
             <button type="button" id="apiKeyEye" class="key-eye" onclick="toggleKeyVisibility()" title="显示/隐藏">
               <svg id="eyeOffIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
               <svg id="eyeOnIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="display:none"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -624,7 +644,7 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
           </div>
           <div class="key-gate" id="keyGate"><span class="d1-mk" id="keyGateMk"></span><span id="keyGateLab"></span></div>
           <div class="key-gate-why" id="keyGateWhy"></div>
-          <div class="api-field-help">1. 先粘贴 API Key；2. 选择平台和模型后添加<br>使用前请确认账户余额充足</div>
+          <div class="api-field-help">粘贴密钥后，选择平台和模型，再点「添加」。<br>使用前请确认平台账户余额充足。</div>
         </div>
       </div>
       <div class="api-line">
@@ -651,8 +671,8 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
           <input type="text" id="apiEndpoint" placeholder="平台地址（如 https://apihub.agnes-ai.com/v1）" style="display:none">
         </div>
         <div class="api-field api-name-field">
-          <label class="api-field-label" for="apiName">命名</label>
-          <input type="text" class="api-name-input" id="apiName" placeholder="命名">
+          <label class="api-field-label" for="apiName">给这把密钥起个名字</label>
+          <input type="text" class="api-name-input" id="apiName" placeholder="密钥名称">
         </div>
         <button class="btn-primary api-action-field" id="apiAddBtn" style="width:auto;margin:0;padding:6px 16px;font-size:12px">添加</button>
         <button class="api-cancel-btn api-action-field" id="apiCancelBtn">取消</button>
@@ -682,7 +702,7 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 
 <dialog class="info-modal" id="licenseModal" aria-labelledby="licenseTitle" aria-describedby="licenseDescription">
   <h3 id="licenseTitle">听墨 · 内测激活</h3>
-  <p id="licenseDescription">首次使用请输入内测激活码，激活后可离线使用。如无激活码请联系开发者获取。</p>
+  <p id="licenseDescription">首次使用请联网输入内测激活码。下载好组件后，本地中文视频可离线生成字幕。在线视频与在线翻译需要联网。没有激活码请联系开发者。</p>
   <form id="licenseForm">
     <input id="licenseCodeInput" aria-label="内测激活码" placeholder="内测激活码" maxlength="128" autocomplete="off" required>
     <div class="info-modal-actions">
@@ -695,7 +715,7 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 
 <div class="info-modal-overlay" id="infoModalOverlay">
   <div class="info-modal">
-    <button type="button" aria-label="稍后再说" onclick="closeInfoModal()" style="float:right;border:0;background:transparent;color:var(--sub);font-size:18px;cursor:pointer">×</button>
+    <button type="button" id="infoModalDismiss" aria-label="稍后再说" onclick="closeInfoModal()" style="float:right;border:0;background:transparent;color:var(--sub);font-size:18px;cursor:pointer">×</button>
     <h3 id="infoModalTitle">提示</h3>
     <p id="infoModalBody" style="white-space:pre-line;overflow-wrap:anywhere"></p>
     <div class="info-modal-actions" id="infoModalActions"></div>
@@ -703,13 +723,17 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 </div>
 
 <dialog id="backendFailure" aria-labelledby="backendFailureTitle">
-  <h3 id="backendFailureTitle">听墨后台暂不可用</h3>
-  <p id="backendFailureReason"></p>
-  <div id="backendLogHint">详细原因请查看启动日志。
+  <h3 id="backendFailureTitle">暂时连不上听墨的处理服务</h3>
+  <p>可以点「重新启动」再试。</p>
+  <details id="backendLogHint">
+    <summary>查看详细原因和启动日志</summary>
+    <p id="backendFailureReason"></p>
     <code id="backendLogPath"></code>
+  </details>
+  <div class="info-modal-actions">
+    <button type="button" class="primary" id="backendRestartBtn">重新启动</button>
+    <button type="button" id="backendFailureClose">关闭</button>
   </div>
-  <button type="button" class="btn-small" id="backendRestartBtn">重试启动后台</button>
-  <button type="button" class="btn-small" id="backendFailureClose">关闭</button>
 </dialog>
 <dialog class="info-modal" id="desktopLifecycle" aria-labelledby="desktopLifecycleTitle" aria-describedby="desktopLifecycleText">
   <h3 id="desktopLifecycleTitle"></h3>
@@ -752,6 +776,7 @@ const fetch=(path, options)=>{
   headers.set('X-TingMo-Desktop',desktopToken);
   const writes=!['GET','HEAD'].includes((options?.method||'GET').toUpperCase());
   if(writes&&desktopClosing)return Promise.reject(new Error('听墨正在关闭'));
+  if(writes&&path!=='/api/config'&&(cudaRestartChecking||cudaEnabling))return Promise.reject(new Error('正在启用显卡加速'));
   const request=window.fetch(backendUrl(path),{...options,headers,redirect:'error'});
   if(!writes)return request;
   desktopWrites++;
@@ -789,42 +814,44 @@ let _backendReachable=true;
 let _envCheckedOnce=false;
 let _prepareBannerActive=false;
 let _prepareFailure=null;
+const CUDA_IGNORE_KEY='tingmo-cuda-ignored-version';
 function reloadEnv(){
   const url='/api/env'+getSimulateParam();
   const model=State.settings.model;
+  const generation=backendPollGeneration;
   return fetch(url,{cache:'no-store'}).then(r=>{
     if(!r.ok)throw new Error('环境查询失败');
     return r.json();
   }).then(d=>{
-    if(State.settings.model===model){_backendReachable=true;renderEnv(d)}
+    if(generation===backendPollGeneration&&State.settings.model===model){_backendReachable=true;renderEnv(d)}
   }).catch(()=>{
-    if(State.settings.model===model)renderBackendUnreachable();
+    if(generation===backendPollGeneration&&State.settings.model===model)renderBackendUnreachable();
   });
 }
 function renderBackendUnreachable(){
   _backendReachable=false;
   if(typeof desktopInvoke!=='undefined'&&desktopInvoke){
-    if(startupPhase==='ready')reportBackendFailure('无法连接到原先正常运行的后台。');
+    if(!cudaEnabling)setBackendReconnecting(true);
     return;
   }
   $('envPill').classList.remove('show');
   const b=$('envBanner');
   b.className='env-banner show err';
-  b.innerHTML='<div class="env-banner-row"><span class="grow">无法连接后端服务。请通过应用窗口打开界面，或确认后端已启动。</span></div>';
+  b.innerHTML='<div class="env-banner-row"><span class="grow">暂时连不上听墨的处理服务，请重新打开听墨。</span></div>';
 }
 // B4: 每个组件只有一个名字，就绪态和缺失态用同一个名字。文案写成字面量，回归测试直接锁。
 const _COMP_COPY={
-  whisper:{ok:'语音识别已就绪',no_pkg:'语音识别组件未安装',no_model:'语音识别模型未下载',runtime:'语音识别运行环境不可用',bad:'语音识别不可用'},
-  qwen_asr:{ok:'识别增强已就绪',no_pkg:'识别增强组件未安装',no_model:'识别增强模型未下载',bad:'识别增强不可用'},
-  qwen_aligner:{ok:'时间轴对齐已就绪',no_pkg:'时间轴对齐组件未安装',no_model:'时间轴对齐模型未下载',bad:'时间轴对齐不可用'},
-  sensevoice:{ok:'声音分类已就绪',no_pkg:'声音分类组件未安装',no_model:'声音分类模型未下载',bad:'声音分类不可用'},
+  whisper:{ok:'语音识别已就绪',no_pkg:'语音识别组件未安装',no_model:'语音识别模型未下载',runtime:'语音识别组件暂时无法运行',bad:'语音识别不可用'},
+  qwen_asr:{ok:'辅助识别已就绪',no_pkg:'辅助识别组件未安装',no_model:'辅助识别模型未下载',bad:'辅助识别不可用'},
+  qwen_aligner:{ok:'校准字幕时间的组件已就绪',no_pkg:'校准字幕时间的组件未安装',no_model:'校准字幕时间的模型未下载',bad:'暂时无法校准字幕时间'},
+  sensevoice:{ok:'已能分辨说话声和其他声音',no_pkg:'分辨说话声的组件未安装',no_model:'分辨说话声的模型未下载',bad:'暂时无法分辨说话声和其他声音'},
 };
 function _envComponents(d){
   const ff=d.ffmpeg||{},wh=d.whisper||{},sv=d.sensevoice||{},qa=d.qwen_asr||{},fa=d.qwen_aligner||{};
   const split=(o,copy)=>{
     if(o.installed_pkg===false)return{dot:'err',text:copy.no_pkg,repairable:false,preparable:true};
     if(o.model_ready===false)return{dot:'err',text:copy.no_model,repairable:true,preparable:true};
-    if(o.runtime_ready===false)return{dot:'err',text:copy.runtime||copy.bad,detail:o.runtime_error||'',repairable:false,preparable:false};
+    if(o.runtime_ready===false)return{dot:'err',text:copy.runtime||copy.bad,repairable:false,preparable:false};
     if(o.ready===false)return{dot:'err',text:copy.bad,repairable:false,preparable:true};
     return{dot:'ok',text:copy.ok,repairable:false,preparable:false};
   };
@@ -833,18 +860,25 @@ function _envComponents(d){
   const enhanceOk=asr.dot==='ok'&&align.dot==='ok';
   return [
     {key:'voice',name:'语音识别',...split(wh,_COMP_COPY.whisper)},
-    {key:'enhance',name:'识别增强',dot:enhanceOk?'ok':'err',text:enhanceOk?'识别增强已就绪':[asr.text,align.text].filter(Boolean).join('；'),repairable:asr.repairable||align.repairable,preparable:asr.preparable||align.preparable},
-    {key:'sound',name:'声音分类',...split(sv,_COMP_COPY.sensevoice)},
-    {key:'video',name:'视频处理',dot:ff.installed?'ok':'err',text:ff.installed?'视频处理已就绪':'视频处理组件（FFmpeg）未安装',repairable:false,preparable:false}
+    {key:'enhance',name:'辅助识别',dot:enhanceOk?'ok':'err',text:enhanceOk?'辅助识别已就绪':[asr.text,align.text].filter(Boolean).join('。'),repairable:asr.repairable||align.repairable,preparable:asr.preparable||align.preparable},
+    {key:'sound',name:'分辨说话声',...split(sv,_COMP_COPY.sensevoice)},
+    {key:'video',name:'视频处理',dot:ff.installed?'ok':'err',text:ff.installed?'视频处理已就绪':'视频处理组件缺失',repairable:false,preparable:false}
   ];
 }
 function renderEnvStatusLine(items){
   const pill=$('envPill');
   if(!pill)return;
-  pill.innerHTML=items.map(it=>`<span class="env-status-item" id="envState${it.key}"><span class="env-dot ${it.dot}"></span>${it.name}</span>`).join('');
+  pill.innerHTML=items.map(it=>{
+    const content=`<span class="env-dot ${it.dot}"></span>${it.name}`;
+    return it.open?`<a class="env-status-item is-link" id="envState${it.key}" href="#envBanner">${content}</a>`:
+      `<span class="env-status-item" id="envState${it.key}">${content}</span>`;
+  }).join('');
   for(const it of items){
     const node=$('envState'+it.key);
-    if(node)node.title=it.detail||it.text||'';
+    if(node){
+      node.title=it.detail||it.text||'';
+      if(it.open)node.onclick=it.open;
+    }
   }
 }
 function renderEnv(d){
@@ -854,25 +888,38 @@ function renderEnv(d){
   const blocking=items.filter(it=>it.dot==='err');
   const cuda=d.cuda_component?.available?d.cuda_component:{};
   const cudaTexts={
-    enabled:'PyTorch 显卡加速已启用',
-    restart_required:'显卡组件通过检查，请重启听墨启用',
-    not_installed:'显卡组件未安装，PyTorch 使用 CPU',
-    incompatible:'显卡组件不兼容，PyTorch 使用 CPU',
-    probe_failed:'显卡组件启动检查失败，PyTorch 已回退到 CPU',
-    load_failed:'显卡组件加载失败，PyTorch 已回退到 CPU'
+    enabled:'辅助识别的显卡加速已启用',
+    restart_required:'显卡加速已通过检查，等待启用',
+    not_installed:'显卡加速组件尚未安装',
+    incompatible:'显卡组件版本不匹配或文件不完整',
+    probe_failed:'显卡加速检查没通过',
+    load_failed:'听墨没能启用显卡加速'
   };
-  const cudaProbeTimedOut=cuda.status==='probe_failed'&&typeof cuda.reason==='string'&&cuda.reason.includes('超时');
-  const cudaText=cudaProbeTimedOut
-    ?'显卡组件启动检查超时，PyTorch 已回退到 CPU':cudaTexts[cuda.status];
+  const cudaProbeFailed=cuda.status==='probe_failed';
+  const cudaText=cuda.reason||cudaTexts[cuda.status];
+  const enabling=typeof cudaEnabling!=='undefined'&&cudaEnabling;
+  const cudaOnly=blocking.length===0&&cuda.available&&cuda.status!=='enabled'&&(!_prepareFailure||_prepareFailure.cuda);
+  const canIgnore=cudaOnly&&cuda.status!=='restart_required'&&!_prepareBannerActive&&!enabling;
+  const version=canIgnore?$('versionTag')?.textContent:'';
+  const ignored=version&&localStorage.getItem(CUDA_IGNORE_KEY)===version;
   if(cuda.available){
     const failed=_prepareFailure?.cuda||['incompatible','probe_failed','load_failed'].includes(cuda.status);
-    const reason=cudaText?.includes(cuda.reason)?'':cuda.reason;
-    const detail=_prepareFailure?.cuda?_prepareFailure.message:[cudaText,reason].filter(Boolean).join('。');
-    items.push({key:'cuda',dot:cuda.status==='enabled'?'ok':failed?'err':'warn',name:'显卡组件',detail});
+    const detail=_prepareFailure?.cuda?_prepareFailure.message:cudaText;
+    const open=ignored?e=>{
+      e.preventDefault();
+      localStorage.removeItem(CUDA_IGNORE_KEY);
+      renderEnv(d);
+    }:null;
+    items.push({key:'cuda',dot:cuda.status==='enabled'?'ok':failed?'err':'warn',name:'显卡组件',detail,open});
   }
   renderEnvStatusLine(items);
+  if(!_envCheckedOnce)$('envPill').classList.add('env-first-result');
+  else $('envPill').classList.remove('env-first-result');
   $('envPill').classList.add('show');
-  if(!_prepareBannerActive)renderEnvBanner(d,blocking,cuda,cudaText,cudaProbeTimedOut);
+  if(!_prepareBannerActive&&!enabling){
+    if(ignored)$('envBanner').classList.remove('show');
+    else renderEnvBanner(d,blocking,cuda,cudaText,cudaProbeFailed,cudaOnly,version);
+  }
   _envCheckedOnce=true;
   if(typeof refreshStartupButton==='function')refreshStartupButton();
   // Fix #9: disable burn when libass missing; disable burn+mux when ffmpeg missing
@@ -888,10 +935,11 @@ function renderEnv(d){
     syncOutputModeUI();
   }
 }
-function renderEnvBanner(d,blocking,cuda,cudaText,cudaProbeTimedOut){
+function renderEnvBanner(d,blocking,cuda,cudaText,cudaProbeFailed,cudaOnly,ignoreVersion){
   const b=$('envBanner');
   const allReady=blocking.length===0;
-  if(allReady&&!cuda.action&&!cuda.reason&&cuda.status!=='restart_required'&&!_prepareFailure){
+  const failure=_prepareFailure?.cuda&&!cudaOnly?null:_prepareFailure;
+  if(allReady&&!cudaOnly&&!failure){
     b.classList.remove('show');
     return;
   }
@@ -900,25 +948,33 @@ function renderEnvBanner(d,blocking,cuda,cudaText,cudaProbeTimedOut){
   const repairable=d.model_repair?.has_downloads===true&&blocking.some(it=>it.repairable===true);
   const targets=d.model_repair?.targets||[];
   let action;
-  if(_prepareFailure){
-    action={label:'重试',run:_prepareFailure.retry};
-  }else if(cuda.action==='upgrade'){
-    action={label:'一键升级',run:()=>startPrepareNow(true)};
+  const restartRequired=cuda.status==='restart_required';
+  if(failure){
+    action={label:'重试',run:failure.retry};
+  }else if(cudaOnly){
+    action=restartRequired?{label:'重启启用',run:()=>restartCudaIfIdle(true)}:
+      {label:cuda.action==='upgrade'?'一键升级':'安装显卡组件',run:()=>startPrepareNow(true)};
   }else if(repairable&&(canPrepare||targets.length)){
     // 有受损的安装记录时走文件级修复。新增或下载了一部分的组件走补齐流程。
     const target=targets.length===1?targets[0]:undefined;
     action={label:'一键修复',run:targets.length?()=>repairFlow(target):()=>startPrepareNow()};
-  }else if(canPrepare||(allReady&&cuda.action==='prepare')){
+  }else if(canPrepare){
     action={label:'一键准备',run:()=>startPrepareNow()};
   }
+  const showLocation=action&&(!cudaOnly||!restartRequired);
+  const videoHelp=d.ffmpeg?.bundled===false?
+    '<div class="env-location">视频处理组件缺失。<details><summary>查看源码版安装方法</summary>macOS 终端运行 <code>brew install ffmpeg-full</code>。Windows 到 ffmpeg.org 下载 full build。</details></div>':
+    '<div class="env-location">视频处理组件缺失，请重新安装听墨。</div>';
   b.className='env-banner show warn';
   b.innerHTML='<div class="env-banner-row"><div class="env-banner-text grow"><strong id="envBannerTitle"></strong>'+
-    (ffmpegMissing?'<div class="env-location">缺少视频处理组件（FFmpeg），需要手动安装：macOS 终端运行 <code>brew install ffmpeg-full</code>；Windows 到 ffmpeg.org 下载 full build。</div>':'')+
-    (action?'<div class="env-location"><span id="prepareSavePath"></span> <a href="#" id="prepareDataLocation">更改位置</a></div>':'')+'</div>'+
-    (action?'<button type="button" class="btn-small" id="envBannerAction"></button>':'')+'</div>';
-  const missingTitle=cudaProbeTimedOut?'运行环境未准备好（显卡组件启动检查超时）':'运行环境未准备好';
-  $('envBannerTitle').textContent=_prepareFailure?.message||
-    (allReady?cudaText||'可准备 NVIDIA 显卡加速组件':missingTitle);
+    (ffmpegMissing?videoHelp:'')+
+    (showLocation?'<div class="env-location"><span id="prepareSavePath"></span> <a href="#" id="prepareDataLocation">更改位置</a></div>':'')+
+    (cudaOnly?'<div class="env-location">仍可生成字幕。辅助识别暂用处理器，速度可能较慢。语音识别会单独检查能否用显卡。 <a href="#" id="envBannerLogs">打开日志文件夹</a></div>':'')+'</div>'+
+    (action?'<button type="button" class="btn-small" id="envBannerAction"></button>':'')+
+    (ignoreVersion?'<button type="button" class="btn-plain" id="envBannerIgnore">忽略</button>':'')+'</div>';
+  const missingTitle='还缺少生成字幕所需的组件'+(cudaProbeFailed?'。'+cudaText:'');
+  $('envBannerTitle').textContent=failure?.message||
+    (allReady?cudaText||'可安装显卡加速组件':missingTitle);
   if(action){
     const button=$('envBannerAction');
     button.textContent=action.label;
@@ -927,9 +983,23 @@ function renderEnvBanner(d,blocking,cuda,cudaText,cudaProbeTimedOut){
       button.disabled=true;
       try{await action.run()}finally{button.disabled=false}
     };
+  }
+  if(showLocation){
     updatePrepareSavePath();
     $('prepareDataLocation').onclick=e=>{e.preventDefault();return viewDataDirectories()};
   }
+  if(ignoreVersion)$('envBannerIgnore').onclick=()=>{
+    if(_prepareBannerActive)return;
+    localStorage.setItem(CUDA_IGNORE_KEY,ignoreVersion);
+    renderEnv(d);
+  };
+  if(cudaOnly)$('envBannerLogs').onclick=async e=>{
+    e.preventDefault();
+    try{
+      const response=await fetch('/api/logs/open',{method:'POST',headers:{'X-Video-Subber-Action':'open-logs'}});
+      if(!response.ok)throw new Error();
+    }catch(e){showToast('无法打开日志文件夹，请稍后重试。')}
+  };
 }
 // ============ Backends ============
 function updateBackendLists(data){
@@ -942,13 +1012,13 @@ function updateBackendLists(data){
     sel.appendChild(o);
   });
   onPlatformChange();
-  $('apiTip').textContent=`可用平台: ${data.llm.map(b=>b.name).join(' / ')}。添加 API Key 即可启用智能翻译。`;
+  $('apiTip').textContent=`添加翻译密钥即可使用对应的平台。可用平台包括 ${data.llm.map(b=>b.name).join(' / ')}。`;
   $('apiRow').style.display='flex';
 }
 
 // ============ 两幕式场景管理 ============
 // scene-first: 只有拖拽区+链接框+开始按钮；scene-selected: 视频框+模式+模型摘要+开始；
-// scene-processing: 视频框+任务卡；scene-done: 视频框(换一个可见)+完成卡。
+// scene-processing: 锁定时只显示任务卡；scene-done: 视频框(换一个可见)+完成卡。
 function setScene(name){
   const app=document.querySelector('.app');
   ['scene-first','scene-selected','scene-processing','scene-done'].forEach(c=>app.classList.remove(c));
@@ -1133,9 +1203,12 @@ function refreshStartBtn(){
   sbtn.disabled=false;
   syncMainModelSummary();
   syncOutputModeUI();
+  if(typeof cudaEnabling!=='undefined'&&cudaEnabling){
+    sbtn.disabled=true;sbtn.textContent='正在启用显卡加速…';return;
+  }
   const mode=effectiveOutputMode();
   if(!State.videoFile&&!State.localPath&&!State.sourceUrl&&mode!=='txt'){sbtn.textContent='开始生成字幕';return}
-  const _modeLabels={burn:'开始生成并烧录',mux:'开始生成并封装字幕',srt:'开始生成字幕',txt:'开始导出纯文稿'};
+  const _modeLabels={burn:'开始生成带字幕的视频',mux:'开始生成带字幕的视频',srt:'开始生成字幕',txt:'开始导出纯文稿'};
   sbtn.textContent=_modeLabels[mode]||'开始生成字幕'
 }
 
@@ -1145,7 +1218,7 @@ $('savePathBtn').addEventListener('click',()=>{
   if(!settingsLocked)viewDataDirectories(true);
 });
 let actualOutputDirectory='', downloadDirectory='', outputDirectoryRequest=0;
-function updateSavePathDisplay(){$('savePathDisplay').textContent=actualOutputDirectory||State.settings.savePath||'成品（数据目录内）'}
+function updateSavePathDisplay(){$('savePathDisplay').textContent=actualOutputDirectory||State.settings.savePath||'默认成品文件夹'}
 function updatePrepareSavePath(){
   const path=$('prepareSavePath');
   if(path)path.textContent=downloadDirectory?'模型与组件将下载到：'+downloadDirectory:'正在读取模型与组件保存位置…';
@@ -1160,7 +1233,10 @@ async function loadActualOutputDirectory(){
     const response=await fetchWithTimeout('/api/data-directory',{cache:'no-store'},3000);
     if(!response.ok)return;
     const data=await response.json();
-    if(request===outputDirectoryRequest)showActualOutputDirectory(data);
+    if(request===outputDirectoryRequest){
+      showActualOutputDirectory(data);
+      for(const job of Object.values(activeJobs))job.refreshSummary?.();
+    }
   }catch(e){}
 }
 
@@ -1174,10 +1250,12 @@ let pendingDeleteModel=null;
 let pendingDeleteTimer=null;
 
 async function fetchModelStatus(){
+  const generation=backendPollGeneration;
   try{
     const r=await fetch('/api/models/status',{cache:'no-store'});
     if(!r.ok)return;
     const data=await r.json();
+    if(generation!==backendPollGeneration)return;
     _backendReachable=true;
     modelDownloads=data;
     // Dev simulate: ?nomodels=1 forces all models to appear as not downloaded
@@ -1188,6 +1266,7 @@ async function fetchModelStatus(){
     const p=data.prepare;
     if(p&&!_prepareBannerActive){
       if(p.running||p.repair?.repairing){
+        renderPrepareBanner(p);
         pollPrepareUntilDone(null,p.repair?.repairing?'repair':'prepare',p.cuda_queued===true);
       }else if(!_prepareFailure){
         _prepareFailure=prepareFailureFromStatus(p,p.repair?.error?'repair':'prepare');
@@ -1199,12 +1278,12 @@ async function fetchModelStatus(){
   }catch(e){}
 }
 function formatModelStatusText(md){
-  if(!_backendReachable)return '无法连接后端，状态未知';
+  if(!_backendReachable)return '暂时连不上处理服务，无法确认模型状态';
   if(!md||(!md.downloaded&&!md.downloading&&!md.stopping))return '未下载，点击圆点下载';
   if(md.stopping)return '正在停止下载，已下载的临时文件会保留';
   if(md.downloading)return md.speed_text?`正在下载，${md.speed_text}`:'正在下载，等待网络';
   if(md.managed)return '已下载，可在本应用内删除';
-  return '可使用，但来自共享缓存，不能在这里删除';
+  return '这份模型保存在其他位置，可以使用。';
 }
 function buildModelSlider(){
   if(!MODELS.includes(State.settings.model))State.settings.model=DEFAULT_MODEL;
@@ -1344,7 +1423,7 @@ async function deleteModel(modelId){
     const r=await fetch('/api/models/'+modelId,{method:'DELETE'});
     const data=await r.json().catch(()=>({}));
     if(!r.ok||data.error){
-      if((data.error||'').includes('占用'))showModelOccupiedModal();
+      if(data.error_code==='model_in_use')showModelOccupiedModal(data.error);
       else showToast(data.error||'删除模型失败');
       return
     }
@@ -1506,7 +1585,7 @@ function _pickBestModel(models){
 // ── D-1 C6 / A8：拉模型失败要说原因，提示不许卡在「正在识别…」 ──
 let _modelReqSeq=0;
 function modelFetchHint(platform,error){
-  if(/(?:http_|\b)401\b/.test(String(error||'')))return 'Key 不对或已过期，可以手动填写模型名';
+  if(/(?:http_|\b)401\b/.test(String(error||'')))return '平台未接受这把密钥，请检查后再试';
   if(/(?:http_|\b)403\b/.test(String(error||'')))return '没有权限读取此账户的型号名单，可以手动填写模型名';
   return '没查到可用模型，请手动填写模型名';
 }
@@ -1520,10 +1599,11 @@ function _clearLoadingHint(reqId){
 // ── D-1 C1 / C2：门口测试（设置里填 Key / 换平台 / 换模型时自动测；点「开始」时先测再锁设置） ──
 const GATE_G='#1D9E75',GATE_A='#BA7517';
 function gateReasonText(kind){
-  return ({connection:'连不上，可能没开代理',timeout:'连不上，可能没开代理',auth:'Key 不对或已过期',
+  const network='暂时连不上翻译平台，请检查网络后重试';
+  return ({connection:network,timeout:network,auth:'平台未接受这把密钥，请检查后再试',
     insufficient_balance:'余额不足，请先充值',rate_limit:'平台太忙，请稍后重新检测',
     service_error:'平台服务器出错，请稍后重新检测',request_rejected:'平台拒绝了本次检测请求',
-    model_retired:'已保存的型号已停用，请到设置里重新选择',no_key:'请先填写 API Key',unknown:'检测失败，详细原因已写入日志'})[kind]||'检测失败，请稍后重新检测';
+    model_retired:'已保存的型号已停用，请到设置里重新选择',no_key:'请先填写翻译密钥',unknown:'检测失败，详细原因已写入日志'})[kind]||'检测失败，请稍后重新检测';
 }
 function gateMark(el,state){
   if(!el)return;
@@ -1619,7 +1699,7 @@ async function runKeyGate(){
     if(tok!==_keyGateTok)return;
     why.className='key-gate-why d1-fade';why.textContent='';
     const reason=document.createElement('span');reason.style.color=GATE_A;
-    reason.textContent=res.translate_only?'这个平台目前只能用于翻译，AI 断句和润色暂不支持':gateReasonText(res.kind);
+    reason.textContent=res.translate_only?'这个平台可以翻译，字幕会用听墨自带的方式分句。':gateReasonText(res.kind);
     why.appendChild(reason);
     if(!res.translate_only){
       why.appendChild(document.createTextNode(' · '));
@@ -1649,8 +1729,8 @@ function openGatePanel(message,actions,panel){
 }
 function askTranslateOnly(platform,panel){
   return new Promise(resolve=>{
-    openGatePanel(`${platform||'这个平台'} 目前只能用于翻译，AI 断句和润色暂不支持`,[
-      {text:'继续（只用 AI 翻译）',primary:true,onclick:()=>{closeGatePanel(panel);resolve({aiTranslateOnly:true})}},
+    openGatePanel(`${platform||'这个平台'}可以翻译，字幕会用听墨自带的方式分句。`,[
+      {text:'继续翻译',primary:true,onclick:()=>{closeGatePanel(panel);resolve({aiTranslateOnly:true})}},
       {text:'换平台',onclick:()=>{closeGatePanel(panel);openSettingsDrawer('api');resolve(null)}},
     ],panel);
   });
@@ -1983,7 +2063,8 @@ function saveConfig(){
   // localStorage: strip key values, save metadata only
   const safeCfg={...cfg,apiKeys:(cfg.apiKeys||[]).map(k=>({platform:k.platform,name:k.name,model:k.model,api_endpoint:k.api_endpoint}))};
   localStorage.setItem('video-subber-config',JSON.stringify(safeCfg));
-  if(startupSettingsBaseline||startupPhase==='starting'||startupPhase==='failed'){
+  if(startupSettingsBaseline||startupPhase==='starting'||startupPhase==='failed'||
+     (typeof cudaEnabling!=='undefined'&&cudaEnabling&&!desktopPort)){
     configNeedsSave=true;
     return Promise.resolve(false);
   }
@@ -2034,7 +2115,12 @@ async function loadConfig(){
 }
 
 // ============ Job ============
-function mergeableJobSettings(config){const blocked=new Set(['source_url','source_dir','video_filename','video_path','force','local_path','apiKeys','contextAware']);return Object.fromEntries(Object.entries(config||{}).filter(([key])=>!blocked.has(key)))}
+function mergeableJobSettings(config){
+  const blocked=new Set(['source_url','source_dir','video_filename','video_path','force','local_path','apiKeys','contextAware']);
+  // 恢复任务时保留用户另选的成品位置，旧任务自己的位置仍在任务记录里。
+  if(typeof _savePathChangedForResume!=='undefined'&&_savePathChangedForResume)blocked.add('savePath');
+  return Object.fromEntries(Object.entries(config||{}).filter(([key])=>!blocked.has(key)));
+}
 async function readJobResponse(response){
   if(response.status===404)return {kind:'missing'};
   if(!response.ok)return {kind:'temporary'};
@@ -2054,7 +2140,7 @@ function taskStateView(state,details={}){
     translation_summary:quality.translation_summary,sound_reference:quality.sound_reference,
     transcription_shortfall:quality.transcription_shortfall,export_layout_notice:quality.export_layout_notice===true,
     segment_count:counts.total,success_count:counts.succeeded,failed_count:counts.failed,
-    ...(details||{})};
+    ...(details||{}),error_actions:actions.error_actions};
 }
 function applyTaskDetails(jid,state,details){
   const job=activeJobs[jid];if(!job||!state)return;
@@ -2089,7 +2175,7 @@ function reconnectJobs(){
   if(!ids.length)return;
   let firstReconnect=true;
   const reconnectOne=jid=>{
-    fetch('/api/jobs/'+jid).then(readJobResponse).then(result=>{
+    fetch('/api/jobs/'+jid,{headers:{'X-Video-Subber-Action':'job-output-directory'}}).then(readJobResponse).then(result=>{
       // 等待开机查询时，用户可能已经从提交入口接管、完成或关闭了这张卡。
       if(document.getElementById('card-'+jid)||!readActiveJobIds().includes(jid))return;
       // 自审④：重开软件时后台已没有这个任务（如没下载完的链接半成品，启动时已删）→ 悄悄划掉编号，不弹卡
@@ -2101,7 +2187,10 @@ function reconnectJobs(){
       const mayShow=!$('vbSub')?.videoChoice;
       if(firstReconnect&&mayShow&&details.config&&!nameWarning&&(typeof startupSettingsEdited==='undefined'||!startupSettingsEdited)){State.settings={...State.settings,...mergeableJobSettings(details.config)};syncUI();firstReconnect=false}
       const filename=details.video_filename||(view.resume_action==='download'?'在线视频':'恢复中…');
-      if(state.status==='running'||state.status==='queued'){addJobCard(jid,filename);activeJobs[jid].config={...(details.config||{})};if(!settingsLocked){lockUI(mayShow);settingsLocked=true}
+      if(state.status==='running'||state.status==='queued'){
+        addJobCard(jid,filename,details.config||{});
+        activeJobs[jid].outputDirectory=details.output_directory;
+        if(!settingsLocked){lockUI(mayShow);settingsLocked=true}
         if(mayShow){showVideoBox(filename,'处理中',jid);setScene('processing')}
         applyTaskState(jid,state);connectCard(jid)}
       else if(state.status==='done'){addJobCard(jid,filename);activeJobs[jid].config={...(details.config||{})};markRestoredCard(jid,'done');renderCardDone(jid,view);showTranscriptionShortfall(view,true,jid);if(nameWarning||view.export_layout_notice){addActiveJobIds([jid]);delete activeJobs[jid]}else removeActiveJobId(jid)}
@@ -2126,7 +2215,11 @@ function fetchWithTimeout(url,options={},timeoutMs=6000){
   return fetch(url,{...options,signal:controller.signal}).finally(()=>clearTimeout(timer));
 }
 
-function setInfoModal(title,body,actions){
+function openInfoModal(hideDismiss=false){
+  const dismiss=$('infoModalDismiss');if(dismiss)dismiss.hidden=hideDismiss;
+  $('infoModalOverlay').classList.add('active');
+}
+function setInfoModal(title,body,actions,hideDismiss=false){
   $('infoModalTitle').textContent=title;
   $('infoModalBody').textContent=body;
   const box=$('infoModalActions');box.innerHTML='';
@@ -2138,22 +2231,34 @@ function setInfoModal(title,body,actions){
 	    b.addEventListener('click',()=>{if(a.close!==false)closeInfoModal();if(a.onClick)a.onClick()});
 	    box.appendChild(b);
 	  });
-  $('infoModalOverlay').classList.add('active');
+  openInfoModal(hideDismiss);
 }
-function closeInfoModal(){$('infoModalOverlay').classList.remove('active');if(_partialPromptCurrent)_partialPromptCurrent=null;showNextPartialPrompt()}
-function showModelOccupiedModal(){
-  setInfoModal('模型文件正在被占用','暂时删不了这个模型。请关闭正在处理的任务，或重启 App 后再试。',[
+function closeInfoModal(){
+  $('infoModalOverlay').classList.remove('active');
+  const dismiss=$('infoModalDismiss');if(dismiss)dismiss.hidden=false;
+  _partialPromptCurrent=null;
+  showNextPartialPrompt();
+}
+function showModelOccupiedModal(message){
+  setInfoModal('模型暂时无法删除',message,[
     {label:'知道了',primary:true}
   ]);
 }
 function openPrepareModal(){
-  setInfoModal('需要先准备运行环境','第一次使用需要下载语音识别模型、识别增强组件和声音分类模型。准备的同时，你可以先把视频拖进来。',[
+  const video=latestEnvStatus?.ffmpeg;
+  if(video?.installed===false){
+    setInfoModal('视频处理组件缺失',video.bundled===false?'请到首页顶部查看安装方法。':'请重新安装听墨。',[
+      {label:'知道了',primary:true}
+    ]);
+    return;
+  }
+  setInfoModal('还缺少生成字幕所需的组件','第一次使用需要下载生成字幕所需的文件。下载时，你可以先选择视频。',[
     {label:'一键准备',primary:true,onClick:startPrepareNow},
     {label:'取消'}
   ]);
 }
 function openRuntimeBlockedModal(){
-  setInfoModal('语音识别运行环境不可用','语音识别模型已经下载，但当前启动方式无法访问 Metal/运行环境，无法开始转录。请用普通桌面或 Tauri 环境重新启动后再试。',[
+  setInfoModal('语音识别暂不可用','语音识别组件暂时无法运行，请关闭并重新打开听墨。',[
     {label:'知道了',primary:true}
   ]);
 }
@@ -2174,18 +2279,18 @@ async function viewDataDirectories(showOutput=false){
     showActualOutputDirectory(data);
     const lines=[
       '模型与组件  '+data.models,
-      '任务缓存  '+data.jobs
+      '任务文件  '+data.jobs
     ];
     if(showOutput)lines.push('成品  '+data.output);
     if(data.cuda)lines.push('显卡组件  '+data.cuda);
-    if(data.previous?.length)lines.push('仍读取旧数据  '+data.previous.join('、'));
+    if(data.previous?.length)lines.push('仍可使用以前保存的模型和任务  '+data.previous.join('、'));
     if(data.warning)lines.push(data.warning);
     if(data.error)lines.push(data.error);
-    const actions=[{label:'更改数据根目录',onClick:()=>chooseDataDirectory(data.root,showOutput)}];
+    const actions=[{label:'更改模型和任务文件的位置',onClick:()=>chooseDataDirectory(data.root,showOutput)}];
     if(showOutput)actions.push({label:'更改成品位置',onClick:()=>chooseDataDirectory(data.output,true,true)});
     actions.push({label:'关闭'});
-    setInfoModal('数据目录',lines.join('\n'),actions);
-  }catch(e){showToast('无法读取数据目录，请稍后重试')}
+    setInfoModal(showOutput?'保存位置':'模型和任务文件的位置',lines.join('\n'),actions);
+  }catch(e){showToast('暂时无法查看保存位置，请稍后重试')}
 }
 async function chooseDataDirectory(current,showOutput,outputOnly=false){
   const change=async root=>{
@@ -2219,16 +2324,16 @@ async function chooseDataDirectory(current,showOutput,outputOnly=false){
         body:JSON.stringify({root})
       });
       const result=await response.json();
-      if(!response.ok){showToast(result.error||'无法更改数据目录');viewDataDirectories(showOutput);return}
+      if(!response.ok){showToast(result.error||'无法更改模型和任务文件的位置');viewDataDirectories(showOutput);return}
       outputDirectoryRequest++;
       showActualOutputDirectory(result);
       await reloadEnv();
       fetchModelStatus();
       viewDataDirectories(showOutput);
-    }catch(e){showToast('无法更改数据目录，请稍后重试')}
+    }catch(e){showToast('无法更改保存位置，请稍后重试')}
   };
   const input=document.createElement('input');
-  input.type='text';input.value=current;input.setAttribute('aria-label',outputOnly?'成品位置':'数据根目录');
+  input.type='text';input.value=current;input.setAttribute('aria-label',outputOnly?'成品位置':'模型和任务文件的位置');
   input.style.width='100%';
   const actions=[{label:'保存',primary:true,onClick:()=>change(input.value.trim())}];
   if(desktopInvoke)actions.push({label:'选择文件夹',onClick:async()=>{
@@ -2239,8 +2344,8 @@ async function chooseDataDirectory(current,showOutput,outputOnly=false){
     viewDataDirectories(showOutput);
   }});
   actions.push({label:'取消',onClick:()=>viewDataDirectories(showOutput)});
-  setInfoModal(outputOnly?'更改成品位置':'更改数据根目录',
-    outputOnly?'请选择父文件夹，听墨会在其中使用专用的「听墨成品」文件夹。清空路径可恢复默认位置。':'输入新目录的绝对路径。旧任务和已下载模型仍可使用。',
+  setInfoModal(outputOnly?'更改成品位置':'更改模型和任务文件的位置',
+    outputOnly?'选择一个文件夹，听墨会在里面建「听墨成品」。此前由听墨创建的成品文件夹可以继续使用。清空路径可恢复默认位置。':'输入完整文件夹路径。以前保存的任务和模型仍可使用。',
     actions);
   $('infoModalBody').appendChild(input);
   input.focus();
@@ -2251,7 +2356,8 @@ function showPrepareFailure(message,retry,cuda=false){
 }
 async function startPrepareNow(cudaOnly=false){
   if(_prepareBannerActive)return;
-  const failureTitle=cudaOnly?'显卡组件安装失败':'运行环境准备失败';
+  if(cudaOnly)localStorage.removeItem(CUDA_IGNORE_KEY);
+  const failureTitle=cudaOnly?'显卡组件安装失败':'字幕组件准备失败';
   const retry=()=>startPrepareNow(cudaOnly);
   try{
     await _configSavePromise;
@@ -2263,8 +2369,11 @@ async function startPrepareNow(cudaOnly=false){
       return;
     }
     _prepareFailure=null;
-    if(result.running)pollPrepareUntilDone(null,'prepare',result.queued?.includes('cuda_runtime'));
-    else await reloadEnv();
+    if(result.running){
+      const installingCuda=result.queued?.includes('cuda_runtime');
+      if(installingCuda)renderPrepareBanner({running:true,cuda_only:true});
+      pollPrepareUntilDone(null,'prepare',installingCuda);
+    }else await reloadEnv();
   }catch(e){showPrepareFailure(failureTitle+'：无法连接本机后台，请重试。',retry,cudaOnly)}
 }
 // B2: 一键修复入口。target 缺省时后端自己定位坏项；多个坏项时给候选让用户选。
@@ -2311,9 +2420,22 @@ function renderPrepareBanner(p){
       `<div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div>`;
     return;
   }
+  if(p.cuda_only||p.cuda_phase){
+    const measured=p.cuda_phase==='download'||p.cuda_phase==='extract';
+    const percent=Math.min(100,Math.max(0,Number(p.percent)||0));
+    const reused=p.cuda_reused_wheel&&p.cuda_phase!=='reuse';
+    b.innerHTML='<div class="env-banner-row"><div class="grow"><strong id="cudaPrepareMessage"></strong>'+
+      (measured?` ${percent}%`:'')+
+      (reused?'<div class="env-location">已找到之前下载好的安装包，跳过下载</div>':'')+
+      '</div><button class="btn-plain" onclick="stopPrepareNow()">停止</button></div>'+
+      (measured?`<div class="progress-bar"><div class="progress-fill" style="width:${percent}%"></div></div>`:
+        '<div class="progress-bar"><div class="progress-fill indeterminate"></div></div>');
+    $('cudaPrepareMessage').textContent=p.speed_text||'正在准备显卡组件';
+    return;
+  }
   const item=p.current_item?`${p.current_item}（${p.item_index}/${p.total}）`:'';
   const speed=p.speed_text?` · ${p.speed_text}`:'';
-  b.innerHTML=`<div class="env-banner-row"><span class="grow"><strong>正在准备运行环境</strong> ${item} ${p.percent||0}%${speed} · 总进度 ${p.overall_percent||0}%</span>`+
+  b.innerHTML=`<div class="env-banner-row"><span class="grow"><strong>正在准备字幕组件</strong> ${item} ${p.percent||0}%${speed} · 总进度 ${p.overall_percent||0}%</span>`+
     '<button class="btn-plain" onclick="stopPrepareNow()">停止</button>'+
     `</div><div class="progress-bar"><div class="progress-fill" style="width:${p.overall_percent||0}%"></div></div>`;
 }
@@ -2331,11 +2453,15 @@ function pollPrepareUntilDone(onReady,source,includesCuda=false){
       const p=d.prepare||{};
       renderPrepareBanner(p);
       if(p.running||(p.repair&&p.repair.repairing)){setTimeout(check,1000);return}
+      modelDownloads=d;
       _prepareFailure=prepareFailureFromStatus(p,source,onReady);
       if(_prepareFailure&&latestEnvStatus)renderEnv(latestEnvStatus);
       const cuda=p.models?.cuda_runtime;
-      if(source==='prepare'&&includesCuda&&cuda?.ready&&!_prepareFailure){
-        setInfoModal('显卡组件已就绪','重新打开听墨后启用显卡加速。',[{label:'知道了',primary:true}]);
+      if(source==='prepare'&&includesCuda&&cuda?.status==='restart_required'&&!_prepareFailure){
+        if(latestEnvStatus)renderEnv({...latestEnvStatus,cuda_component:{
+          ...latestEnvStatus.cuda_component, available:true, ready:true, status:'restart_required', action:null, reason:null,
+        }});
+        if(desktopInvoke&&await restartCudaIfIdle())return;
       }
       await reloadEnv();fetchModelStatus();
       if(onReady&&source==='repair'&&p.repair?.ready&&!_prepareFailure)onReady();
@@ -2424,9 +2550,9 @@ function isOriginalModelReady(config){
 }
 function showRecoveryModelMissingModal(job,filename){
   const original=(job.config&&job.config.model)||DEFAULT_MODEL;
-  setInfoModal('之前使用的模型已经不存在','这个任务之前使用的语音识别模型已经被删除或损坏。请重新下载原模型后重新跑，或换一个当前可用模型重新跑。',[
+  setInfoModal('之前使用的模型已不可用','可以重新下载原模型，或换个模型重新识别。',[
     {label:'重新下载原模型',primary:true,onClick:()=>{State.settings.model=original;saveConfig();buildModelSlider();startPrepareNow()}},
-    {label:'换模型重新跑',onClick:()=>{State.doneJobConfig={...(job.config||{})};showToast('已切换为当前模型，请重新提交任务')}},
+    {label:'换个模型重新识别',onClick:()=>{State.doneJobConfig={...(job.config||{})};showToast('已切换为当前模型，请重新提交任务')}},
     {label:'取消'}
   ]);
 }
@@ -2491,6 +2617,7 @@ connectCard(d.job_id)
 }
 
 async function startJob(){
+  if(typeof cudaRestartChecking!=='undefined'&&(cudaRestartChecking||cudaEnabling))return;
   if (typeof licenseBlocked !== 'undefined' && licenseBlocked) {
     showLicenseModal();
     return;
@@ -2501,7 +2628,7 @@ async function startJob(){
   }
   if(envNeedsPrepare()){
     openPrepareModal();
-    if(!State.videoFile&&!State.localPath&&!State.sourceUrl)showToast('准备环境后，请先拖入视频，或粘贴视频链接');
+    if(!State.videoFile&&!State.localPath&&!State.sourceUrl)showToast('可以先选择视频，或粘贴视频链接。');
     return;
   }
   if(!State.videoFile&&!State.localPath&&!State.sourceUrl){
@@ -2521,6 +2648,13 @@ async function startJob(){
   delete runSettings.apiKeys;  // P512：Key 由后台从设置文件读
   const gateCfg=await startGate(sbtn);
   if(desktopClosing)return;
+  if(typeof cudaRestartChecking!=='undefined'&&(cudaRestartChecking||cudaEnabling)){
+    if(box.videoChoice===choice){
+      if(cudaEnabling)refreshStartupButton();
+      else refreshStartBtn();
+    }
+    return;
+  }
   if(!gateCfg||box.videoChoice!==choice){
     if(!gateCfg&&box.videoChoice===choice&&choice.unlockAfterCancel)checkAllDone()
     delete choice.unlockAfterCancel;return
@@ -2609,7 +2743,7 @@ async function startJob(){
 sbtn.addEventListener('click',()=>{
   if(startupPhase==='ready')return startJob();
   if(startupPhase==='failed')return showBackendFailure();
-  showToast(startupPhase==='checking'?'后台正在做检测，请稍等。':'后台正在启动服务，请稍等。');
+  showToast(startupPhase==='checking'?'正在检查字幕功能，请稍等。':'听墨正在启动，可以先选视频。');
 });
 
 function resetAllJobs(){Object.keys(activeJobs).forEach(jid=>cancelCard(jid));settingsLocked=false;unlockUI();refreshStartBtn()}
@@ -2620,6 +2754,7 @@ function lockUI(disableStart=true){
   // 就自动被锁，不会漏。收口点③：mainTierToggle 在主界面不在 .acc-body，任务刚提交、
   // 画面还没切到 scene-processing 时仍可见可点 → 抽屉外额外锁这一个小名单。
   document.querySelectorAll('#accDrawer .acc-body').forEach(el=>el.classList.add('disabled-ctl'));
+  document.querySelector('.app')?.classList.add('scene-locked');
   ['mainTierToggle'].forEach(id=>{const el=document.getElementById(id);if(el)el.classList.add('disabled-ctl')});
   const drawerBanner=document.getElementById('drawerLockBanner');if(drawerBanner)drawerBanner.style.display='block';
   if(disableStart)sbtn.disabled=true;
@@ -2633,6 +2768,7 @@ function lockUI(disableStart=true){
   }
 }
 function unlockUI(){
+  document.querySelector('.app')?.classList.remove('scene-locked');
   document.querySelectorAll('.disabled-ctl').forEach(el=>el.classList.remove('disabled-ctl'));
   document.querySelectorAll('.locked-dz').forEach(el=>el.classList.remove('locked-dz'));
   const drawerBanner=document.getElementById('drawerLockBanner');if(drawerBanner)drawerBanner.style.display='none';
@@ -2671,21 +2807,30 @@ function syncUI(){
 // ── Multi-job ──
 const activeJobs={};
 let settingsLocked=false;
-function formatJobProgressText(stage,message,detail){
-  const raw=message||'';
-  let text=raw;
-  if(stage==='download')text=raw||'正在下载视频';
-  else if(stage==='extract')text=raw||'正在分析视频';
-  else if(stage==='transcribe'){
-    if(raw.includes('字幕润色'))text=raw.replace('字幕润色中','正在检查转录结果');
-    else if(raw.includes('正在启动语音识别'))text='正在准备语音识别模型，请稍等';
-    else text=raw||'正在识别语音';
+function formatJobProgressText({phase,substage,display_message,activity,output_mode,percent}){
+  const labels={
+    download:'正在下载视频',extract:'正在分析视频',transcribe:'正在识别语音',
+    translate:'正在翻译字幕',subtitle:'正在生成字幕文件'
+  };
+  let text;
+  if(phase==='burn'){
+    if(percent===100)return '处理完成';
+    text=substage==='video_ready'?'带字幕的视频已生成':'正在生成带字幕的视频';
+    if(output_mode==='burn')text+='（字幕固定在画面上）';
+    if(output_mode==='mux')text+='（字幕可在播放器里开关）';
+  }else if(phase==='transcribe'){
+    const steps={
+      preparing_recognition:'正在准备语音识别模型，请稍等',
+      recognizing_speech:'正在识别语音',
+      analyzing_sound:'正在分辨说话声和其他声音',
+      completed:'语音识别完成',
+      checking_speech_timing:'正在校准人声时间',
+      checking_subtitles:'正在检查字幕文字'
+    };
+    text=steps[substage];
   }
-  else if(stage==='translate')text=raw||'正在翻译字幕';
-  else if(stage==='subtitle')text=raw||'正在生成字幕文件';
-  else if(stage==='burn')text=raw==='完成'?raw:(raw&&raw.includes('封装')?raw:'正在封装视频');
-  else text=raw||stage||'处理中…';
-  return detail?`${text} (${detail})`:text;
+  text=text||display_message||labels[phase]||'处理中…';
+  return activity?`${text}（${activity}）`:text;
 }
 function formatJobErrorText(message){
   const raw=message||'处理失败';
@@ -2701,22 +2846,43 @@ function hasUserAdvice(raw){
   return ['请检查','请清理','请先','请查看','请关闭','请稍等','请切换','请重新','请提供','请确认','请尝试'].some(k=>raw.includes(k));
 }
 const _MILESTONES=['准备视频','识别语音','检查字幕','翻译','生成文件'];
+function jobConfigSummary(config,filename,state){
+  const requested=normalizeJobOutputMode(config);
+  const mode=state?.output_mode||(fileKind(filename)==='audio'&&['burn','mux'].includes(requested)?'srt':requested);
+  const output={
+    burn:'字幕固定在画面上',mux:'字幕可在播放器里开关',
+    srt:'仅保存字幕文件（.srt）',txt:'保存纯文稿'
+  }[mode]||'仅保存字幕文件（.srt）';
+  const tier=config.transcriptionTier==='precise'?'精确模式':'标准模式';
+  const saved=typeof config.savePath==='string'?config.savePath.trim():'';
+  const root=downloadDirectory;
+  const separator=root.includes('\\')?'\\':'/';
+  const defaultFolder=root?root.replace(/[\\/]+$/,'')+separator+'成品':'成品文件夹';
+  const folder=state?.output_directory||(saved&&saved!=='~/Downloads/TingMo'?saved:defaultFolder);
+  return `${tier} · ${output} · 成品将保存到 ${folder}`;
+}
 function addJobCard(jid,filename,config=State.settings){
   if(activeJobs[jid])return;
   const safeName=String(filename??'');
   const card=document.createElement('div');card.className='job-card';card.id='card-'+jid;
   card.innerHTML=
-    `<div class="job-card-header"><span class="job-card-name"></span><button class="job-card-close" onclick="cancelCard('${jid}')">×</button></div>`+
+    '<div class="job-card-body">'+
+    `<div class="job-card-header"><span class="job-card-name"></span><button class="job-card-close" title="删除任务" aria-label="删除任务" onclick="cancelCard('${jid}')">×</button></div>`+
+    `<div class="job-card-meta" id="meta-${jid}"></div>`+
     `<div class="progress-bar"><div class="progress-fill" id="fill-${jid}"></div></div>`+
     `<div class="milestones" id="ms-${jid}">`+
       _MILESTONES.map(m=>`<div class="milestone"><div class="milestone-dot"></div><span>${m}</span></div>`).join('')+
     `</div>`+
-    `<div class="job-card-status-row"><div class="job-card-step" id="step-${jid}">排队中…</div><div class="job-card-percent" id="pct-${jid}">0%</div><button class="job-card-stop" id="stop-${jid}" onclick="cancelCard('${jid}')">停止任务</button></div>`+
+    `<div class="job-card-status-row"><div class="job-card-step" id="step-${jid}">排队中…</div><div class="job-card-percent" id="pct-${jid}">0%</div><button class="job-card-stop" id="stop-${jid}" onclick="cancelCard('${jid}')">删除任务</button></div>`+
+    `<p class="job-card-wait" id="wait-${jid}" hidden></p>`+
     `<div class="job-card-quality" id="quality-${jid}"></div>`+
     `<div class="job-card-result" id="result-${jid}"></div>`+
-    `<div class="job-card-error" id="err-${jid}"></div>`;
+    `<div class="job-card-error" id="err-${jid}"></div>`+
+    '</div><p class="job-card-note">处理期间可随时关闭听墨，下次打开可从已保存进度继续</p>';
   const nameEl=card.querySelector?.('.job-card-name');
   if(nameEl)nameEl.textContent=safeName;
+  const summary=card.querySelector?.('.job-card-meta');
+  if(summary)summary.textContent=jobConfigSummary(config,safeName);
   $('jobCards').appendChild(card);
   activeJobs[jid]={ws:null,pollTimer:null,filename:safeName,config:{...config}};
 }
@@ -2738,22 +2904,25 @@ function applyWorkflowProgress(jid,workflowProgress,runId){
   if(fill)fill.style.width=pct+'%';
   if(pctEl)pctEl.textContent=pct+'%';
 }
-function setJobProgress(jid,percent,stage,message,detail){
-  const runId=arguments[5];
+function setJobProgress(jid,state){
+  const {phase,percent,run_id,substage}=state;
   const pct=normalizeJobPercent(percent);
-  const fill=$('fill-'+jid);const step=$('step-'+jid);const pctEl=$('pct-'+jid);
-  applyWorkflowProgress(jid,percent,runId);
-  if(fill){fill.style.background='';fill.classList.add('working')}
-  if(step){step.textContent=formatJobProgressText(stage,message,detail);step.style.color=''}
-  updateMilestones(jid,stage,message);
-  if(stage==='transcribe'&&pct>=10&&pct<35){if(fill)fill.classList.add('working')}else{if(fill)fill.classList.remove('working')}
+  const fill=$('fill-'+jid),step=$('step-'+jid);
+  applyWorkflowProgress(jid,percent,run_id);
+  if(fill){
+    fill.style.background='';
+    fill.classList.toggle('working',phase==='transcribe'&&pct>=10&&pct<35);
+  }
+  if(step){step.textContent=formatJobProgressText(state);step.style.color=''}
+  updateMilestones(jid,phase,substage,pct);
 }
 // 进度条下的里程碑圆点：走到哪个亮哪个，完成的变绿
-function updateMilestones(jid,stage,message){
+function updateMilestones(jid,stage,substage,percent){
   const box=$('ms-'+jid);if(!box)return;
   let idx=({download:0,extract:0,transcribe:1,translate:3,subtitle:4,burn:4})[stage];
   if(idx===undefined)return;
-  if(stage==='transcribe'&&message&&(message.includes('检查')||message.includes('润色')))idx=2;
+  // 实时识别到 32%，从 33% 开始检查人声时间和字幕文字。
+  if(stage==='transcribe'&&(percent>=33||['checking_speech_timing','checking_subtitles'].includes(substage)))idx=2;
   box.querySelectorAll('.milestone').forEach((el,i)=>{
     el.classList.remove('failed');
     el.classList.toggle('done',i<idx);
@@ -2765,17 +2934,19 @@ function finishMilestones(jid){
   box.querySelectorAll('.milestone').forEach(el=>{el.classList.add('done');el.classList.remove('active')});
 }
 function hideMilestones(jid){const box=$('ms-'+jid);if(box)box.style.display='none'}
-// 错误提示里出现「一键准备/一键修复」时给可点的按钮，别让文案指路却没有路
-function renderErrorActions(errEl,text){
-  if(!errEl||!text)return;
+function renderErrorActions(errEl,msg){
+  if(!errEl)return;
   errEl.querySelectorAll('.job-error-action').forEach(b=>b.remove());
-  if(text.includes('一键准备')){
-    const b=document.createElement('button');b.className='job-error-action';b.textContent='一键准备';
-    b.addEventListener('click',()=>openPrepareModal());errEl.appendChild(b);
-  }
-  if(text.includes('一键修复')){
-    const b=document.createElement('button');b.className='job-error-action';b.textContent='一键修复';
-    b.addEventListener('click',()=>openRepairModal());errEl.appendChild(b);
+  const actions=msg.error_actions;
+  if(!Array.isArray(actions))return;
+  for(const [action,label,handler] of [
+    ['prepare','一键准备',()=>openPrepareModal()],
+    ['repair','一键修复',()=>openRepairModal()]
+  ]){
+    if(!actions.includes(action))continue;
+    const button=document.createElement('button');
+    button.className='job-error-action';button.textContent=label;
+    button.addEventListener('click',handler);errEl.appendChild(button);
   }
 }
 function terminalJobReason(message){
@@ -2785,7 +2956,7 @@ function terminalVideoSubtitle(message){
   return terminalJobReason(message)==='interrupted'?'任务已中断':'处理失败';
 }
 function errorStageText(stage,failureKind){
-  if(failureKind==='no_key')return '等待填写翻译 API Key';
+  if(failureKind==='no_key')return '等待填写翻译密钥';
   if(failureKind==='url_download_failed')return '画面下载失败';
   if(failureKind==='url_audio_missing'||failureKind==='url_audio_ambiguous')return '音频下载失败';
   const stageLabel={download:'下载视频',extract:'分析视频',transcribe:'识别语音',translate:'翻译字幕',subtitle:'生成字幕文件',burn:'生成带字幕的视频'}[stage]||'处理任务';
@@ -2829,6 +3000,9 @@ function renderOutputFolder(jid,msg){
 }
 function aiUnusedText(notes){
   if(!Array.isArray(notes)||!notes.length)return '';
+  if(notes.some(note=>note?.step==='breaks_and_refine'&&note.reason==='platform_unsupported')){
+    return '这次字幕由听墨分句，平台只负责翻译';
+  }
   const STEP={breaks:'AI 断句',refine:'AI 润色',breaks_and_refine:'AI 断句和润色'};
   const WHY={format:'AI 回复格式有误',validation:'识别结果校验未通过',model_capacity:'型号输入容量太小'};
   const parts=notes.filter(note=>note&&STEP[note.step]).map(note=>
@@ -2844,26 +3018,21 @@ function renderTranslationSummary(jid,msg){
   // 而这一行跟着卡片走，卡片在它就在。全局栏醒目提示 + 卡内持久记录，两处都要。
   const shortfall=msg&&msg.transcription_shortfall;
   if(shortfall&&shortfall.message&&shortfall.message!==msg.message)lines.push(shortfall.message);
-  if(msg&&msg.export_layout_notice)lines.push('仅按逐句记录保存，原逐屏排版及部分显示时长无法还原');
+  if(msg&&msg.export_layout_notice)lines.push('字幕已保存，换行和显示时长可能与此前不同');
   // 没有翻译记录就**不写这一行**——用户不需要知道我们不知道什么。
   // 注意：只跳过翻译档位这一段，不能提前 return——这个函数后面还渲染
   //    声音参考，掐掉它等于静默交付。
   if(summary){
     const apiSuccess=summary.api_success_count,apiTotal=summary.api_total_count;
     const countsValid=typeof apiSuccess==='number'&&typeof apiTotal==='number'&&Number.isFinite(apiSuccess)&&Number.isFinite(apiTotal)&&apiSuccess>=0&&apiTotal>=0;
-    // 升级前的旧任务可能记着已删的档位，不认识的档位不写这一行，免得说错。
-    if(summary.requested_tier==='api_context')lines.push('API 上下文专业翻译');
-    else if(summary.requested_tier==='api_segment')lines.push('API 逐段翻译');
-    if(countsValid)lines.push(`本轮 API 成功 ${apiSuccess}/${apiTotal}`);
+    if(countsValid)lines.push(`本轮译好了 ${apiSuccess} 句`);
     // D-1 A5：付费模式格式修不好的句子保留原文。
     const kept=Number(summary.kept_original_count);
     if(Number.isFinite(kept)&&kept>0)lines.push(`有 ${kept} 句未能翻译，保留了原文`);
     // D-1 C12：哪一步没用上 AI——从任务结果里那一份记录现算，不另存文案。
     const unused=aiUnusedText(summary.ai_unused);
     if(unused)lines.push(unused);
-    if(summary.name_mismatch===true){lines.push('名字写法可能不一致，请检查字幕');nameWarning=true}
-    if(summary.reference_missing===true){lines.push('全片参考不可用，请检查字幕中的名称');nameWarning=true}
-    if(summary.name_data_damaged===true){lines.push('名称资料不可用，请检查字幕中的名称');nameWarning=true}
+    if(hasNameWarning(summary)){lines.push('人名地名可能不一致，请检查字幕');nameWarning=true}
   }
   const sound=msg&&msg.sound_reference;
   if(sound&&sound.status==='unavailable'&&sound.message)lines.push(sound.message);
@@ -2886,10 +3055,10 @@ function renderCardError(jid,msg){
   if(downloadFailed&&card)card.classList.add('job-card-download-failed');
   failMilestones(jid,msg.stage);
   const errorMessage=msg.message||'处理失败，请稍后重试。';
-  if(err){err.textContent=msg.failure_kind?errorMessage:formatJobErrorText(errorMessage);err.classList.add('show');renderErrorActions(err,err.textContent);if(typeof document!=='undefined'&&err.appendChild){
+  if(err){err.textContent=msg.failure_kind?errorMessage:formatJobErrorText(errorMessage);err.classList.add('show');renderErrorActions(err,msg);if(typeof document!=='undefined'&&err.appendChild){
     if(msg.failure_kind==='no_key'){
       const keyButton=document.createElement('button');keyButton.className='job-error-action';
-      keyButton.textContent='去填写 API Key';
+      keyButton.textContent='去填写翻译密钥';
       keyButton.onclick=()=>{openSettingsDrawer('api');openKeyGuide()};err.appendChild(keyButton)
     }
     // A8：上一轮动作没启动起来时给一条应用内的出路，复用 /resume 继续同一动作。
@@ -2910,13 +3079,14 @@ function renderCardError(jid,msg){
       err.appendChild(retry)
     }else if(msg.resume_action==='retry'||msg.resume_action==='accept'||msg.resume_action==='save'){
       const resume=document.createElement('button');resume.className='job-error-action';
-      resume.textContent=msg.resume_action==='retry'?'继续重试剩余字幕':'继续生成字幕文件';
+      resume.textContent=msg.resume_action==='retry'?'重试未翻译的句子':'继续保存成品';
       resume.onclick=()=>resumeInterruptedJob(jid,resume,{exportOnly:msg.resume_action==='accept'||msg.resume_action==='save',recheck:msg.resume_action==='retry'});err.appendChild(resume)
     }else{
       // D-1 补修 C2（用户 2026-10-02 定）：重拖出错任务只显示原卡片，所以一般出错也要给一个能点的出口；
       // 与中断卡「一键继续」同一条路（先门口检测，接着用已有的中间结果）。
       const restart=document.createElement('button');restart.className='job-error-action';
-      restart.textContent=msg.failure_kind==='no_key'?'继续':'重新开始';restart.onclick=()=>resumeInterruptedJob(jid,restart);err.appendChild(restart)
+      restart.textContent=msg.failure_kind==='no_key'?'继续':'重新开始';
+      restart.onclick=()=>resumeInterruptedJob(jid,restart);err.appendChild(restart)
     }
     const logButton=document.createElement('button');logButton.className='job-error-action';logButton.textContent='打开日志文件';logButton.onclick=()=>openJobLog(jid,logButton);err.appendChild(logButton)}}
   renderOutputFolder(jid,msg);
@@ -2937,7 +3107,7 @@ async function openJobLog(jid,button){
   }
 }
 function renderInterruptedCard(jid,resumeAction){
-  // P517：任务已经停了，不显示「停止任务」；× 先确认再删。重新接上运行时由 connectCard 摘掉。
+  // P517：中断卡用关闭按钮确认删除。重新接上运行时由 connectCard 摘掉中断样式。
   const card=$('card-'+jid);if(card)card.classList.add('job-card-interrupted');
   const step=$('step-'+jid),fill=$('fill-'+jid),pct=$('pct-'+jid),err=$('err-'+jid);
   if(step){step.textContent='任务已中断';step.style.color='var(--yellow)'}
@@ -2945,16 +3115,32 @@ function renderInterruptedCard(jid,resumeAction){
   if(step&&box?.videoChoice?.jobId===jid)box.textContent=step.textContent;
   if(fill){fill.style.width='0%';fill.style.background='var(--yellow)';fill.classList.remove('working')}
   if(pct)pct.textContent='—';
-  if(err){err.innerHTML='';err.classList.add('show');const text=document.createElement('div');text.textContent=resumeAction==='download'?'可以在这张卡上继续下载。':['accept','save'].includes(resumeAction)?'可以继续保存已有字幕。':'可以直接使用原视频和已有缓存继续处理。';err.appendChild(text);const button=document.createElement('button');button.className='job-error-action';button.textContent='一键继续';button.onclick=()=>resumeInterruptedJob(jid,button,{exportOnly:resumeAction==='accept'||resumeAction==='save',recheck:resumeAction==='retry'});err.appendChild(button)}
+  if(err){
+    const exportOnly=['accept','save'].includes(resumeAction);
+    err.innerHTML='';err.classList.add('show');
+    const button=document.createElement('button');button.className='job-error-action';
+    button.textContent=resumeAction==='download'?'继续下载':exportOnly?'继续保存成品':'从上次保存的进度继续';
+    button.onclick=()=>resumeInterruptedJob(jid,button,{exportOnly,recheck:resumeAction==='retry'});
+    err.appendChild(button);
+  }
 }
 async function resumeInterruptedJob(jid,button,opts={}){
+  if(typeof cudaRestartChecking!=='undefined'&&(cudaRestartChecking||cudaEnabling))return false;
   if(button)button.disabled=true;
   const box=$('vbSub');
   const previous=box.videoChoice;
+  const hasDraft=!!(State.videoFile||State.desktopSourcePath||State.sourceUrl||State.localPath);
+  const submittingDraft=hasDraft&&$('startBtn')?.disabled;
   const prior=previous?.resumePending;
   const op=prior?.cancel==='pending'&&prior.resume==='none'?prior:{cancel:'none',resume:'none'};
   op.resume='pending';
   const choice=box.videoChoice={jobId:previous?.jobId,resumePending:op};
+  const clearOwnDraft=()=>{
+    if(!hasDraft||box.videoChoice!==choice||choice.jobId!=null||submittingDraft)return;
+    State.videoFile=null;State.desktopSourcePath=null;State.sourceUrl=null;State.localPath=null;State.doneJobConfig=null;
+    uri.value='';lpi.value='';df.style.display='none';
+    const fileInput=$('fileInput');if(fileInput)fileInput.value='';
+  };
   try{
   const finishFound=result=>{
     const overlap=op.cancel!=='none';
@@ -2981,7 +3167,7 @@ async function resumeInterruptedJob(jid,button,opts={}){
     }catch(error){if(button)button.disabled=false;showToast(error.message||'无法确认任务状态，请稍后重试');return false}
   }
   // D-1 补修 A2：继续前也做门口检测（P512：Key 由后台从设置文件读）；
-  // 「继续生成字幕文件」不调用 AI（D2），不检测、不带 Key。
+  // 保存恢复直接用已生成的字幕或视频。后端按任务记录判断是否只保存。
   let body={};
   if(opts.exportOnly&&typeof _savePathChangedForResume!=='undefined'&&_savePathChangedForResume&&State.settings.savePath===localStorage.getItem('resumeSavePathChoice'))body.savePath=State.settings.savePath;
   if(!opts.exportOnly){
@@ -2992,16 +3178,23 @@ async function resumeInterruptedJob(jid,button,opts={}){
   try{
     const response=await fetch('/api/jobs/'+jid+'/resume',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const result=await response.json().catch(()=>({}));
-    if(response.ok&&result.state&&['done','partial'].includes(result.state.status)){
+    if(response.ok&&result.ok!==false&&result.state&&['done','partial'].includes(result.state.status)){
       const card=document.getElementById('card-'+jid);if(card)card.classList.remove('job-card-interrupted');
+      if(result.ok===true)clearOwnDraft();
       finishFound(result);return true;
     }
     if(response.status===403&&result.error==='license_required'){
       showLicenseModal();if(button)button.disabled=false;return false;
     }
-    if(!response.ok||result.status!=='running')throw new Error(result.error||'任务暂时无法继续');
+    if(response.ok&&result.status==='model_missing'){
+      showRecoveryModelMissingModal(result,activeJobs[jid]?.filename||'恢复任务');
+      if(button)button.disabled=false;
+      return false;
+    }
+    if(!response.ok||result.ok===false||result.status!=='running')throw new Error(result.error||'任务暂时无法继续');
     if(!activeJobs[jid]){const nameEl=(document.getElementById('card-'+jid)||{querySelector:()=>null}).querySelector('.job-card-name');activeJobs[jid]={ws:null,pollTimer:null,filename:nameEl?nameEl.textContent:'恢复任务',config:{}}}
-    activeJobs[jid].config={...(result.config||activeJobs[jid].config||{})};
+    activeJobs[jid].config={...(result.config||activeJobs[jid].config||{}),...('savePath' in body?{savePath:body.savePath}:{})};
+    activeJobs[jid].outputDirectory=undefined;
     const step=$('step-'+jid),fill=$('fill-'+jid),err=$('err-'+jid);
     const card=$('card-'+jid);
     if(card?.classList.contains('job-card-download-failed')){
@@ -3013,7 +3206,7 @@ async function resumeInterruptedJob(jid,button,opts={}){
     if(err)err.classList.remove('show');
     saveActiveJobs();
     const current=box.videoChoice===choice;
-    if(current){showVideoBox(activeJobs[jid].filename||'恢复任务','处理中',jid);if(op.cancel!=='none')op.resultChoice=box.videoChoice;setScene('processing')}
+    if(current){if(result.ok===true)clearOwnDraft();showVideoBox(activeJobs[jid].filename||'恢复任务','处理中',jid);if(op.cancel!=='none')op.resultChoice=box.videoChoice;setScene('processing')}
     connectCard(jid);return true;
   }catch(error){
     if(button)button.disabled=false;
@@ -3034,19 +3227,23 @@ function writePartialIgnore(jid,msg,reason){const all=partialIgnores();all[jid]=
 function clearPartialIgnore(jid){const all=partialIgnores();delete all[jid];localStorage.setItem('partialJobIgnores',JSON.stringify(all))}
 function resetPartialPromptTicket(jid,retryCount){localStorage.removeItem('partialPrompt:'+jid);_partialPromptKeys.delete(jid+':'+(retryCount||0))}
 function isPartialIgnored(jid,msg){const item=partialIgnores()[jid];return !!(item&&item.dismissed_retry_count===(msg.retry_count||0))}
-function partialReason(kind){const unclear='请检查 Key、余额和网络后重试';return ({auth:'API Key 无效，请检查或更换 Key 后重试',insufficient_balance:'账户余额不足，请充值后重试',mixed:'存在多种失败原因，请按下方建议处理',unknown:unclear})[kind]||unclear}
+function partialReason(kind){
+  const unclear='请检查翻译密钥、账户余额和网络后重试';
+  return ({auth:'平台未接受这把密钥，请检查后再试',insufficient_balance:'账户余额不足，请充值后重试',
+    mixed:'有多处翻译失败，请检查翻译密钥、账户余额和网络'})[kind]||unclear;
+}
 function partialCopy(msg){
-  const total=msg.segment_count||0,failed=msg.failed_count||0,recovered=msg.recovered_count||0,noProgress=msg.consecutive_no_progress||0,reason=partialReason(msg.primary_failure_kind);
+  const failed=msg.failed_count||0,noProgress=msg.consecutive_no_progress||0;
+  const left=`还剩 ${failed} 句没翻译`,reason=partialReason(msg.primary_failure_kind);
   if(msg.retry_status==='completed'){
-    const gained=Number(msg.retry_new_success_count)||0,currentSuccess=Number(msg.success_count)||Math.max(0,total-failed),previousSuccess=Math.max(0,currentSuccess-gained),previousFailed=Number(msg.retry_initial_failed_count)||failed+gained;
-    return {title:`最新结果：成功 ${currentSuccess} 句，仍失败 ${failed} 句`,body:`上一轮：成功 ${previousSuccess} 句，失败 ${previousFailed} 句。本轮已解决 ${gained} 句（可能保留原文）。最新：成功 ${currentSuccess} 句，仍失败 ${failed} 句。原因：${reason}。`};
+    return {title:left,body:`这次重试已结束。${reason}。`};
   }
-  if(noProgress>=2)return {title:'重试没有效果',body:`已重试 2 次，这 ${failed} 句仍未翻出来，原因：${reason}。建议直接导出；解决问题后可回任务卡再试。`};
-  if(noProgress===1)return {title:'这次一句都没补回来',body:`仍是这 ${failed} 句没翻出来，原因：${reason}。可以稍等再试，或直接导出。`};
-  if(recovered>0)return {title:`补回了 ${recovered} 句，还差 ${failed} 句`,body:`剩下 ${failed} 句仍未成功，原因：${reason}。`};
-  return {title:`还差 ${failed} 句没翻完`,body:`全片 ${total} 句，已翻好 ${total-failed} 句。剩下 ${failed} 句没成功，原因：${reason}。`};
+  if(noProgress>=2)return {title:left,body:`两次重试后，没翻译的句数没有减少。${reason}。也可以先保存已有字幕。`};
+  if(noProgress===1)return {title:left,body:`这次重试后，没翻译的句数没有减少。${reason}。也可以先保存已有字幕。`};
+  return {title:left,body:reason+'。'};
 }
 async function requestPartialAction(jid,action,button){
+  if(typeof cudaRestartChecking!=='undefined'&&(cudaRestartChecking||cudaEnabling))return false;
   if(button)button.disabled=true;
   const job=activeJobs[jid],actionState=job?.partialState;
   // P512：重试先检测账号；导出只用已有结果。
@@ -3078,7 +3275,7 @@ async function requestPartialAction(jid,action,button){
     }
     if(action==='accept'&&actionState){writePartialIgnore(jid,actionState,'user_accepted');removeActiveJobId(jid)}
     if(activeJobs[jid]&&!activeJobs[jid].ws)connectCard(jid);
-    if(_partialPromptCurrent&&_partialPromptCurrent.jid===jid){_partialPromptCurrent=null;$('infoModalOverlay').classList.remove('active');showNextPartialPrompt()}
+    if(_partialPromptCurrent&&_partialPromptCurrent.jid===jid)closeInfoModal();
     return true;
   }catch(e){
     showToast(e.message||'操作失败');
@@ -3098,22 +3295,33 @@ function renderRetryProgress(jid,msg){
   // 这时候再拼一行自己的，两组数字迟早当着用户面对不上。没有 message 时
   // （刚点下「重试」那一瞬间）才回退到本地拼的那行。
   const live=typeof msg.message==='string'&&msg.message.trim()?msg.message.trim():'';
-  if(step){step.textContent=live||'正在重试';step.style.color=''}
+  if(step){step.textContent=live||(valid?'正在重试未翻译的句子':'暂时无法显示翻译进度');step.style.color=''}
   if(fill){fill.style.width='0%';fill.style.background='';fill.classList.add('working')}
   if(pct)pct.textContent='—';
   if(stop)stop.style.display='';
-  if(err&&live){err.innerHTML='';err.classList.remove('show','job-retry-status')}
-  else if(err){err.innerHTML='';err.classList.add('show','job-retry-status');const text=document.createElement('div');if(valid)text.textContent=`本轮待处理 ${initial} · 已处理 ${processed} · 本轮已解决 ${newSuccess}（可能保留原文） · 仍失败 ${stillFailed} · 剩余 ${remaining}`;else{text.textContent='任务统计状态异常，请查看日志';console.error('retry statistics invalid',{retry_initial_failed_count:initial,retry_processed_count:processed,retry_new_success_count:newSuccess})}err.appendChild(text)}
+  if(err){
+    err.innerHTML='';
+    if(live){err.classList.remove('show','job-retry-status');return}
+    err.classList.add('show','job-retry-status');
+    const text=document.createElement('div');
+    if(valid)text.textContent=`还剩 ${remaining} 句待处理，已处理的句子中有 ${stillFailed} 句没翻译。`;
+    else{
+      text.textContent='请查看任务日志。';
+      console.error('retry statistics invalid',{retry_initial_failed_count:initial,retry_processed_count:processed,retry_new_success_count:newSuccess});
+    }
+    err.appendChild(text);
+  }
 }
 function renderPartialCard(jid,msg){
   if(msg.retry_status==='running'){renderRetryProgress(jid,msg);return}
   const copy=partialCopy(msg),step=$('step-'+jid),err=$('err-'+jid),card=$('card-'+jid),fill=$('fill-'+jid),pct=$('pct-'+jid),stop=$('stop-'+jid);
   const hasTerminalCounts=msg.success_count!==undefined&&msg.failed_count!==undefined&&msg.segment_count!==undefined,terminalCountsValid=!hasTerminalCounts||Number(msg.success_count)+Number(msg.failed_count)===Number(msg.segment_count);
-  if(step)step.textContent=msg.output_ready?'已按你的选择导出，仍有 '+msg.failed_count+' 句未翻译':copy.title;
+  if(step)step.textContent=!terminalCountsValid?'暂时无法显示翻译进度':
+    msg.output_ready?'字幕已保存，还剩 '+msg.failed_count+' 句没翻译':copy.title;
   const box=$('vbSub');
   if(step&&box?.videoChoice?.jobId===jid)box.textContent=step.textContent;
   if(fill){fill.style.width='0%';fill.classList.remove('working')};if(pct)pct.textContent='—';if(stop)stop.style.display='none';if(card){card.classList.remove('job-card-error-terminal');card.classList.remove('job-card-interrupted');card.classList.add('job-card-partial')}
-  if(err){err.classList.remove('job-retry-status');err.classList.add('show');err.innerHTML='';const text=document.createElement('div');text.textContent=terminalCountsValid?copy.body:'任务统计状态异常，请查看日志';if(!terminalCountsValid)console.error('terminal statistics invalid',msg);err.appendChild(text);if(terminalCountsValid&&(msg.failed_count||0)>0){const retry=document.createElement('button');retry.className='job-error-action';retry.textContent='再次重试剩余字幕';retry.onclick=()=>requestPartialAction(jid,'retry',retry);err.appendChild(retry);const accept=document.createElement('button');accept.className='job-error-action';accept.textContent='保留未翻译字幕并生成文件';accept.onclick=()=>requestPartialAction(jid,'accept',accept);err.appendChild(accept)}}
+  if(err){err.classList.remove('job-retry-status');err.classList.add('show');err.innerHTML='';const text=document.createElement('div');text.textContent=terminalCountsValid?copy.body:'请查看任务日志。';if(!terminalCountsValid)console.error('terminal statistics invalid',msg);err.appendChild(text);if(terminalCountsValid&&(msg.failed_count||0)>0){const retry=document.createElement('button');retry.className='job-error-action';retry.textContent='重试未翻译的句子';retry.onclick=()=>requestPartialAction(jid,'retry',retry);err.appendChild(retry);const accept=document.createElement('button');accept.className='job-error-action';accept.textContent='保留未翻译字幕并生成文件';accept.onclick=()=>requestPartialAction(jid,'accept',accept);err.appendChild(accept)}}
   renderOutputFolder(jid,msg);
   if(typeof renderTranslationSummary==='function')renderTranslationSummary(jid,msg);
 }
@@ -3144,15 +3352,15 @@ function showNextPartialPrompt(){
     if(!job||!job.partialState||job.partialActionPending||(job.partialState.failed_count||0)<=0||job.partialState.retry_count!==item.msg.retry_count||isPartialIgnored(item.jid,job.partialState))continue;
     _partialPromptCurrent=item;
     const copy=partialCopy(item.msg),actions=[];
-    if(item.msg.output_ready||(item.msg.consecutive_no_progress||0)<2)actions.push({label:'再次重试剩余字幕',primary:true,action:'retry'});
+    if(item.msg.output_ready||(item.msg.consecutive_no_progress||0)<2)actions.push({label:'重试未翻译的句子',primary:true,action:'retry'});
     if(!item.msg.output_ready)actions.push({label:'保留未翻译字幕并生成文件',action:'accept'});
     $('infoModalTitle').textContent=copy.title;
     const body=$('infoModalBody');body.textContent=copy.body;
-    if(actions.some(a=>a.action==='accept')){const note=document.createElement('small');note.className='partial-export-note';note.textContent='未翻译的句子会在字幕里显示英文原文';body.appendChild(note)}
+    if(actions.some(a=>a.action==='accept')){const note=document.createElement('small');note.className='partial-export-note';note.textContent='没翻译的句子会在字幕里保留原文';body.appendChild(note)}
     const box=$('infoModalActions');box.innerHTML='';
     actions.forEach(a=>{const b=document.createElement('button');b.textContent=a.label;if(a.primary)b.classList.add('primary');b.onclick=()=>requestPartialAction(item.jid,a.action,b);box.appendChild(b)});
     localStorage.setItem('partialPrompt:'+item.jid,String(item.msg.retry_count||0));
-    $('infoModalOverlay').classList.add('active');
+    openInfoModal();
     break
   }
 }
@@ -3179,18 +3387,42 @@ function shouldApplyState(current,incoming){
   if(!current)return true;
   return (incoming.revision||0)>(current.revision||0);
 }
+function updateJobWait(job,note){
+  const state=job.lastState;
+  if(state?.status!=='running'||!state.phase||state.phase==='start'){
+    note.hidden=true;job.waitProgress=null;return;
+  }
+  const counts=state.progress||{};
+  const progress=JSON.stringify([state.run_id,state.phase,state.substage,state.percent,state.whisper_attempt,
+    state.transcription_progress_revision,counts.succeeded,counts.failed,
+    state.phase==='download'?state.display_message:null,state.activity]);
+  const now=Date.now();
+  if(job.waitProgress!==progress){job.waitProgress=progress;job.waitSince=now}
+  const minutes=Math.floor((now-job.waitSince)/60000);
+  note.hidden=minutes<2;
+  if(!note.hidden){
+    const message=`已等待 ${minutes} 分钟，如长时间无变化可删除重试或查看日志`;
+    if(note.textContent!==message)note.textContent=message;
+  }
+}
 function applyTaskState(jid,state){
   const job=activeJobs[jid];if(!job||!state)return false;
-  if(!shouldApplyState(job.lastState,state))return false;
+  const previous=job.lastState;
+  if(!shouldApplyState(previous,state))return false;
   job.lastState=state;job.lastMsgAt=Date.now();
+  job.updateWait?.();
   // P516 / Z2：卡片名只认后台从原视频地址算出的名字（链接任务下载完成后从占位名换成真名）
   if(state.video_filename&&state.video_filename!==job.filename){
     job.filename=state.video_filename;
     const card=$('card-'+jid),nameEl=card&&card.querySelector('.job-card-name');if(nameEl)nameEl.textContent=state.video_filename;
+    if($('vbSub')?.videoChoice?.jobId===jid){const name=$('vbName');if(name)name.textContent=state.video_filename}
   }
   const status=state.status;
   if(status==='running'||status==='queued'||status==='unknown'){
-    setJobProgress(jid,state.percent,state.phase,state.display_message,state.activity,state.run_id);
+    job.refreshSummary?.();
+    // 显卡转写失败时处理器会从头转写，同一任务也要允许进度回到 5%。
+    if(state.whisper_attempt>1&&state.whisper_attempt!==previous?.whisper_attempt)job.lastWorkflowProgress=undefined;
+    setJobProgress(jid,state);
     return true;
   }
   if(status==='done'){
@@ -3236,13 +3468,31 @@ function connectCard(jid){
   const job=activeJobs[jid];if(!job)return;
   // 一键继续、重新开始、重拖发现运行任务，都应退出卡片的旧终态样式。
   const card=$('card-'+jid);if(card)card.classList.remove('job-card-interrupted','job-card-error-terminal','job-card-done','job-card-name-warning','job-card-partial','job-card-download-failed');
+  const close=card?.querySelector?.('.job-card-close');
+  if(close){close.title='删除任务';close.setAttribute?.('aria-label',close.title)}
   const milestones=$('ms-'+jid);
   if(milestones){
     milestones.style.display='';
     milestones.querySelectorAll('.milestone.failed').forEach(dot=>dot.classList.remove('failed'));
   }
   const stop=$('stop-'+jid);if(stop)stop.style.display='';
-  // P520：重新在跑就不再是「已结束的恢复卡」，停止 / × 要先确认（cancelCard 见到这个标记会不问直接删）。
+  const summary=card?.querySelector?.('.job-card-meta');
+  if(summary){
+    job.refreshSummary=()=>{
+      const text=jobConfigSummary(job.config||{},job.filename,{
+        output_mode:job.lastState?.output_mode,output_directory:job.outputDirectory
+      });
+      if(summary.textContent!==text)summary.textContent=text;
+    };
+    job.refreshSummary();
+  }
+  const wait=card?.querySelector?.('.job-card-wait');
+  if(wait){
+    wait.hidden=true;
+    job.updateWait=()=>updateJobWait(job,wait);
+  }
+  job.waitProgress=null;
+  // P520：重新在跑就不再是「已结束的恢复卡」，删除前要先确认。
   delete job.restoredStatus;
   const proto=location.protocol==='https:'?'wss:':'ws:';
   job.wsHealthy=false;job.terminal=false;job.lastMsgAt=Date.now();
@@ -3261,6 +3511,7 @@ function connectCard(jid){
   }catch(e){job.ws=null}
   const schedule=first=>{
     if(!current())return;
+    if(!first)job.updateWait?.();
     const silentMs=Date.now()-(job.lastMsgAt||0);
     const delay=computePollDelay({first:!!first,wsHealthy:!!job.wsHealthy,
                                   wsClosed:!job.ws,silentMs:silentMs});
@@ -3269,13 +3520,17 @@ function connectCard(jid){
   };
   const poll=()=>{if(!current())return;
     if(job.wsHealthy&&Date.now()-(job.lastMsgAt||0)>=10000)job.lastMsgAt=Date.now();
-    fetch('/api/jobs/'+jid).then(readJobResponse).then(result=>{
+    fetch('/api/jobs/'+jid,{headers:{'X-Video-Subber-Action':'job-output-directory'}}).then(readJobResponse).then(result=>{
       if(!current())return;
       if(result.kind==='missing'){showMissingJobCard(jid,job.filename);return}
       if(result.kind==='temporary'){schedule(false);return}
       const payload=result.job,state=payload&&payload.state;
       if(!state){schedule(false);return}
       job.pendingDetails=payload.details||{};
+      if(job.outputDirectory!==job.pendingDetails.output_directory){
+        job.outputDirectory=job.pendingDetails.output_directory;
+        job.refreshSummary?.();
+      }
       applyTaskState(jid,state);
       if(shouldStopPolling(state.status)){clearTimeout(job.pollTimer);return}
       schedule(false);
@@ -3302,6 +3557,8 @@ function renderCardDone(jid,msg){
   // 一张卡不能同时是「失败」和「成功」。renderCardError 加的标记全项目没人移除，
   // 而关闭卡片时要靠它判断该不该删后端记录——不摘掉，成功卡会被当成失败卡删掉记录。
   if(card){card.classList.remove('job-card-error-terminal');card.classList.add('job-card-done');if(nameWarning)card.classList.add('job-card-name-warning');else card.classList.remove('job-card-name-warning')}
+  const close=card?.querySelector?.('.job-card-close');
+  if(close){close.title='关闭卡片';close.setAttribute?.('aria-label',close.title)}
   if(result){
     result.innerHTML='';result.children=[];
     if(canShow){
@@ -3315,11 +3572,13 @@ function renderCardDone(jid,msg){
   if(msg.failed_segments&&msg.failed_segments.length){const err=document.getElementById('err-'+jid);if(err){err.textContent=msg.failed_segments.length+' 条翻译失败（共 '+(msg.segment_count||'?')+' 条）';err.classList.add('show')}}
   return nameWarning;
 }
-function dismissRestoredCard(jid){const job=activeJobs[jid];if(job&&job.restoredStatus==='partial'){writePartialIgnore(jid,job.partialState||{},job.partialState&&job.partialState.output_ready?'seen_output':'dismissed_pending')}else if(job&&job.restoredStatus!=='done'){fetch('/api/jobs/'+jid,{method:'DELETE'}).catch(()=>{})}removeCard(jid);refreshShortfallBanner(jid)}
-// 用户明确关掉一张失败卡 = 他不想再看到它。**必须同步删掉后端的可发现记录**，
-// 否则刷新一下它又回来——那是上一轮「让带欠账的失败任务刷新后能重新发现」的副作用。
-// 旁边的 dismissRestoredCard 早就这么做了，只有实时终态这条路漏了。
-// **done 卡片不删**：成品还要能「在文件夹中显示」（同 dismissRestoredCard 的既有规则）。
+function dismissRestoredCard(jid){
+  const job=activeJobs[jid];
+  if(job?.restoredStatus==='partial'){
+    writePartialIgnore(jid,job.partialState||{},job.partialState?.output_ready?'seen_output':'dismissed_pending');
+  }
+  removeCard(jid);refreshShortfallBanner(jid);
+}
 // 顶部只有一条提示栏，它属于「还存在的失败卡」这个集合，不属于某一张卡。
 // 关掉一张卡之后按剩余卡片重算：**不能无条件清空**——页面上可能还有另一张失败卡。
 function refreshShortfallBanner(closedJid){
@@ -3332,8 +3591,6 @@ function refreshShortfallBanner(closedJid){
   if(noneLeft||wasOwner)w.classList.remove('active','yellow','red');
 }
 function dismissTerminalCard(jid){
-  const card=$('card-'+jid);
-  if(card&&card.classList.contains('job-card-error-terminal'))fetch('/api/jobs/'+jid,{method:'DELETE'}).catch(()=>{});
   removeCard(jid,{after:'terminal-dismiss'});refreshShortfallBanner(jid);refreshStartBtn()
 }
 function findRunningJob(){
@@ -3371,61 +3628,79 @@ function resetAfterUserCancel(jid,choice,op){
   sbtn.disabled=false;refreshStartBtn();
 }
 async function requestCancelCard(jid){
-  const job=activeJobs[jid];if(!job){dismissTerminalCard(jid);return}
+  const job=activeJobs[jid];
+  if(!job){
+    // 确认框打开期间任务可能已经退出。
+    const card=$('card-'+jid);
+    if(card?.classList.contains('job-card-error-terminal')||card?.classList.contains('job-card-interrupted'))return discardInterruptedCard(jid);
+    dismissTerminalCard(jid);return;
+  }
+  if(job.deleting)return;
+  job.deleting=true;
+  const button=$('stop-'+jid);if(button)button.disabled=true;
   const box=$('vbSub'),choice=box.videoChoice;
   const op=choice?.jobId===jid?(choice.resumePending||(choice.resumePending={cancel:'none',resume:'none'})):null;
   if(op)op.cancel='pending';
   const step=$('step-'+jid);
-  if(step){step.textContent='正在取消…';step.style.color='var(--sub)'}
+  if(step){step.textContent='正在删除任务…';step.style.color='var(--sub)'}
+  let failureMessage='暂时无法删除任务，请稍后重试。';
   try{
-    const r=await fetchWithTimeout('/api/jobs/'+jid,{method:'DELETE'},6000);
+    const r=await fetchWithTimeout('/api/jobs/'+jid,{method:'DELETE'},60000);
     const data=await r.json().catch(()=>({}));
-    if(!r.ok||data.error)throw new Error(data.error||'取消任务失败');
+    if(!r.ok||data?.ok!==true||data.error){
+      failureMessage=data?.error||failureMessage;
+      throw new Error(failureMessage);
+    }
     if(op)op.cancel='success';
     const owner=op&&box.videoChoice?.resumePending===op?box.videoChoice:choice;
     removeCard(jid,{after:'user-cancel',choice:owner,op});
     if(op&&op.resume!=='pending'){if(choice?.resumePending===op)delete choice.resumePending;if(owner?.resumePending===op)delete owner.resumePending}
   }catch(e){
     if(op){op.cancel='failure';if(op.resume!=='pending'){if(choice?.resumePending===op)delete choice.resumePending;if(box.videoChoice?.resumePending===op)delete box.videoChoice.resumePending}}
-    if(step){step.textContent='取消失败，请稍后重试';step.style.color='var(--red)'}
-    showToast('取消任务失败：后端暂时没有响应，请稍后再试。');
+    if(step){step.textContent='删除任务失败，请稍后重试';step.style.color='var(--red)'}
+    showToast(e.name==='AbortError'?'删除任务用时较长，请稍后再试。':failureMessage);
+  }finally{
+    job.deleting=false;if(button)button.disabled=false;
   }
 }
 function cancelCard(jid){
   const job=activeJobs[jid];
   const card=$('card-'+jid);
-  if(card?.classList.contains('job-card-download-failed')){
-    const close=card.querySelector('.job-card-close');
-    const retry=$('err-'+jid)?.querySelector('.job-download-retry');
-    if(close?.disabled)return;
-    if(close)close.disabled=true;
-    if(retry)retry.disabled=true;
-    discardInterruptedCard(jid).finally(()=>{if(close)close.disabled=false;if(retry)retry.disabled=false});
-    return;
+  const stopped=card?.classList.contains('job-card-interrupted')||card?.classList.contains('job-card-error-terminal');
+  if(!stopped){
+    if(job&&job.restoredStatus){dismissRestoredCard(jid);return}
+    if(!job){dismissTerminalCard(jid);return}
   }
-  if(card&&card.classList.contains('job-card-interrupted')){
-    const name=job&&job.filename||(card.querySelector('.job-card-name')||{}).textContent||'此任务';
-    setInfoModal('关掉这张卡？',`「${name}」的任务会被删除，之后不能再继续。`,[
-      {label:'保留',primary:true},
-      {label:'删除任务',danger:true,onClick:()=>discardInterruptedCard(jid)}
-    ]);
-    return;
-  }
-  if(job&&job.restoredStatus){dismissRestoredCard(jid);return}
-  if(!job){dismissTerminalCard(jid);return}
-  const name=job&&job.filename||'此任务';
-  setInfoModal('取消这个任务？',`「${name}」已识别的进度会全部丢失，无法恢复。`,[
-    {label:'继续处理',primary:true},
-    {label:'取消任务',danger:true,onClick:()=>requestCancelCard(jid)}
-  ]);
+  if(job?.deleting||(stopped&&card.querySelector('.job-card-close')?.disabled))return;
+  const name=job?.filename||(stopped&&card.querySelector('.job-card-name')?.textContent)||'此任务';
+  setInfoModal('确定删除这个任务？',`将清空「${name}」已下载的视频和当前进度，之后无法继续。已导出的成品和你自己的原视频会保留。`,[
+    stopped?{label:'保留',primary:true}:{label:'继续处理',primary:true},
+    {label:'删除任务',danger:true,onClick:()=>stopped?discardInterruptedCard(jid):requestCancelCard(jid)}
+  ],!stopped);
 }
 async function discardInterruptedCard(jid){
+  const card=$('card-'+jid);
+  if(!card||card.classList.contains('job-card-done'))return;
+  const close=card.querySelector('.job-card-close');
+  if(close?.disabled)return;
+  const retry=$('err-'+jid)?.querySelector('.job-download-retry');
+  if(close)close.disabled=true;
+  if(retry)retry.disabled=true;
   try{
-    const r=await fetchWithTimeout('/api/jobs/'+jid,{method:'DELETE'},6000);
+    const r=await fetchWithTimeout('/api/jobs/'+jid,{method:'DELETE'},60000);
     const data=await r.json().catch(()=>({}));
-    if(!r.ok||data.error)throw new Error(data.error||'删除任务失败');
-    removeCard(jid,{after:'interrupted'});refreshStartBtn();
+    if(!r.ok||data?.ok!==true||data.error){
+      showToast(data?.error||'删除任务失败，请稍后再试。');
+      return;
+    }
+    const interrupted=card.classList.contains('job-card-interrupted')||card.classList.contains('job-card-download-failed');
+    removeCard(jid,{after:interrupted?'interrupted':'terminal-dismiss'});
+    refreshShortfallBanner(jid);refreshStartBtn();
   }catch(e){showToast('删除任务失败：后端暂时没有响应，请稍后再试。')}
+  finally{
+    if(close)close.disabled=false;
+    if(retry)retry.disabled=false;
+  }
 }
 function markRestoredCard(jid,status){if(activeJobs[jid])activeJobs[jid].restoredStatus=status;const card=$('card-'+jid);if(card)card.classList.add('job-card-restored')}
 function removeCard(jid,opts={}){const job=activeJobs[jid];if(job){if(job.ws)try{job.ws.close()}catch(e){};clearTimeout(job.pollTimer)}delete activeJobs[jid];const card=$('card-'+jid);if(card)card.remove();removeActiveJobId(jid);if(opts.after==='user-cancel')resetAfterUserCancel(jid,opts.choice,opts.op);else checkAllDone(opts.after)}
@@ -3468,7 +3743,7 @@ function showTranscriptionShortfall(msg,keepIfClean,jid){
   w.className='qm-warn '+(s.severity==='error'?'red':'yellow')+' active';
 }
 
-async function restoreActiveJobsAtStartup(){
+async function restoreActiveJobsAtStartup(generation){
   let ids=readActiveJobIds();
   try{
     const res=await fetchWithTimeout('/api/active-jobs',{},5000);
@@ -3484,6 +3759,7 @@ async function restoreActiveJobsAtStartup(){
       ids=[...new Set([...ids,...backendIds])].filter(id=>!ignoredIds.has(id))
     }
   }catch(e){}
+  if(generation!==undefined&&generation!==backendPollGeneration)return;
   writeActiveJobIds(ids);
   if(typeof reconnectJobs==='function')reconnectJobs()
 }
@@ -3500,11 +3776,12 @@ function showLicenseModal(){
 
 let licenseBlocked = false;
 
-async function checkLicenseStatus(){
+async function checkLicenseStatus(generation){
   try{
     const response=await fetchWithTimeout('/api/license/status',{cache:'no-store'},3000);
     if(!response.ok)return;
     const status=await response.json();
+    if(generation!==undefined&&generation!==backendPollGeneration)return;
     licenseBlocked = !!(status.enforced && !status.activated);
     $('licenseEntryBtn').hidden = !licenseBlocked;
   }catch(error){console.warn('无法读取本机授权状态')}
@@ -3536,34 +3813,57 @@ async function submitLicense(event){
 
 // ============ Init ============
 const SERVICE_START_LIMIT=90000, STARTUP_CHECK_LIMIT=120000;
-let startupPhase='starting', backendDeadline=0, backendMisses=0;
+let startupPhase='starting', backendDeadline=0, startupLicenseRequest=null;
 let backendFailureReason='', backendPollTimer, backendPollGeneration=0;
 let backendEverReady=false, backendsRequested=false;
+let cudaRestartChecking=false, cudaEnabling=false, cudaPreviousToken='', cudaActivationTimer;
 
 function refreshStartupButton(){
   const blocked=startupPhase!=='ready'||envNeedsPrepare()||envRuntimeBlocked();
   sbtn.toggleAttribute('data-startup-blocked',blocked);
   sbtn.setAttribute('aria-disabled',String(startupPhase!=='ready'));
+  if(cudaEnabling){
+    sbtn.disabled=true;
+    sbtn.textContent=startupPhase==='failed'?'显卡加速暂未启用':'正在启用显卡加速…';
+  }
 }
 function setStartupPhase(phase){
   startupPhase=phase;
   refreshStartupButton();
 }
+function setBackendReconnecting(show,message='暂时连不上听墨的处理服务，正在重新连接…'){
+  const hint=$('backendReconnect');
+  if(!hint)return;
+  hint.hidden=!show;
+  if(show&&hint.textContent!==message)hint.textContent=message;
+}
 function showBackendFailure(){
+  $('backendFailureTitle').textContent=backendEverReady?'处理服务已停止':'暂时连不上听墨的处理服务';
   $('backendFailureReason').textContent=backendFailureReason;
   $('backendLogPath').textContent=desktopLogPath;
-  $('backendLogHint').hidden=!desktopLogPath;
+  $('backendLogHint').hidden=!desktopLogPath&&!backendFailureReason;
   const dialog=$('backendFailure');
   if(!dialog.open)dialog.showModal();
 }
 function reportBackendFailure(reason){
   const first=startupPhase!=='failed';
   backendFailureReason=reason;
+  setBackendReconnecting(false);
   setStartupPhase('failed');
+  if(cudaEnabling){
+    clearTimeout(cudaActivationTimer);
+    clearTimeout(backendPollTimer);
+    // 即使本轮状态查询稍后才返回，也不能覆盖重试界面。
+    backendPollGeneration++;
+    renderCudaActivation(reason);
+    return;
+  }
   if(first)showBackendFailure();
 }
-async function readDesktopStatus(){
+async function readDesktopStatus(generation){
   const [port,token,failure,logPath]=await desktopInvoke('desktop_backend_status');
+  if(generation!==backendPollGeneration)return '';
+  if(cudaEnabling&&token===cudaPreviousToken)return '';
   desktopPort=port;desktopToken=token;desktopLogPath=logPath;
   return failure;
 }
@@ -3572,18 +3872,23 @@ async function pollStartup(){
   const generation=backendPollGeneration;
   const current=()=>generation===backendPollGeneration;
   try{
-    const failure=desktopInvoke?await readDesktopStatus():'';
+    const failure=desktopInvoke?await readDesktopStatus(generation):'';
     if(!current())return;
     if(failure){reportBackendFailure(failure);return}
+    if(desktopInvoke&&(!(desktopPort>0)||!desktopToken))throw new Error('等待桌面后台启动');
     const wantEnv=startupPhase!=='ready';
     const res=await fetchWithTimeout('/api/health'+(wantEnv?'?include_environment=true':''),{cache:'no-store'},1800);
     if(!res.ok)throw new Error('后台未响应');
     const status=await res.json();
     if(!current())return;
     if(!status.ok||(desktopInvoke&&!status.desktop))throw new Error('后台服务身份不符');
-    backendMisses=0;
+    _backendReachable=true;
+    setBackendReconnecting(false);
     $('versionTag').textContent='v'+status.version;
-    if(status.startup==='failed'){reportBackendFailure('后台已启动，但环境自检发生异常。');return}
+    if(status.startup==='failed'){
+      reportBackendFailure('字幕功能检查没完成，请重新启动听墨。');
+      return;
+    }
     if(startupPhase==='starting'){
       setStartupPhase('checking');
       backendDeadline=Date.now()+STARTUP_CHECK_LIMIT;
@@ -3597,59 +3902,128 @@ async function pollStartup(){
         .then(r=>{if(!r.ok)throw new Error('读取平台清单失败');return r.json()})
         .then(updateBackendLists).catch(()=>{backendsRequested=false});
     }
+    if(!startupLicenseRequest){
+      startupLicenseRequest=Promise.resolve(checkLicenseStatus(generation));
+      void fetchModelStatus();
+      void restoreActiveJobsAtStartup(generation);
+    }
     if(status.startup!=='complete'){
-      if(Date.now()>backendDeadline)reportBackendFailure('后台服务在线，但环境自检超时。');
+      if(!cudaEnabling&&Date.now()>backendDeadline){
+        setBackendReconnecting(true,'字幕功能还在检查，请稍等。');
+      }
       return;
     }
 
-    _backendReachable=true;
     setStartupPhase('checking');
     // 环境模拟仍用于源码模式。正常启动直接复用已完成的自检结果。
     if(getSimulateParam())await reloadEnv();
-    else renderEnv(status.environment);
-    await checkLicenseStatus();
+    else if(!cudaEnabling)renderEnv(status.environment);
+    await startupLicenseRequest;
     if(!current())return;
     if(configNeedsSave&&!await saveConfig())throw new Error('启动期间修改的设置尚未保存');
     if(!current())return;
+    const activated=cudaEnabling;
+    cudaEnabling=false;
+    cudaPreviousToken='';
     setStartupPhase('ready');
+    if(activated){
+      clearTimeout(cudaActivationTimer);
+      renderEnv(status.environment);
+      refreshStartBtn();
+    }
     $('backendFailure').close();
     void loadActualOutputDirectory();
     const recover=backendEverReady;
     backendEverReady=true;
-    fetchModelStatus().finally(()=>{
-      if(!current()||startupPhase!=='ready')return;
-      restoreActiveJobsAtStartup();
-      if(!showDesktopUpdateReady()&&recover)showToast('后台已恢复，可以继续操作。');
-    });
+    if(!showDesktopUpdateReady()){
+      if(activated&&status.environment?.cuda_component?.status==='enabled')showToast('显卡加速已自动启用');
+      else if(!activated&&recover)showToast('后台已恢复，可以继续操作。');
+    }
   }catch(error){
     if(!current())return;
-    backendMisses++;
-    if(startupPhase==='ready'&&backendMisses>=2){
-      reportBackendFailure('原先正常运行的后台已失联，请重试启动后台。');
-    }else if(startupPhase!=='ready'&&Date.now()>backendDeadline){
-      const detail=startupPhase==='checking'?'后台在线，但初始化设置或环境检查尚未完成。':'听墨未能连接到本机后台服务。';
-      reportBackendFailure(detail);
+    _backendReachable=false;
+    if(!cudaEnabling&&(startupPhase!=='starting'||desktopPort>0||Date.now()>backendDeadline)){
+      setBackendReconnecting(true);
     }
   }finally{
     if(current()&&startupPhase!=='failed'&&(desktopInvoke||startupPhase!=='ready')){
-      backendPollTimer=setTimeout(pollStartup,startupPhase==='ready'?2000:500);
+      clearTimeout(backendPollTimer);
+      backendPollTimer=setTimeout(pollStartup,startupPhase==='ready'||Date.now()>backendDeadline?2000:500);
     }
   }
 }
 
-async function retryBackend(){
+function resetBackendPolling(phase){
   clearTimeout(backendPollTimer);
+  clearTimeout(cudaActivationTimer);
   backendPollGeneration++;
+  desktopPort=0;desktopToken='';
+  startupLicenseRequest=null;
+  setBackendReconnecting(false);
+  setStartupPhase(phase);
+  backendDeadline=Date.now()+(phase==='checking'?STARTUP_CHECK_LIMIT:SERVICE_START_LIMIT);
+}
+
+async function retryBackend(){
   $('backendFailure').close();
-  setStartupPhase('starting');
-  backendDeadline=Date.now()+SERVICE_START_LIMIT;
-  backendMisses=0;
+  resetBackendPolling('starting');
   try{
     if(desktopInvoke){
       await desktopInvoke('restart_desktop_backend');
     }
     pollStartup();
-  }catch(error){reportBackendFailure('无法向桌面程序发送重试请求，请重新打开听墨。')}
+  }catch(error){setBackendReconnecting(true);void pollStartup()}
+}
+
+function renderCudaActivation(error=''){
+  const b=$('envBanner');
+  b.className='env-banner show warn';
+  b.innerHTML=error?
+    '<div class="env-banner-row"><div class="grow"><strong>显卡加速暂未启用</strong><div class="env-location" id="cudaActivationError"></div></div>'+
+    '<button type="button" class="btn-small" id="cudaActivationRetry">重启启用</button></div>':
+    '<strong>正在启用显卡加速…</strong><div class="progress-bar"><div class="progress-fill indeterminate"></div></div>';
+  if(error){
+    $('cudaActivationError').textContent=error;
+    $('cudaActivationRetry').onclick=restartCudaBackend;
+  }
+}
+
+async function restartCudaBackend(){
+  if(desktopToken)cudaPreviousToken=desktopToken;
+  cudaEnabling=true;
+  resetBackendPolling('checking');
+  renderCudaActivation();
+  const generation=backendPollGeneration;
+  cudaActivationTimer=setTimeout(
+    ()=>reportBackendFailure('等待处理服务启动用时过长，请重试启用。'), STARTUP_CHECK_LIMIT);
+  try{
+    await desktopInvoke('restart_desktop_backend');
+    if(generation===backendPollGeneration)void pollStartup();
+  }catch(error){
+    if(generation===backendPollGeneration)reportBackendFailure('暂时无法重新启动听墨后台，请重试。');
+  }
+}
+
+async function restartCudaIfIdle(manual=false){
+  if(cudaRestartChecking||cudaEnabling)return false;
+  if(!desktopInvoke){
+    if(manual)showToast('请重新打开听墨以启用显卡加速。');
+    return false;
+  }
+  const localBusy=()=>startupPhase!=='ready'||desktopClosing||desktopWrites||findRunningJob()||
+    _prepareBannerActive||modelDownloads.prepare?.running||modelDownloads.prepare?.repair?.repairing||
+    Object.values(modelDownloads).some(model=>model?.downloading||model?.stopping);
+  cudaRestartChecking=true;
+  try{
+    const busy=localBusy()?true:await readDesktopBusy();
+    if(busy!==false||localBusy()){
+      if(manual)showToast(busy===null?'暂时无法确认后台是否空闲，请稍后重试。':
+        '还有操作正在进行，结束后可再点「重启启用」。');
+      return false;
+    }
+    await restartCudaBackend();
+    return true;
+  }finally{cudaRestartChecking=false}
 }
 
 // ============ Desktop Lifecycle ============

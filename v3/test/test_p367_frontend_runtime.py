@@ -63,6 +63,7 @@ const requestPartialAction=()=>Promise.resolve(true);const isPartialIgnored=()=>
 """,
             declarations,
             _function_source("enqueuePartialPrompt"),
+            _function_source("openInfoModal"),
             _function_source("showNextPartialPrompt"),
             _function_source("closeInfoModal"),
             """
@@ -173,6 +174,7 @@ const partialCopy=msg=>({title:msg.title,body:msg.title});const requestPartialAc
 """,
         declarations,
         _function_source("enqueuePartialPrompt"),
+        _function_source("openInfoModal"),
         _function_source("showNextPartialPrompt"),
         _function_source("closeInfoModal"),
         """
@@ -186,7 +188,7 @@ console.log(JSON.stringify({first,tired}));
     ])
 
     data = _run_node(js)
-    note = "未翻译的句子会在字幕里显示英文原文"
+    note = "没翻译的句子会在字幕里保留原文"
 
     assert note in data["first"]["notes"]
     assert note in data["tired"]["notes"]
@@ -325,11 +327,12 @@ def test_partial_prompt_is_shown_when_output_is_ready_but_sentences_failed():
         "const isPartialIgnored=()=>false;",
         declarations,
         _function_source("enqueuePartialPrompt"),
+        _function_source("openInfoModal"),
         _function_source("showNextPartialPrompt"),
         "enqueuePartialPrompt('j',{retry_count:0,output_ready:true,failed_count:2});console.log(JSON.stringify({current:_partialPromptCurrent&&_partialPromptCurrent.jid,actions:els.infoModalActions.children.map(x=>x.textContent)}));",
     ])
 
-    assert _run_node(js) == {"current": "j", "actions": ["再次重试剩余字幕"]}
+    assert _run_node(js) == {"current": "j", "actions": ["重试未翻译的句子"]}
 
 
 def test_partial_ignore_and_prompt_ticket_are_cleared_after_rejected_accept():
@@ -379,13 +382,14 @@ def test_partial_card_and_modal_use_terminal_counts_and_clear_actions():
         _function_source("renderOutputFolder"),
         _function_source("renderPartialCard"),
         _function_source("enqueuePartialPrompt"),
+        _function_source("openInfoModal"),
         _function_source("showNextPartialPrompt"),
         "renderPartialCard('j',activeJobs.j.partialState);enqueuePartialPrompt('j',activeJobs.j.partialState);console.log(JSON.stringify({card:els['err-j'].children.map(x=>x.textContent),modal:els.infoModalActions.children.map(x=>x.textContent),pct:els['pct-j'].textContent,width:els['fill-j'].style.width,stop:els['stop-j'].style.display}));",
     ])
 
     assert _run_node(js) == {
-        "card": ["正文", "再次重试剩余字幕", "保留未翻译字幕并生成文件"],
-        "modal": ["再次重试剩余字幕", "保留未翻译字幕并生成文件"],
+        "card": ["正文", "重试未翻译的句子", "保留未翻译字幕并生成文件"],
+        "modal": ["重试未翻译的句子", "保留未翻译字幕并生成文件"],
         "pct": "—",
         "width": "0%",
         "stop": "none",
@@ -553,7 +557,7 @@ def test_interrupted_card_has_direct_one_click_resume_button():
         "step": "任务已中断",
         "pct": "—",
         "width": "0%",
-        "buttons": ["可以直接使用原视频和已有缓存继续处理。", "一键继续"],
+        "buttons": ["从上次保存的进度继续"],
     }
 
 
@@ -598,7 +602,7 @@ def test_transcription_card_shows_sound_analysis_without_segments_or_elapsed_tim
         "status": "running", "stage": "transcribe", "progress": 9,
         "transcription_phase": "analyzing_sound", "completed_segments": 7,
     })
-    assert state["display_message"] == "正在分析声音类型，请稍等"
+    assert state["display_message"] == "正在分辨说话声和其他声音"
     # P453：同上，标签保留、数字去掉
     assert "已识别" not in (state["activity"] or "")
 
@@ -612,10 +616,10 @@ def test_retry_running_card_shows_real_round_counts_without_actions_or_percent()
     ])
 
     assert _run_node(js) == {
-        "step": "正在重试",
+        "step": "正在重试未翻译的句子",
         "pct": "—",
         "width": "0%",
-        "texts": ["本轮待处理 5 · 已处理 3 · 本轮已解决 2（可能保留原文） · 仍失败 1 · 剩余 2"],
+        "texts": ["还剩 2 句待处理，已处理的句子中有 1 句没翻译。"],
     }
 
 
@@ -624,13 +628,13 @@ def test_retry_running_card_reports_invalid_counts_instead_of_clamping_them():
         "function element(){return{style:{},textContent:'',innerHTML:'',children:[],classList:{add(){},remove(){}},appendChild(child){this.children.push(child)}}}",
         "const activeJobs={j:{}};const els={'step-j':element(),'pct-j':element(),'fill-j':element(),'err-j':element()};const $=id=>els[id];const document={createElement:()=>element()};const console={error(){},log:globalThis.console.log};",
         _function_source("renderRetryProgress"),
-        "renderRetryProgress('j',{retry_initial_failed_count:5,retry_processed_count:7,retry_new_success_count:6,retry_status:'running'});console.log(JSON.stringify(els['err-j'].children.map(x=>x.textContent)))",
+        "renderRetryProgress('j',{retry_initial_failed_count:5,retry_processed_count:7,retry_new_success_count:6,retry_status:'running'});console.log(JSON.stringify({step:els['step-j'].textContent,notes:els['err-j'].children.map(x=>x.textContent)}))",
     ])
 
-    assert _run_node(js) == ["任务统计状态异常，请查看日志"]
+    assert _run_node(js) == {"step": "暂时无法显示翻译进度", "notes": ["请查看任务日志。"]}
 
 
-def test_retry_finished_card_shows_previous_current_latest_and_direct_actions():
+def test_retry_finished_card_shows_remaining_sentences_and_direct_actions():
     js = "\n".join([
         "function element(){return{style:{},textContent:'',innerHTML:'',children:[],classList:{add(){},remove(){}},appendChild(child){this.children.push(child)}}}",
         "const activeJobs={j:{partialState:{}}};const els={'step-j':element(),'pct-j':element(),'fill-j':element(),'err-j':element(),'card-j':element(),'result-j':element()};const $=id=>els[id];const document={createElement:()=>element()};const renderOutputFolder=()=>{};const requestPartialAction=()=>{};",
@@ -641,10 +645,10 @@ def test_retry_finished_card_shows_previous_current_latest_and_direct_actions():
     ])
 
     assert _run_node(js) == {
-        "step": "最新结果：成功 8 句，仍失败 2 句",
+        "step": "还剩 2 句没翻译",
         "texts": [
-            "上一轮：成功 5 句，失败 5 句。本轮已解决 3 句（可能保留原文）。最新：成功 8 句，仍失败 2 句。原因：请检查 Key、余额和网络后重试。",
-            "再次重试剩余字幕",
+            "这次重试已结束。请检查翻译密钥、账户余额和网络后重试。",
+            "重试未翻译的句子",
             "保留未翻译字幕并生成文件",
         ],
     }
@@ -658,10 +662,10 @@ def test_failure_reason_copy_is_actionable():
 
     assert _run_node(js) == [
         # D-6 Z3：这几条新任务走不到（软件已自动轮换用户的 Key），旧任务落到兜底句
-        "请检查 Key、余额和网络后重试",
-        "请检查 Key、余额和网络后重试",
-        "请检查 Key、余额和网络后重试",
-        "请检查 Key、余额和网络后重试",
+        "请检查翻译密钥、账户余额和网络后重试",
+        "请检查翻译密钥、账户余额和网络后重试",
+        "请检查翻译密钥、账户余额和网络后重试",
+        "请检查翻译密钥、账户余额和网络后重试",
     ]
 
 

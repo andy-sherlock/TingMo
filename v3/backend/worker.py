@@ -8,6 +8,7 @@ Protocol: prints JSON lines to stdout for progress events.
 """
 import sys, os, json, time, builtins, logging, shutil, hashlib, tempfile, subprocess, uuid, copy, re as _re
 import math
+import threading
 from backend import hf_mirror  # noqa: F401  # 设置 HF 镜像，必须在任何 huggingface 导入前
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -355,12 +356,14 @@ from backend.job_state import is_valid_saved_translation as _is_valid_saved_tran
 from backend.config_manager import coerce_model, DEFAULT_MODEL, VALID_MODELS
 from backend.output_artifacts import (
     DOCUMENT_MODES,
+    VIDEO_MODES,
     derive_output_identity as _shared_output_identity,
     document_format,
     is_valid_document_file,
     is_valid_media_file,
     is_valid_srt_file,
     is_valid_txt_file,
+    recorded_export_video,
 )
 from backend.translation.paid_request import PaidAIUnavailable
 from backend.core.sound_map import SOUND_REFERENCE_UNAVAILABLE_MESSAGE
@@ -561,10 +564,10 @@ def _paid_wait_reporter(stage: str, percent: int):
     return on_wait
 
 
-def _paid_resume_reporter(stage: str, percent: int, message: str):
+def _paid_resume_reporter(stage: str, percent: int, message: str, *, substage=None):
     """⑦.5 R3：等过之后请求成功，把进度文字换回正常的。"""
     def on_resume():
-        stderr_progress(stage, percent, message)
+        stderr_progress(stage, percent, message, substage=substage)
 
     return on_resume
 
@@ -1364,7 +1367,8 @@ def _run_refiner(segments, llm, receipt=None, window_size=_REFINER_WINDOW_SIZE,
 
     llms = _as_paid_backends(llm)
     on_wait = _paid_wait_reporter("transcribe", 35)
-    on_resume = _paid_resume_reporter("transcribe", 35, "字幕润色中…")
+    on_resume = _paid_resume_reporter(
+        "transcribe", 35, "正在检查字幕文字", substage="checking_subtitles")
     mode = _choose_refiner_mode(receipt)
     passes = []
     if mode == "dual":
@@ -2732,7 +2736,38 @@ def _serialize_sound_conflicts(conflicts, words):
     return rows
 
 
-_SOUND_MAP_TIMEOUT_SECONDS = 1800
+_SOUND_MAP_TIMEOUT_SECONDS = 120
+
+
+def _log_sound_map_failure(stderr_file, media_path, cache_dir, failure, return_code, exc):
+    from backend.core.video_downloader import redact_download_urls
+
+    head = tail = ""
+    if stderr_file is not None:
+        try:
+            size = stderr_file.seek(0, os.SEEK_END)
+            offset = max(0, size - 4096)
+            if offset:
+                stderr_file.seek(0)
+                head = stderr_file.read(512).decode("utf-8", errors="replace")
+            stderr_file.seek(offset)
+            tail = stderr_file.read(4096).decode("utf-8", errors="replace")
+            if offset:
+                tail = tail.partition("\n")[2]
+        except OSError:
+            pass
+    stages = _re.findall(
+        r"(?m)^sound-map stage=(import_done|decode_done|vad_done)\r?$", head + "\n" + tail,
+    )
+    for path in (media_path, cache_dir):
+        for value in (str(path), path.as_posix()):
+            tail = tail.replace(value, "[路径已隐藏]")
+    tail = tail.replace(media_path.name, "[媒体名已隐藏]")
+    _log.debug(
+        "声音地图子进程失败 failure=%s stage=%s exit_code=%s error=%s stderr_tail=%r",
+        failure, stages[-1] if stages else "startup", return_code, type(exc).__name__,
+        scrub_logs(redact_download_urls("\n".join(tail.splitlines()[-8:]))),
+    )
 
 
 def _sound_map_unavailable_record(identity, reason_code):
@@ -2756,6 +2791,7 @@ def _acquire_task_sound_map(
         bundled_vad_asset_path,
         load_map_record,
         save_map_record,
+        stop_sound_map_process,
         validate_map_record,
         validate_sound_map_diagnostics,
     )
@@ -2828,18 +2864,20 @@ def _acquire_task_sound_map(
         )
         return reusable, "reused"
 
-    request_fd, request_name = tempfile.mkstemp(
-        prefix=".sound-map-request-", suffix=".json", dir=str(cache_dir)
-    )
-    os.close(request_fd)
-    result_fd, result_name = tempfile.mkstemp(
-        prefix=".sound-map-result-", suffix=".json", dir=str(cache_dir)
-    )
-    os.close(result_fd)
-    request_path = Path(request_name)
-    result_path = Path(result_name)
-    process = None
+    request_path = result_path = stderr_file = process = None
+    return_code = None
+    failure = "prepare"
     try:
+        request_fd, request_name = tempfile.mkstemp(
+            prefix=".sound-map-request-", suffix=".json", dir=cache_dir
+        )
+        request_path = Path(request_name)
+        os.close(request_fd)
+        result_fd, result_name = tempfile.mkstemp(
+            prefix=".sound-map-result-", suffix=".json", dir=cache_dir
+        )
+        result_path = Path(result_name)
+        os.close(result_fd)
         if not write_json_archive(
             request_path,
             {
@@ -2860,52 +2898,40 @@ def _acquire_task_sound_map(
             "--result",
             str(result_path),
         ]
+        stderr_file = tempfile.TemporaryFile(
+            prefix=".sound-map-stderr-", suffix=".log", dir=cache_dir,
+        )
+        if os.name == "nt":
+            os.chmod(stderr_file.name, 0o600)
+        else:
+            os.fchmod(stderr_file.fileno(), 0o600)
+        failure = "spawn"
         process = subprocess.Popen(
             command,
             shell=False,
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=stderr_file,
             cwd=str(bundle_root()),
             **subprocess_no_window_kwargs(),
         )
-        try:
-            return_code = process.wait(timeout=_SOUND_MAP_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
-            return_code = -1
-        finally:
-            if process.stdin is not None:
-                process.stdin.close()
-        result = None
-        diagnostics = None
-        if return_code == 0:
-            result_payload = read_json_archive(
-                result_path, max_bytes=17 * 1024 * 1024
-            )
-            if (
-                isinstance(result_payload, dict)
-                and set(result_payload) == {
-                    "version", "map_record", "diagnostics"
-                }
-                and result_payload["version"] == 1
-            ):
-                try:
-                    result = validate_map_record(
-                        result_payload["map_record"],
-                        expected_identity=identity,
-                    )
-                    diagnostics = validate_sound_map_diagnostics(
-                        result_payload["diagnostics"]
-                    )
-                except ValueError:
-                    result = None
-                    diagnostics = None
-        if result is None or result["map_status"] != "ok":
-            record = _sound_map_unavailable_record(identity, "map_compute_failed")
-            save_map_record(map_path, record)
-            return record, "unavailable"
+        failure = "wait"
+        return_code = process.wait(timeout=_SOUND_MAP_TIMEOUT_SECONDS)
+        if return_code != 0:
+            failure = "nonzero_exit"
+            raise RuntimeError("声音地图子进程失败")
+        failure = "result"
+        result_payload = read_json_archive(result_path, max_bytes=17 * 1024 * 1024)
+        if (
+            not isinstance(result_payload, dict)
+            or set(result_payload) != {"version", "map_record", "diagnostics"}
+            or result_payload["version"] != 1
+        ):
+            raise ValueError("声音地图子进程结果无效")
+        result = validate_map_record(result_payload["map_record"], expected_identity=identity)
+        diagnostics = validate_sound_map_diagnostics(result_payload["diagnostics"])
+        if result["map_status"] != "ok":
+            raise ValueError("声音地图子进程结果不可用")
         if not save_map_record(map_path, result):
             record = _sound_map_unavailable_record(identity, "map_save_failed")
             return record, "unavailable"
@@ -2919,16 +2945,25 @@ def _acquire_task_sound_map(
             diagnostics["peak_memory_bytes"],
         )
         return result, "recomputed"
-    except Exception:
-        if process is not None and process.poll() is None:
-            process.kill()
-            process.wait()
+    except Exception as exc:
+        if isinstance(exc, subprocess.TimeoutExpired):
+            failure = "timeout"
+        if process is not None and return_code is None:
+            return_code = process.poll()
+            if return_code is None:
+                return_code = stop_sound_map_process(process)
+        _log_sound_map_failure(stderr_file, media_path, cache_dir, failure, return_code, exc)
         record = _sound_map_unavailable_record(identity, "map_compute_failed")
         save_map_record(map_path, record)
         return record, "unavailable"
     finally:
-        request_path.unlink(missing_ok=True)
-        result_path.unlink(missing_ok=True)
+        if process is not None and process.stdin is not None:
+            process.stdin.close()
+        if stderr_file is not None:
+            stderr_file.close()
+        for path in (request_path, result_path):
+            if path is not None:
+                path.unlink(missing_ok=True)
 
 
 def _step_transcribe(stage, audio_path, transcript_path, model,
@@ -2982,9 +3017,11 @@ def _step_transcribe(stage, audio_path, transcript_path, model,
         from backend.core.extractor import get_video_duration
 
         total_duration = get_video_duration(audio_path)
-        duration_reliable = total_duration > 0
+        duration_reliable = math.isfinite(total_duration) and total_duration > 0
         transcription_started_at = time.time()
         started_monotonic = time.monotonic()
+        whisper_attempt = None
+        last_whisper_sample = None
 
         def _emit_transcription_progress(
             completed_segments: int,
@@ -2992,22 +3029,32 @@ def _step_transcribe(stage, audio_path, transcript_path, model,
             status: str = "running",
             phase: str = "recognizing_speech",
         ):
+            nonlocal last_whisper_sample
             processed = None
             remaining = None
             if duration_reliable and processed_duration is not None:
                 processed = max(0.0, min(float(processed_duration), total_duration))
                 remaining = max(0.0, total_duration - processed)
+            stream_progress = {}
+            if whisper_attempt is not None:
+                percent = 5 + round(27 * processed / total_duration) if processed is not None else 5
+                if phase == "completed":
+                    percent = 32
+                # 父进程每次汇报都要更新任务记录。百分比不变时，每十段补一次实际位置。
+                sample = (whisper_attempt, phase, percent, completed_segments // 10)
+                if sample == last_whisper_sample:
+                    return
+                last_whisper_sample = sample
+                stream_progress = {"percent": percent, "whisper_attempt": whisper_attempt}
             emit(
                 "transcription_progress",
                 **{
                     "stage": "transcribe",
-                    "message": (
-                        "正在分析声音类型"
-                        if phase == "analyzing_sound"
-                        else "语音识别完成"
-                        if phase == "completed"
-                        else "正在识别语音"
-                    ),
+                    "message": {
+                        "preparing_recognition": "正在准备语音识别模型，请稍等",
+                        "analyzing_sound": "正在分辨说话声和其他声音",
+                        "completed": "语音识别完成",
+                    }.get(phase, "正在识别语音"),
                     "transcription_phase": phase,
                     "transcription_started_at": transcription_started_at,
                     "completed_segments": int(completed_segments),
@@ -3019,36 +3066,40 @@ def _step_transcribe(stage, audio_path, transcript_path, model,
                     "audio_processed_duration": processed,
                     "audio_remaining_duration": remaining,
                     "transcription_status": status,
+                    **stream_progress,
                 },
             )
 
-        _emit_transcription_progress(0)
+        _emit_transcription_progress(0, phase="preparing_recognition")
 
         last_completed_segments = 0
         last_processed_duration = None
+        progress_lock = threading.Lock()
 
         def _trans_progress(progress):
-            nonlocal last_completed_segments, last_processed_duration
+            nonlocal last_completed_segments, last_processed_duration, whisper_attempt
             if progress == -1:
                 return
-            if isinstance(progress, dict):
-                if "completed_segments" in progress:
-                    value = progress.get("completed_segments")
-                    if value is not None:
+            # 两个识别器可能并行。一次汇报必须在同一轮的进度状态下写完。
+            with progress_lock:
+                phase = "recognizing_speech"
+                if isinstance(progress, dict):
+                    attempt = progress.get("whisper_attempt")
+                    if attempt is not None:
+                        whisper_attempt = attempt
+                    elif whisper_attempt is not None and not progress.get("phase"):
+                        # 辅助识别的音频块数不能覆盖 Whisper 本轮的位置。
+                        return
+                    if (value := progress.get("completed_segments")) is not None:
                         last_completed_segments = int(value)
-                if "processed_duration" in progress:
-                    last_processed_duration = progress.get("processed_duration")
-                _emit_transcription_progress(
-                    last_completed_segments,
-                    last_processed_duration,
-                    phase=progress.get("phase") or "recognizing_speech",
-                )
-            else:
-                last_completed_segments = int(progress)
-                _emit_transcription_progress(
-                    last_completed_segments,
-                    last_processed_duration,
-                )
+                    if "processed_duration" in progress:
+                        last_processed_duration = progress["processed_duration"]
+                    phase = progress.get("phase") or phase
+                elif whisper_attempt is None:
+                    last_completed_segments = int(progress)
+                else:
+                    return
+                _emit_transcription_progress(last_completed_segments, last_processed_duration, phase=phase)
         try:
             envelope = transcribe_v2(
                 audio_path, model_size=model,
@@ -3357,9 +3408,9 @@ def _run_transcript_refiner(api_keys, segments, receipt=None, refined_path=None,
     if not _as_paid_backends(_llm):
         return None
 
-    def _refiner_progress(done, total, label):
-        stderr_progress("transcribe", 35,
-                        f"字幕润色中（{label} {done}/{total} 窗口）")
+    def _refiner_progress(done, total, _label):
+        stderr_progress("transcribe", 35, "正在检查字幕文字",
+                        detail=f"已检查 {done}/{total} 组", substage="checking_subtitles")
 
     # A3/B14：润色只准动副本。
     working = [_clone_segment_for_refiner(segment) for segment in segments]
@@ -3894,24 +3945,28 @@ def _step_burn_or_mux(video_path, ass_path, srt_path, video_out, video_out_mux,
     if burn_flag:
         # ── Step 5: Burn (90-100%) ──
         if is_valid_media_file(Path(video_out), Path(video_out).parent):
-            stderr_progress("burn", 98, "成品文件已存在，跳过合成")
+            stderr_progress("burn", 98, "带字幕的视频已生成",
+                            actual_output_mode="burn", substage="video_ready")
         else:
             Path(video_out).unlink(missing_ok=True)
-            stderr_progress("burn", 92, "正在合成最终视频…")
+            stderr_progress("burn", 92, "正在生成带字幕的视频…", actual_output_mode="burn")
             burn_subtitles(video_path, ass_path, video_out,
                            audio_path=config.get("dl_audio_path"))
-            stderr_progress("burn", 98, "合成完成")
+            stderr_progress("burn", 98, "带字幕的视频已生成",
+                            actual_output_mode="burn", substage="video_ready")
 
     if mux_flag:
         # ── Step 5: Mux (90-100%) ──
         if is_valid_media_file(Path(video_out_mux), Path(video_out_mux).parent):
-            stderr_progress("burn", 98, "成品文件已存在，跳过封装")
+            stderr_progress("burn", 98, "带字幕的视频已生成",
+                            actual_output_mode="mux", substage="video_ready")
         else:
             Path(video_out_mux).unlink(missing_ok=True)
-            stderr_progress("burn", 92, "正在封装字幕到视频…")
+            stderr_progress("burn", 92, "正在生成带字幕的视频…", actual_output_mode="mux")
             mux_subtitles(video_path, srt_path, video_out_mux,
                           audio_path=config.get("dl_audio_path"))
-            stderr_progress("burn", 98, "封装完成")
+            stderr_progress("burn", 98, "带字幕的视频已生成",
+                            actual_output_mode="mux", substage="video_ready")
 
 
 # ── 成品交付：Worker 自己送货，送到之后才宣告完成 ──
@@ -3919,6 +3974,14 @@ def _step_burn_or_mux(video_path, ass_path, srt_path, video_out, video_out_mux,
 
 class DeliveryError(RuntimeError):
     """交付失败：任务目录内的成品必须保留，不得宣告完成。"""
+
+
+_PRODUCT_DELIVERY_ERROR = "成品已生成，没能保存到所选文件夹，请从这张卡继续保存。"
+
+
+def _project_record_save_message(output_mode):
+    document = "文稿" if output_mode == "txt" else "字幕"
+    return f"{document}已保存，但任务记录没能更新。请检查磁盘空间和文件夹权限后再试。"
 
 
 def _sha256_of(path: Path) -> str:
@@ -4028,9 +4091,12 @@ def _delivery_plan(job_dir: Path, config: dict, output_mode: str,
         if video is None or not is_valid_media_file(video, job_dir):
             raise DeliveryError("本轮没有找到可用的成品视频，不交付")
         artifacts[output_mode] = video
-    destinations = saved_output_paths(
-        config, artifacts, output_mode, export_dir=config.get("_export_target_dir"),
-    )
+    try:
+        destinations = saved_output_paths(
+            config, artifacts, output_mode, export_dir=config.get("_export_target_dir"),
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise DeliveryError("无法确定成品保存位置") from exc
     if not destinations:
         raise DeliveryError(f"未知的成品模式: {output_mode}")
     return [(artifacts[key], target) for key, target in destinations.items()]
@@ -4059,11 +4125,18 @@ def _copy_with_progress(source: Path, tmp_path: Path) -> None:
 def _land_no_replace(tmp_path: Path, target: Path) -> None:
     """把临时文件落到正式名，绝不覆盖已存在的文件。
 
-    POSIX 用 os.link（目标已存在直接 FileExistsError），Windows 用 os.rename
-    （同样不覆盖）。留下的临时文件由调用方的 finally 清理。"""
+    POSIX 用硬链接再刷盘父目录。Windows 用系统的写透移动，保留已有同名文件。
+    留下的临时文件由调用方的 finally 清理。"""
     try:
         if sys.platform == "win32":
-            os.rename(str(tmp_path), str(target))
+            import ctypes
+            from ctypes import wintypes
+
+            move = ctypes.WinDLL("kernel32", use_last_error=True).MoveFileExW
+            move.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
+            move.restype = wintypes.BOOL
+            if not move(str(tmp_path), str(target), 0x8):  # MOVEFILE_WRITE_THROUGH
+                raise ctypes.WinError(ctypes.get_last_error())
         else:
             os.link(str(tmp_path), str(target))
     except FileExistsError as exc:
@@ -4074,20 +4147,11 @@ def _land_no_replace(tmp_path: Path, target: Path) -> None:
 
 def _deliver_one(job_dir: Path, run_id: str, source: Path, target: Path, *, reuse_numbered=False):
     """§5.1 第 3–9 步。返回实际落地的路径；判定不是当前轮返回 None。"""
-    size = source.stat().st_size
-    digest = _sha256_of(source)
-
-    fd, tmp_name = tempfile.mkstemp(
-        dir=str(target.parent), prefix=".video-subber-", suffix=".part")
-    os.close(fd)
-    tmp_path = Path(tmp_name)
+    tmp_path = None
     try:
-        _copy_with_progress(source, tmp_path)                    # 第 3 步
-        _fsync_path(tmp_path)                                    # 第 4 步
-        if tmp_path.stat().st_size != size or _sha256_of(tmp_path) != digest:
-            raise DeliveryError(f"复制后核对不一致: {target.name}")  # 第 5 步
-
-        if target.exists():                                      # 第 6 步
+        size = source.stat().st_size
+        digest = _sha256_of(source)
+        if target.exists():
             if target.stat().st_size == size and _sha256_of(target) == digest:
                 # 同名且内容就是本轮成品：直接采用，不重复复制也不产生 (2)。
                 return target
@@ -4099,7 +4163,17 @@ def _deliver_one(job_dir: Path, run_id: str, source: Path, target: Path, *, reus
             for candidate in target.parent.iterdir():
                 if numbered.fullmatch(candidate.name) and files_match(source, candidate):
                     return candidate
-        if target.exists():
+
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(target.parent), prefix=".video-subber-", suffix=".part")
+        tmp_path = Path(tmp_name)
+        os.close(fd)
+        _copy_with_progress(source, tmp_path)                    # 第 3 步
+        _fsync_path(tmp_path)                                    # 第 4 步
+        if tmp_path.stat().st_size != size or _sha256_of(tmp_path) != digest:
+            raise DeliveryError(f"复制后核对不一致: {target.name}")  # 第 5 步
+
+        if target.exists():                                      # 第 6 步
             target = _free_target_name(target)
 
         # 第 7 步：改名是第一个不可逆动作，检查紧贴它前面一行。
@@ -4107,7 +4181,8 @@ def _deliver_one(job_dir: Path, run_id: str, source: Path, target: Path, *, reus
             return None
 
         _land_no_replace(tmp_path, target)                       # 第 8 步
-        _fsync_path(target.parent)                               # 第 9 步
+        if sys.platform != "win32":
+            _fsync_path(target.parent)                           # 第 9 步
         return target
     except DeliveryError:
         raise
@@ -4115,10 +4190,11 @@ def _deliver_one(job_dir: Path, run_id: str, source: Path, target: Path, *, reus
         raise DeliveryError(f"交付失败: {exc}") from exc
     finally:
         # R1：只清理本轮自己建的临时文件。除 SIGKILL 外不留 .part。
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _cleanup_after_delivery(job_dir: Path) -> None:
@@ -4177,10 +4253,12 @@ def _deliver_outputs(job_dir, config: dict, run_id: str, *,
                 ensure_output_folder(folder)
             except (OSError, ValueError, RuntimeError) as exc:
                 raise DeliveryError("无法准备默认成品文件夹") from exc
-    _ensure_save_dir(folder)
+    try:
+        _ensure_save_dir(folder)
+    except OSError as exc:
+        raise DeliveryError("无法准备成品文件夹") from exc
 
-    reuse_numbered = bool(output_mode in DOCUMENT_MODES and config.get("_export_only")
-                          and config.get("_resume_export_delivery") is True)
+    reuse_numbered = bool(config.get("_export_only") and config.get("_resume_export_delivery") is True)
     for source, target in plan:
         if _deliver_one(job_dir, run_id, source, target, reuse_numbered=reuse_numbered) is None:
             return False
@@ -4403,7 +4481,8 @@ def _layout_material_hash(payload):
 
 def _remember_export_material(job_dir, run_id, source_hash, segments, *,
                               srt_path=None, sub_splits=None, translation_summary=None,
-                              sound_conflicts=None, output_mode="srt", txt_path=None):
+                              sound_conflicts=None, output_mode="srt", txt_path=None,
+                              video_path=None, video_audio=None):
     """在等待选择或交付前，保存一份独立的已定逐句材料。"""
     export_id = run_id if _re.fullmatch(r"[0-9a-f]{32}", run_id or "") else uuid.uuid4().hex
     frozen = copy.deepcopy(segments)
@@ -4427,19 +4506,26 @@ def _remember_export_material(job_dir, run_id, source_hash, segments, *,
         payload["translation_summary"] = summary
     if output_mode == "srt":
         payload["layout_material_sha256"] = _layout_material_hash(payload)
+    if output_mode in VIDEO_MODES:
+        video = Path(video_path)
+        ensure_no_symlink(job_dir, video)
+        if video.parent != Path(job_dir) or not is_valid_media_file(video, job_dir):
+            raise FinalExportError("无法确认本轮视频成品。")
+        payload.update(video_name=video.name, video_bytes=video.stat().st_size, video_audio=video_audio)
     directory = _final_export_dir(job_dir, export_id, create=True)
-    document_path = txt_path if output_mode == "txt" else srt_path
+    doc_mode = document_format(output_mode)
+    document_path = txt_path if doc_mode == "txt" else srt_path
     if document_path:
         source = Path(document_path)
         target = directory / source.name
         ensure_no_symlink(source, target)
-        if not is_valid_document_file(source, job_dir, output_mode) or not _still_current_run(job_dir, run_id):
+        if not is_valid_document_file(source, job_dir, doc_mode) or not _still_current_run(job_dir, run_id):
             raise FinalExportError("无法确认本轮字幕文件。")
         shutil.copyfile(source, target)
         if _sha256_of(source) != _sha256_of(target):
             raise FinalExportError("本轮字幕副本核对不一致。")
-        payload[f"{output_mode}_sha256"] = _sha256_of(target)
-        payload[f"{output_mode}_name"] = target.name
+        payload[f"{doc_mode}_sha256"] = _sha256_of(target)
+        payload[f"{doc_mode}_name"] = target.name
     _save_export_record(job_dir, run_id, export_id, payload, pending=True)
     return export_id
 
@@ -4450,9 +4536,21 @@ def _run_pure_export(job_dir, config, run_id):
     if not _export_still_current(job_dir, run_id, export_id):
         raise FinalExportError("本次保存已被新的任务操作替代。")
     meta = json.loads((Path(job_dir) / "meta.json").read_text(encoding="utf-8"))
-    mode = document_format(config.get("outputMode"))
+    output_mode = meta.get("actual_output_mode") or document_format(config.get("outputMode"))
+    mode = document_format(output_mode)
     name_key, hash_key = f"{mode}_name", f"{mode}_sha256"
-    payload = _load_export_record(job_dir, export_id, mode)
+    payload = _load_export_record(job_dir, export_id, output_mode)
+    result_video = None
+    if output_mode in VIDEO_MODES:
+        video = recorded_export_video(job_dir, payload or {})
+        if (video is None or not payload.get(hash_key)
+                or not is_valid_media_file(video, job_dir)):
+            raise FinalExportError("任务里的成品视频或字幕已缺失或损坏，无法继续保存。")
+        try:
+            _validate_output_audio(payload.get("video_audio"), output_mode, video)
+        except SubtitleOutputError as exc:
+            raise FinalExportError("任务里的成品视频音轨已损坏，无法继续保存。") from exc
+        result_video = str(video)
     previous_id = config.get("_previous_export_id")
     if payload is None and previous_id:
         previous = _load_export_record(job_dir, previous_id, mode)
@@ -4608,7 +4706,7 @@ def _run_pure_export(job_dir, config, run_id):
 
     def save_completion(partial=None):
         ck.save("done", meta=checkpoint_meta, run_id=run_id,
-                **result_document, output_mode=mode,
+                **result_document, result_video=result_video, output_mode=output_mode,
                 export_layout_notice=bool(payload.get("layout_notice")),
                 **({"partial_result": partial} if partial else {}),
                 **({"sentence_result": sentence_result} if sentence_result is not None else {}),
@@ -4627,7 +4725,9 @@ def _run_pure_export(job_dir, config, run_id):
                     and archive.get("project_id") == Path(job_dir).name
                     and archive.get("source_sha256") == source_hash
                     and archive.get("run_id") == origin_run):
-                emit("error", message="字幕已保存，但缺少本轮逐句资料，项目档未更新。",
+                document = "文稿" if mode == "txt" else "字幕"
+                emit("error", message=f"{document}已保存，但缺少逐句记录，任务记录没能更新。",
+                     failure_kind="project_record_save_failed",
                      resume_action="save", export_id=export_id, actual_output_mode=mode,
                      failed_segments=[])
                 return True
@@ -4639,18 +4739,18 @@ def _run_pure_export(job_dir, config, run_id):
                 )}
                 recorded_partial.update(status="partial", output_ready=True)
                 save_completion(recorded_partial)
-                emit("partial", **recorded_partial, **result_document, result_video=None,
+                emit("partial", **recorded_partial, **result_document, result_video=result_video,
                      export_layout_notice=bool(payload.get("layout_notice")), **quality_fields)
             else:
                 save_completion()
-                emit("done", **result_document, result_video=None, failed_segments=[],
+                emit("done", **result_document, result_video=result_video, failed_segments=[],
                      export_layout_notice=bool(payload.get("layout_notice")), **quality_fields)
             return True
         if not save_project(Path(job_dir).name, run_id, source_hash, segments,
                             lambda: _export_still_current(job_dir, run_id, export_id),
                             sound_conflicts=payload.get("sound_conflicts")):
             return False
-        common = {**result_document, "result_video": None,
+        common = {**result_document, "result_video": result_video,
                   "export_layout_notice": bool(payload.get("layout_notice")), **quality_fields}
         if failed:
             save_completion(partial)
@@ -4661,10 +4761,10 @@ def _run_pure_export(job_dir, config, run_id):
         return True
 
     try:
-        _deliver_outputs(job_dir, config, run_id, video_path=None,
+        _deliver_outputs(job_dir, config, run_id, video_path=result_video,
                          srt_path=str(document_path) if mode == "srt" else None,
                          **({"txt_path": str(document_path)} if mode == "txt" else {}),
-                         output_mode=mode, on_delivered=announce)
+                         output_mode=output_mode, on_delivered=announce)
     except (ProjectArchiveError, DeliveryError) as exc:
         if translation is not None:
             exc.translation_summary = translation_summary_snapshot(translation)
@@ -4719,12 +4819,14 @@ def main():
         except (FinalExportError, ValueError) as exc:
             emit("error", message=str(exc), failed_segments=[])
         except ProjectArchiveError as exc:
-            emit("error", message="字幕成品已保存，本机项目档未能更新。请检查磁盘空间和权限后在此任务重试。",
+            emit("error", message=_project_record_save_message(config.get("outputMode")),
+                 failure_kind="project_record_save_failed", resume_action="save",
                  failed_segments=[], **getattr(exc, "sentence_result", {}),
                  **({"translation_summary": exc.translation_summary}
                     if hasattr(exc, "translation_summary") else {}))
         except DeliveryError as exc:
-            emit("error", message="保存成品到目标文件夹失败，成品仍在任务里，请稍后重试。",
+            emit("error", message=_PRODUCT_DELIVERY_ERROR,
+                 failure_kind="product_delivery_failed", resume_action="save",
                  failed_segments=[], **getattr(exc, "sentence_result", {}),
                  **({"translation_summary": exc.translation_summary}
                     if hasattr(exc, "translation_summary") else {}))
@@ -4849,7 +4951,7 @@ def main():
         stage = _invalidate_stale_caches(stage, old_config, config,
                                          SETTING_STAGE, STAGE_ORDER, STAGE_CACHE, ck)
 
-        stderr_progress("start", 0, "正在准备…")
+        stderr_progress("start", 0, "正在准备…", actual_output_mode=output_mode)
 
         # ── Step 1: Extract Audio (0-5%) ──
         video_width, video_height, source_audio_state = _step_extract_audio(stage, video_path, audio_path, config, ck)
@@ -4889,7 +4991,8 @@ def main():
                     ck.save("transcribe", meta=_checkpoint_meta(config))
                     raise PaidAIUnavailable("no_key", _FOREIGN_NO_KEY_MESSAGE)
 
-        stderr_progress("transcribe", 33, "正在分析声音参考…", recognized_language=language)
+        stderr_progress("transcribe", 33, "正在校准人声时间", recognized_language=language,
+                        substage="checking_speech_timing")
         map_source = config.get("dl_audio_path") or video_path
         map_source_path = Path(map_source)
         expected_map_source_hash = (
@@ -4922,9 +5025,9 @@ def main():
         stderr_progress(
             "transcribe",
             34,
-            "声音参考分析完成"
+            "已校准人声时间"
             if map_record["map_status"] == "ok"
-            else SOUND_REFERENCE_UNAVAILABLE_MESSAGE,
+            else "已跳过人声检查，继续生成字幕",
         )
 
         # P390：缓存恢复和首次转录都在这里汇合。先按原始词建立句子组，
@@ -4966,10 +5069,11 @@ def main():
             "transcribe", 35,
             _p395_transcribe_message(
                 total,
-                "本次只用 AI 翻译" if translate_only else boundary_fallback_reason,
+                None if translate_only else boundary_fallback_reason,
                 ((transcription.receipt.observation_evidence or {})
                  .get("punctuation", {}).get("missing_chunks", 0)),
-            ) + ("，中文按识别原文输出" if chinese_direct else ""),
+            ) + ("，使用听墨自带的分句方式" if translate_only else "")
+            + ("，中文按识别原文输出" if chinese_direct else ""),
         )
 
         # G2/A2+A8：润色阶段的入口统一走这一个调用——**先读成品，读不到再看
@@ -5073,7 +5177,7 @@ def main():
 
         stderr_progress("validate", 98, "正在校验成品…", retry_status="post_processing" if config.get("_partial_retry") else None)
         product_path = video_out if burn_flag else video_out_mux if mux_flag else None
-        _validate_output_audio(source_audio_state, output_mode, product_path)
+        product_audio = _validate_output_audio(source_audio_state, output_mode, product_path)
 
         # 保留 input 视频，允许用户切换设置后作为新任务重跑。
         # 视频仅在用户主动取消任务（DELETE /api/jobs/{id}）时清理。
@@ -5084,17 +5188,17 @@ def main():
         result_video = video_out if burn_flag else (
             video_out_mux if mux_flag else None
         )
-        if output_mode in DOCUMENT_MODES:
+        if output_mode in (*DOCUMENT_MODES, *VIDEO_MODES):
             ready_export_id = None
             try:
                 ready_export_id = _remember_export_material(
                     job_dir, run_id, input_content_sha256, segments,
-                    srt_path=srt_path if output_mode == "srt" else None, sub_splits=sub_splits,
-                    output_mode=output_mode, **txt_output,
+                    srt_path=None if txt_output else srt_path, sub_splits=sub_splits,
+                    output_mode=output_mode, video_path=result_video, video_audio=product_audio, **txt_output,
                     translation_summary=translation_summary, sound_conflicts=sound_conflicts)
-            except (FinalExportError, OSError, TypeError, ValueError):
-                _log.warning("未能保存本轮字幕的恢复记录；继续尝试正常交付。")
-            if ready_export_id or not chinese_direct:
+            except (FinalExportError, OSError, TypeError, UnsafeCachePath, ValueError):
+                _log.warning("未能保存本轮成品的恢复记录；继续尝试正常交付。")
+            if ready_export_id or (output_mode in DOCUMENT_MODES and not chinese_direct):
                 save_resume_fields = {"resume_action": "save", "export_id": ready_export_id,
                                       "actual_output_mode": output_mode}
 
@@ -5144,7 +5248,8 @@ def main():
             sys.stdout = _real_stdout
             _dur_str = f"合计={time.time() - _t_start:.0f}s"
             logging.getLogger("worker").info("步骤耗时: %s", _dur_str)
-            emit("progress", stage="burn", percent=100, message="完成", detail="")
+            emit("progress", stage="burn" if product_path else "subtitle",
+                 percent=100, message="处理完成", detail="")
             if failed:
                 emit(
                     "partial",
@@ -5189,7 +5294,8 @@ def main():
         _log.exception("成品已交付，但本机项目档未能保存")
         from backend.job_state import translation_summary_snapshot
         safe_summary = translation_summary_snapshot(translation_summary)
-        emit("error", message="字幕成品已保存，本机项目档未能更新。请检查磁盘空间和权限后在此任务重试。",
+        emit("error", message=_project_record_save_message(output_mode),
+             failure_kind="project_record_save_failed",
              **result_document, result_video=result_video, failed_segments=[],
              **save_resume_fields,
              **settled_retry_counts,
@@ -5203,7 +5309,11 @@ def main():
         safe_summary = translation_summary_snapshot(translation_summary)
         emit(
             "error",
-            message="保存成品到目标文件夹失败，成品仍在任务里，请稍后重试。",
+            message=(
+                _PRODUCT_DELIVERY_ERROR if save_resume_fields else
+                "成品未能保存，任务记录也没能写入。请检查磁盘空间和文件夹的写入权限，然后重新处理。"
+            ),
+            failure_kind="product_delivery_failed",
             failed_segments=[],
             **save_resume_fields,
             **settled_retry_counts,
@@ -5251,8 +5361,8 @@ def main():
             error_fields["transcription_shortfall"] = _err_shortfall
         emit(
             "error",
-            message=_terminal_error_message(e),
             failed_segments=[],
+            **_terminal_error_fields(e),
             **error_fields,
         )
 
@@ -5289,8 +5399,6 @@ def _friendly_error(raw: str) -> str:
         return NO_AUDIO_MESSAGE
     if "未检测到任何语音内容" in raw:
         return "视频中没有检测到语音。可能原因：视频为纯音乐、静音、或音频格式损坏。请确认视频有声音后重试。"
-    if "No such file" in raw or "FileNotFound" in raw:
-        return "缺少必要的模型文件。请回到主界面执行一键准备，或点击一键修复后重试。"
     _raw_lower = raw.lower()
     if "memoryerror" in _raw_lower or "out of memory" in _raw_lower or "cannot allocate memory" in _raw_lower:
         return "内存不足，无法处理该视频。请尝试切换到更省内存的模型（如 large-v3-turbo），或关闭其他占用内存的程序后重试。"
@@ -5303,26 +5411,37 @@ def _friendly_error(raw: str) -> str:
     return f"处理过程中断。错误详情：{raw[:80]}"
 
 
-def _terminal_error_message(error) -> str:
-    """D-1：付费 AI 不会自己好的错，文字本身就是给用户看的，原样显示。"""
-    from backend.translation.paid_request import PaidAIUnavailable
+def _terminal_error_fields(error) -> dict:
+    """用错误类型决定恢复动作，把给用户看的文字单独传过去。"""
+    from backend.model_registry import ModelNotReady
 
     if isinstance(error, PaidAIUnavailable):
-        return str(error)
+        return {"message": str(error)}
     shortfall = getattr(error, "shortfall", None)
     if isinstance(shortfall, dict) and shortfall.get("message") == str(error):
-        return shortfall["message"]
-    return _friendly_error(str(error))
+        return {"message": shortfall["message"]}
+    if isinstance(error, ModelNotReady):
+        return {"failure_kind": "model_not_ready",
+                "message": "还缺少生成字幕所需的组件，请准备好组件后再试。"}
+    raw = str(error)
+    if isinstance(error, FileNotFoundError) or "No such file" in raw or "FileNotFound" in raw:
+        return {"failure_kind": "required_file_missing",
+                "message": "找不到处理所需的文件。请检查原视频是否还在，或重新准备字幕组件。"}
+    return {"message": _friendly_error(raw)}
 
 
 def stderr_progress(stage: str, percent: int, message: str, detail: str = "", retry_status=None,
-                    *, recognized_language=None):
+                    *, recognized_language=None, actual_output_mode=None, substage=None):
     """普通进度。和其他汇报一样只走 emit 这一个出口（P514）。"""
     payload = {"stage": stage, "percent": percent, "message": message, "detail": detail}
     if retry_status is not None:
         payload["retry_status"] = retry_status
     if recognized_language is not None:
         payload["recognized_language"] = recognized_language
+    if actual_output_mode is not None:
+        payload["actual_output_mode"] = actual_output_mode
+    if substage is not None:
+        payload["substage"] = substage
     emit("progress", **payload)
 
 

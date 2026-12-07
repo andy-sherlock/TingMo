@@ -445,7 +445,7 @@ class TestB6TranslationSplit(unittest.TestCase):
         self.assertIn('>智能翻译<', self.html)
 
     def test_smart_subtitle_plain_language(self):
-        self.assertIn('用 Claude、GPT 这类大模型翻译，更懂上下文和专业词，需要你自己的 API Key。',
+        self.assertIn('用 Claude、GPT 等平台翻译字幕，需要你自己的翻译密钥。',
                       self.html)
 
     def test_translation_mode_switch_is_removed(self):
@@ -541,7 +541,7 @@ class TestC3FinalInformationArchitecture(unittest.TestCase):
         self.assertIn("env-status-line", self.html)
         self.assertNotIn("顶栏就绪药丸", self.html,
                          "运行环境已改成顶部文字状态行，注释也不能再叫药丸")
-        for label in ["语音识别", "识别增强", "声音分类", "视频处理"]:
+        for label in ["语音识别", "辅助识别", "分辨说话声", "视频处理"]:
             self.assertIn(label, self.html)
         for state_id in ["envStatevoice", "envStateenhance",
                          "envStatesound", "envStatevideo"]:
@@ -591,9 +591,9 @@ class TestC3FinalInformationArchitecture(unittest.TestCase):
     def test_p357_whisper_runtime_not_ready_marks_voice_unavailable(self):
         """P357: 包和模型都在但 Metal 不可用时，顶部语音识别不能显示绿色。"""
         body = self._fn_body("_envComponents")
-        self.assertIn("runtime:'语音识别运行环境不可用'", self.compact)
+        self.assertIn("runtime:'语音识别组件暂时无法运行'", self.compact)
         self.assertIn(
-            "if(o.runtime_ready===false)return{dot:'err',text:copy.runtime||copy.bad,detail:o.runtime_error||'',repairable:false,preparable:false}",
+            "if(o.runtime_ready===false)return{dot:'err',text:copy.runtime||copy.bad,repairable:false,preparable:false}",
             body)
         self.assertIn("preparable:asr.preparable||align.preparable", body)
 
@@ -617,8 +617,7 @@ class TestC3FinalInformationArchitecture(unittest.TestCase):
                         "运行态不可用要先于一键准备判断")
 
         modal_body = self._fn_body("openRuntimeBlockedModal")
-        self.assertIn("模型已经下载", modal_body)
-        self.assertIn("普通桌面或Tauri环境", modal_body)
+        self.assertIn("语音识别组件暂时无法运行，请关闭并重新打开听墨", modal_body)
         for forbidden in ["第一次使用", "一键准备", "下载语音识别模型"]:
             self.assertNotIn(forbidden, modal_body)
 
@@ -671,7 +670,7 @@ console.log(JSON.stringify({
         self.assertEqual(result.returncode, 0, result.stderr)
         data = json.loads(result.stdout)
         self.assertEqual(data["voiceDot"], "err")
-        self.assertIn("运行环境不可用", data["voiceText"])
+        self.assertIn("语音识别组件暂时无法运行", data["voiceText"])
         self.assertFalse(data["voicePreparable"])
         self.assertTrue(data["runtimeBlocked"])
         self.assertFalse(data["needsPrepare"])
@@ -795,19 +794,19 @@ console.log(JSON.stringify({threw,opened,closed}));
         self.assertFalse(data["closed"]["app"], "关闭后 .app 不应残留 drawer-open")
         self.assertFalse(data["closed"]["drawer"], "关闭后抽屉应收起")
 
-    def test_p359_running_job_card_has_percent_and_stop_button(self):
-        """P359: 用户开始任务后，任务卡要同时看到数字百分比和停止任务按钮。"""
+    def test_p359_running_job_card_has_percent_and_delete_button(self):
+        """P359: 用户开始任务后，任务卡要同时看到数字百分比和删除任务按钮。"""
         add_body = self._fn_body("addJobCard")
         self.assertIn("job-card-percent", add_body)
         self.assertIn("id=\"pct-${jid}\"", add_body)
         self.assertIn("job-card-stop", add_body)
-        self.assertIn("停止任务", add_body)
+        self.assertIn("删除任务", add_body)
         self.assertIn("onclick=\"cancelCard('${jid}')\"", add_body)
 
-        self.assertIn("function setJobProgress(jid,percent,stage,message,detail)", self.html)
+        self.assertIn("function setJobProgress(jid,state)", self.html)
         # **保护权交接（2026-08-20 · G9/P422 减法回炉）**：WebSocket 和查询接口
         # 共用固定公开状态，并由唯一入口 applyTaskState 渲染。
-        self.assertIn("setJobProgress(jid,state.percent,state.phase,state.display_message", self.compact)
+        self.assertIn("setJobProgress(jid,state)", self.compact)
         # **保护权交接（2026-08-19 · G9/P422）**：运行中的 WebSocket 推的是公开快照（type:'state'），
         # 不再是 Worker 原始消息，因此与查询接口共用同一行渲染调用。
         # 「两条通道都能渲染进度」这件事保护范围没变，实现合一了。

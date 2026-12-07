@@ -397,26 +397,26 @@ class TestFrontendModelList(unittest.TestCase):
         self.assertIn("installed_pkg", self.html)
         self.assertIn("model_ready", self.html)
         self.assertIn("语音识别模型未下载", self.html)
-        self.assertIn("识别增强组件未安装", self.html)
-        self.assertIn("识别增强模型未下载", self.html)
-        self.assertIn("时间轴对齐组件未安装", self.html)
-        self.assertIn("时间轴对齐模型未下载", self.html)
-        self.assertIn("声音分类组件未安装", self.html)
-        self.assertIn("声音分类模型未下载", self.html)
+        self.assertIn("辅助识别组件未安装", self.html)
+        self.assertIn("辅助识别模型未下载", self.html)
+        self.assertIn("校准字幕时间的组件未安装", self.html)
+        self.assertIn("校准字幕时间的模型未下载", self.html)
+        self.assertIn("分辨说话声的组件未安装", self.html)
+        self.assertIn("分辨说话声的模型未下载", self.html)
 
     def test_p323_component_names_consistent_between_ok_and_missing(self):
         """B4: 同一组件就绪态和缺失态必须用同一个名字，不能就绪叫「字幕处理」缺失叫「语音识别」。"""
-        self.assertIn("识别增强已就绪", self.html)
-        self.assertIn("时间轴对齐已就绪", self.html)
+        self.assertIn("辅助识别已就绪", self.html)
+        self.assertIn("校准字幕时间的组件已就绪", self.html)
         self.assertNotIn("字幕处理组件未安装", self.html)
         self.assertNotIn("字幕处理模型未下载", self.html)
 
     def test_p324_recovered_interrupted_missing_original_model_modal(self):
         """P324: 恢复旧任务时原模型缺失，要让用户选择重新下载或换模型重新跑。"""
         for text in [
-            "之前使用的模型已经不存在",
+            "之前使用的模型已不可用",
             "重新下载原模型",
-            "换模型重新跑",
+            "换个模型重新识别",
             "取消",
         ]:
             self.assertIn(text, self.html)
@@ -426,16 +426,15 @@ class TestFrontendModelList(unittest.TestCase):
 
     def test_p321_delete_occupied_error_uses_modal_copy(self):
         """P321: Windows 文件占用要弹人话提示，不只给技术错误。"""
-        self.assertIn("模型文件正在被占用", self.html)
-        self.assertIn("暂时删不了这个模型", self.html)
-        self.assertIn("showModelOccupiedModal", self.html)
+        self.assertIn("模型暂时无法删除", self.html)
+        self.assertIn("if(data.error_code==='model_in_use')showModelOccupiedModal(data.error)", self.html)
 
     def test_model_status_copy_explains_managed_shared_missing_and_downloading(self):
         """C2: 模型状态必须解释自管、共享缓存、未下载、下载中四种状态。"""
         self.assertIn("formatModelStatusText", self.html)
         for text in [
             "已下载，可在本应用内删除",
-            "可使用，但来自共享缓存，不能在这里删除",
+            "这份模型保存在其他位置，可以使用。",
             "未下载，点击圆点下载",
             "正在下载",
         ]:
@@ -449,16 +448,16 @@ class TestFrontendModelList(unittest.TestCase):
     def test_job_progress_copy_is_humanized_for_poll_and_websocket(self):
         """C2: 轮询和 WebSocket 进度都应走同一个人话文案函数。"""
         self.assertIn("formatJobProgressText", self.html)
-        self.assertIn("正在检查转录结果", self.html)
+        self.assertIn("正在检查字幕文字", self.html)
         self.assertIn("正在翻译字幕", self.html)
         self.assertIn("正在生成字幕文件", self.html)
-        self.assertIn("正在封装视频", self.html)
-        self.assertIn("function setJobProgress(jid,percent,stage,message,detail)", self.html)
-        self.assertIn("formatJobProgressText(stage,message,detail)", self.html)
+        self.assertIn("正在生成带字幕的视频", self.html)
+        self.assertIn("function setJobProgress(jid,state)", self.html)
+        self.assertIn("formatJobProgressText(state)", self.html)
         compact = self.html.replace(" ", "")
         # **保护权交接（2026-08-20 · G9/P422 减法回炉）**：WebSocket 和查询接口
         # 共用固定公开状态，并由唯一入口 applyTaskState 渲染。
-        self.assertIn("setJobProgress(jid,state.percent,state.phase,state.display_message", compact)
+        self.assertIn("setJobProgress(jid,state)", compact)
         # **保护权交接（2026-08-19 · G9/P422）**：运行中的 WebSocket 推的是公开快照（type:'state'），
         # 不再是 Worker 原始消息，因此与查询接口共用同一行渲染调用。
         # 「两条通道都能渲染进度」这件事保护范围没变，实现合一了。
@@ -506,10 +505,10 @@ class TestFrontendModelList(unittest.TestCase):
             self.assertIn(phrase, body)
 
     def test_burn_complete_progress_keeps_done_copy(self):
-        """C2 review: burn 阶段后端发「完成」时，前端不能改写成正在封装视频。"""
-        m = re.search(r"function formatJobProgressText\(stage,message,detail\)\{(?P<body>.*?)\n\}", self.html, re.S)
+        """C2 review: 视频输出达到完成状态时，文案显示处理完成。"""
+        m = re.search(r"function formatJobProgressText\([^)]*\)\{(?P<body>.*?)\n\}", self.html, re.S)
         self.assertIsNotNone(m, "找不到 formatJobProgressText 函数")
-        self.assertIn("raw==='完成'", m.group("body"))
+        self.assertIn("if(percent===100)return '处理完成'", m.group("body"))
 
     def test_model_status_copy_uses_text_content_not_inner_html(self):
         """C2 review: 模型状态文案应用 textContent 写入，避免未来动态字段变复杂时引入 HTML 通道。"""
@@ -755,20 +754,24 @@ class TestP321DeleteOccupiedError(unittest.TestCase):
             model_dir = mm._model_storage_dir("large-v2", backend="mlx")
             model_dir.mkdir(parents=True)
             result = mm.delete_model("large-v2", backend="mlx")
-        self.assertIn("模型文件正在被占用", result.get("error", ""))
-        self.assertIn("重启 App", result.get("error", ""))
+        self.assertEqual(result.get("error_code"), "model_in_use")
+        self.assertIn("请等任务结束后再删除", result.get("error", ""))
+        self.assertIn("重新打开听墨", result.get("error", ""))
 
 
 class TestP322WorkerModelMissingCopy(unittest.TestCase):
-    """P322: worker 缺模型文案必须改成一键准备 / 一键修复口径。"""
+    """P322: 缺模型文件时，公开任务状态带上准备和修复动作。"""
 
     def test_model_missing_error_points_to_prepare_or_repair(self):
-        from backend.worker import _friendly_error
-        msg = _friendly_error("FileNotFoundError: model file missing")
-        self.assertIn("一键准备", msg)
-        self.assertIn("一键修复", msg)
-        self.assertNotIn("下次启动", msg)
-        self.assertNotIn("自动下载", msg)
+        from backend.job_state import build_public_task_state
+        from backend.worker import _terminal_error_fields
+
+        fields = _terminal_error_fields(RuntimeError("FileNotFoundError: model file missing"))
+        state = build_public_task_state({"status": "error", **fields, "error": fields["message"]})
+        self.assertEqual(state["actions"]["error_actions"], ["prepare", "repair"])
+        self.assertIn("重新准备字幕组件", fields["message"])
+        self.assertNotIn("下次启动", fields["message"])
+        self.assertNotIn("自动下载", fields["message"])
 
 
 class TestP324RecoverInterruptedMissingOriginalModel(unittest.TestCase):
@@ -1037,8 +1040,8 @@ class TestC3ReviewFixBatch(unittest.TestCase):
         self.assertIn('<div class="env-banner" id="envBanner"></div>', self.html)
         self.assertNotIn("正在检测运行环境", self.html)
         for token in ['id="envBanner"', 'id="envPill"', "env-status-line",
-                      "运行环境未准备好",
-                      "语音识别", "识别增强", "声音分类", "视频处理",
+                      "还缺少生成字幕所需的组件",
+                      "语音识别", "辅助识别", "分辨说话声", "视频处理",
                       "renderEnvStatusLine", "renderEnvBanner"]:
             self.assertIn(token, self.html, f"检测三层表达缺少 {token}")
         self.assertNotIn('id="envBar"', self.html,
@@ -1066,21 +1069,25 @@ class TestC3ReviewFixBatch(unittest.TestCase):
             self.assertIn(token, self.html, f"repair 接线缺少 {token}")
 
     def test_b2_job_error_offers_prepare_or_repair_action(self):
-        """任务错误提示里出现一键准备/一键修复时，要给可点的按钮。"""
-        self.assertIn("renderErrorActions", self.html)
+        """任务状态给出准备或修复动作时，错误卡的按钮要接上。"""
+        self.assertIn("renderErrorActions(err,msg)", self.html)
 
     # ── B5: 加载竞态 ──
-    def test_b5_reconnect_waits_for_model_status(self):
-        """恢复检查前必须先拿到模型状态，状态未知时不误弹缺模型弹窗。"""
-        restore = re.search(r"fetchModelStatus\(\)\.finally\(\(\)=>\{(.*?)\n    \}\);", self.html, re.S)
-        self.assertIsNotNone(restore)
-        self.assertIn("restoreActiveJobsAtStartup()", restore[1])
-        self.assertIn("if(!md)return true", self.html)
+    def test_b5_reconnect_does_not_mistake_unknown_model_status_for_missing(self):
+        """模型查询和旧任务恢复可以并行；只有已查到的缺失才提前拦截。"""
+        from test.test_d1b_frontend import _function_source, _run_node
+
+        result = _run_node(_function_source("isOriginalModelReady") + """
+const DEFAULT_MODEL='large-v2';
+const modelDownloads={'large-v3':{downloaded:false}};
+console.log(JSON.stringify([isOriginalModelReady({}),isOriginalModelReady({model:'large-v3'})]));
+""")
+        self.assertEqual(result, [True, False])
 
     # ── 非阻塞项 ──
     def test_n1_unreachable_backend_is_explicit(self):
         """连不上后端要明说，不能渲染成「模型未下载」。"""
-        self.assertIn("无法连接后端", self.html)
+        self.assertIn("暂时连不上听墨的处理服务", self.html)
         self.assertIn("renderBackendUnreachable", self.html)
 
     def test_n6_recovery_redownload_persists_model_choice(self):
@@ -1179,7 +1186,7 @@ class TestN3DeleteErrorNarrowing(unittest.TestCase):
             model_dir = mm._model_storage_dir("large-v2", backend="mlx")
             model_dir.mkdir(parents=True)
             result = mm.delete_model("large-v2", backend="mlx")
-        self.assertIn("模型文件正在被占用", result.get("error", ""))
+        self.assertEqual(result.get("error_code"), "model_in_use")
 
     def test_other_oserror_not_reported_as_occupied(self):
         import tempfile

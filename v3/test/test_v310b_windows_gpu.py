@@ -310,6 +310,47 @@ def test_extension_rejects_unrelated_top_level_module(extension):
         desktop_entry._validated_extension(folder, tag)
 
 
+@pytest.mark.parametrize("legacy,problem", [
+    (False, None), (True, None), (False, "schema"), (False, "ready_type"),
+    (False, "tag"), (False, "outside"), (False, "linked_package"), (False, "extra_package"),
+])
+def test_only_explicit_install_probe_loads_an_unready_cuda_pack(
+    extension, monkeypatch, tmp_path, legacy, problem,
+):
+    folder, packages, tag = extension
+    root = folder.parent
+    if legacy or problem == "outside":
+        folder = folder.rename(root / (".installing-" + tag) if legacy else tmp_path / tag)
+        packages = folder / "site-packages"
+    manifest = {"schema_version": 1, "ready": False, "compat_tag": tag}
+    if problem == "schema":
+        manifest["schema_version"] = True
+    if problem == "ready_type":
+        manifest["ready"] = 0
+    if problem == "tag":
+        manifest["compat_tag"] = "old-tag"
+    if problem == "linked_package":
+        (packages / "torch/lib/linked.dll").symlink_to(tmp_path / "elsewhere.dll")
+    if problem == "extra_package":
+        (packages / "subprocess.py").touch()
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(desktop_entry, "is_frozen", lambda: True)
+    monkeypatch.setattr(desktop_entry, "cuda_runtime_roots", lambda: (root,))
+    monkeypatch.setattr(desktop_entry.importlib.metadata, "version", lambda _: "2.12.0+cpu")
+    monkeypatch.delitem(sys.modules, "torch", raising=False)
+    loaded = []
+    monkeypatch.setattr(desktop_entry, "_load_external_torch",
+                        lambda packages, tag, *, probe: loaded.append((packages, tag, probe)))
+    assert desktop_entry.find_cuda_extension(tag) is None
+    assert not desktop_entry._mount_windows_cuda_runtime(probe=True)
+    assert not desktop_entry._mount_windows_cuda_runtime(probe=False, staged_folder=str(folder))
+    assert desktop_entry._mount_windows_cuda_runtime(
+        probe=True, staged_folder=str(folder),
+    ) == (problem is None)
+    assert loaded == ([(packages, tag, True)] if problem is None else [])
+
+
 @pytest.mark.parametrize("problem", [None, "bad DLL", "wrong CUDA version"])
 def test_external_import_takes_precedence_and_rolls_back(extension, monkeypatch, problem):
     folder, packages, tag = extension

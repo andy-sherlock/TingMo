@@ -17,6 +17,7 @@ _SRT_TIMELINE = re.compile(
 _FFPROBE_TIMEOUT = 30
 _COMPARE_CHUNK_SIZE = 1024 * 1024
 DOCUMENT_MODES = ("srt", "txt")
+VIDEO_MODES = ("burn", "mux")
 CUSTOM_OUTPUT_NAME = "听墨成品"
 _OWNERSHIP_FILE = ".tingmo-output.json"
 
@@ -248,3 +249,17 @@ def is_valid_media_file(path: Path, job_dir: Path) -> bool:
     except (OSError, subprocess.TimeoutExpired):
         return False
     return result.returncode == 0 and bool((result.stdout or "").strip())
+
+
+def recorded_export_video(job_dir: Path, record: dict) -> Path | None:
+    """保存恢复只使用记录绑定的任务内视频。"""
+    name, size = record.get("video_name"), record.get("video_bytes")
+    if (not isinstance(name, str) or not name or Path(name).name != name
+            or type(size) is not int or size <= 0):
+        return None
+    path = job_dir / name
+    try:
+        info = direct_path_stat(path)
+    except (OSError, ValueError):
+        return None
+    return path if stat.S_ISREG(info.st_mode) and info.st_size == size else None

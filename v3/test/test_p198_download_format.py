@@ -15,7 +15,10 @@ class TestSplitDownload(unittest.TestCase):
     """Verify yt-dlp downloads video-only and audio-only as separate files."""
 
     def setUp(self):
+        from backend.core import video_downloader
+
         self.enterContext(patch.dict(sys.modules, {"yt_dlp": _fake_yt_dlp}))
+        self.enterContext(patch.object(video_downloader, "verify_safe_url", return_value=True))
         self.output_dir = self.enterContext(tempfile.TemporaryDirectory())
         self.picture = Path(self.output_dir) / "test_video.mp4"
         self.audio = Path(self.output_dir) / "test_audio.m4a"

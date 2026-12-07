@@ -13,9 +13,12 @@ import copy
 import importlib
 import inspect
 import json
+import logging
 import math
 import os
+import signal
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -294,24 +297,37 @@ def test_audio_track_identity_comes_from_the_actual_decoded_track(tmp_path):
     }
 
 
-def test_compute_sound_map_uses_bundled_silero_and_keeps_zero_speech_ok(tmp_path):
+@pytest.mark.parametrize("sample_count", [0, 1600], ids=["empty-wav", "silence"])
+def test_compute_sound_map_uses_bundled_silero_and_keeps_zero_speech_ok(tmp_path, sample_count):
     sound_map = _sound_map_module()
     audio = tmp_path / "silence.wav"
     with wave.open(str(audio), "wb") as handle:
         handle.setnchannels(1)
         handle.setsampwidth(2)
         handle.setframerate(16000)
-        handle.writeframes(b"\0\0" * 1600)
+        handle.writeframes(b"\0\0" * sample_count)
 
     record = sound_map.compute_sound_map(audio)
 
     assert record["map_status"] == "ok"
     assert record["intervals"] == []
-    assert record["total_samples"] == 1600
+    assert record["total_samples"] == sample_count
     assert record["map_input_identity"]["vad_parameters"] == (
         sound_map.canonical_vad_parameters()
     )
     assert "silence.wav" not in json.dumps(record)
+
+
+def test_sound_map_asset_lookup_leaves_whisper_unloaded():
+    script = """
+import sys
+from backend.core.sound_map import bundled_vad_asset_path
+assert bundled_vad_asset_path().is_file()
+assert 'faster_whisper' not in sys.modules
+"""
+    reply = subprocess.run([sys.executable, "-c", script], cwd=Path(__file__).parents[1],
+                           capture_output=True, timeout=10)
+    assert reply.returncode == 0, reply.stderr.decode(errors="replace")
 
 
 def test_boundary_prompt_adds_only_normalized_hints_and_preserves_word_content():
@@ -1181,7 +1197,7 @@ def test_sound_reference_context_has_hints_or_visible_unavailable_summary():
     assert unavailable.hints == ()
     assert unavailable.public_summary == {
         "status": "unavailable",
-        "message": "声音参考未使用，字幕仍已生成。",
+        "message": "本次已跳过人声检查。",
         "reason_code": "input_unavailable",
     }
     assert unavailable.hint_fingerprint != used.hint_fingerprint
@@ -1287,40 +1303,49 @@ def test_task_sound_map_hash_failure_is_nonfatal_and_never_spawns_child(
     assert [path.name for path in cache.iterdir()] == ["sound_map.json"]
 
 
-def test_compute_sound_map_reports_private_timing_and_peak_memory(
+def test_compute_sound_map_uses_ffmpeg_pcm_and_reports_private_timing(
     monkeypatch, tmp_path
 ):
+    import numpy as np
+    from faster_whisper import audio as whisper_audio
+    from faster_whisper import vad
+
     sound_map = _sound_map_module()
-    media = tmp_path / "input.wav"
-    media.write_bytes(b"audio")
-    identity = {
-        "source_content_sha256": "a" * 64,
-        "track_identity": {
-            "index": 0,
-            "codec": "pcm_s16le",
-            "sample_rate": 16000,
-            "channels": 1,
-        },
-        "vad_asset_sha256": "b" * 64,
-        "vad_parameters": sound_map.canonical_vad_parameters(),
-    }
-    monkeypatch.setattr(
-        "faster_whisper.audio.decode_audio",
-        lambda *_args, **_kwargs: [0.0] * 16000,
+    track = tmp_path / "第一条 音轨.wav"
+    with wave.open(str(track), "wb") as handle:
+        handle.setparams((1, 2, 16000, 0, "NONE", ""))
+        handle.writeframes(struct.pack("<hhh", -32768, 0, 32767) * 1600)
+    other_track = tmp_path / "第二条 音轨.wav"
+    with wave.open(str(other_track), "wb") as handle:
+        handle.setparams((1, 2, 16000, 0, "NONE", ""))
+        handle.writeframes(bytes(6400))
+    media = tmp_path / "原片 (两条音轨).mka"
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-i", str(track), "-i", str(other_track),
+         "-map", "0:a:0", "-map", "1:a:0", "-c:a", "pcm_s16le",
+         "-disposition:a:0", "0", "-disposition:a:1", "default", str(media)],
+        check=True, timeout=10,
     )
-    monkeypatch.setattr(
-        "faster_whisper.vad.get_speech_timestamps",
-        lambda *_args, **_kwargs: [{"start": 0, "end": 8000}],
-    )
+
+    def reject_pyav(*_args, **_kwargs):
+        pytest.fail("声音地图调用了 PyAV 解码")
+
+    def speech_timestamps(audio, options, *, sampling_rate):
+        assert audio.shape == (4800,)
+        assert audio.dtype == np.float32
+        np.testing.assert_array_equal(audio[:3], [-1.0, 0.0, 32767 / 32768])
+        assert sampling_rate == 16000
+        assert options == vad.VadOptions(**sound_map.VAD_OPTIONS)
+        return [{"start": 0, "end": 2400}]
+
+    monkeypatch.setattr(whisper_audio, "decode_audio", reject_pyav)
+    monkeypatch.setattr(vad, "get_speech_timestamps", speech_timestamps)
     diagnostics = {}
+    record = sound_map.compute_sound_map(media, diagnostics=diagnostics)
 
-    record = sound_map.compute_sound_map(
-        media,
-        map_input_identity=identity,
-        diagnostics=diagnostics,
-    )
-
-    assert record["intervals"] == [{"start_sample": 0, "end_sample": 8000}]
+    assert record["total_samples"] == 4800
+    assert record["map_input_identity"]["track_identity"]["index"] == 0
+    assert record["intervals"] == [{"start_sample": 0, "end_sample": 2400}]
     assert set(diagnostics) == {
         "decode_seconds", "vad_seconds", "total_seconds", "peak_memory_bytes"
     }
@@ -1381,11 +1406,83 @@ def test_sound_map_child_exits_when_its_parent_pipe_closes(tmp_path):
     assert not result.exists()
 
 
+@pytest.mark.parametrize(("stop_by", "exit_code"), [("eof", 72), ("decode_timeout", 4)])
+def test_sound_map_reaps_the_running_decoder(tmp_path, stop_by, exit_code):
+    from backend.core import extractor, sound_map
+
+    media = tmp_path / "input.wav"
+    with wave.open(str(media), "wb") as handle:
+        handle.setparams((1, 2, 16000, 0, "NONE", ""))
+        handle.writeframes(bytes(3200))
+    track = extractor.probe_audio_track_identity(media)
+    identity = sound_map.build_map_input_identity(media, track, sound_map.bundled_vad_asset_path())
+    request, result = tmp_path / "request.json", tmp_path / "result.json"
+    pid_path, reaped = tmp_path / "decoder.pid", tmp_path / "decoder.reaped"
+    binary = tmp_path / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+    binary.touch()
+    request.write_text(json.dumps({"version": 1, "media_path": str(media), "map_input_identity": identity}),
+                       encoding="utf-8")
+    # 保留真正的进程和 wait，只把 FFmpeg 换成一个会一直等的进程。
+    script = """
+from pathlib import Path
+import os
+import subprocess
+import sys
+import threading
+from backend.core import sound_map
+
+request, result, pid_path, reaped, binary = map(Path, sys.argv[1:6])
+class SlowDecoder(subprocess.Popen):
+    def __init__(self, command, **kwargs):
+        assert Path(command[0]) == binary.resolve()
+        super().__init__([sys.executable, '-c', 'import time; time.sleep(30)'], **kwargs)
+        pid_path.write_text(str(self.pid))
+
+    def wait(self, timeout=None):
+        code = super().wait(timeout=timeout)
+        # 解码线程和看门狗都可能完成 wait；进程突然退出时，也要保住一份完整证据。
+        receipt = reaped.with_suffix(f".{threading.get_ident()}.tmp")
+        receipt.write_text(str(code))
+        receipt.replace(reaped)
+        return code
+
+subprocess.Popen = SlowDecoder
+if sys.argv[6] == 'decode_timeout':
+    sound_map._FFMPEG_TIMEOUT_SECONDS = 0.2
+os._exit(sound_map._run_cli(request, result))
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", script, str(request), str(result), str(pid_path), str(reaped), str(binary), stop_by],
+        cwd=Path(__file__).parents[1], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+        env={**os.environ, "VSUB_BUNDLED_BIN_DIR": str(tmp_path)},
+    ) as child:
+        try:
+            deadline = time.monotonic() + 8
+            while not pid_path.is_file() and child.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert pid_path.is_file(), "声音地图没有启动独立 FFmpeg"
+            if stop_by == "eof":
+                child.stdin.close()
+            assert child.wait(timeout=5) == exit_code
+            assert int(reaped.read_text()) != 0
+            assert not result.exists()
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
+            if pid_path.is_file() and not reaped.is_file():
+                try:
+                    os.kill(int(pid_path.read_text()), signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+
+
 def test_task_sound_map_timeout_kills_and_reaps_the_fixed_child(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, caplog
 ):
     from backend import worker
 
+    caplog.set_level(logging.DEBUG, logger="worker")
     audio = tmp_path / "input.wav"
     cache = tmp_path / "cache"
     cache.mkdir()
@@ -1411,10 +1508,14 @@ def test_task_sound_map_timeout_kills_and_reaps_the_fixed_child(
             self.killed = False
             self.wait_count = 0
             calls.append(self)
+            stderr = kwargs["stderr"]
+            if hasattr(stderr, "write"):
+                stderr.write(b"sound-map stage=decode_done\n")
+                stderr.flush()
 
         def wait(self, timeout=None):
             self.wait_count += 1
-            if self.wait_count == 1:
+            if not self.killed:
                 raise subprocess.TimeoutExpired(self.command, timeout)
             return -9
 
@@ -1424,6 +1525,8 @@ def test_task_sound_map_timeout_kills_and_reaps_the_fixed_child(
         def poll(self):
             return None if not self.killed else -9
 
+    original_timeout = worker._SOUND_MAP_TIMEOUT_SECONDS
+    monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(worker.subprocess, "Popen", FakeProcess)
     monkeypatch.setattr(worker, "_SOUND_MAP_TIMEOUT_SECONDS", 0.01)
     monkeypatch.setattr(
@@ -1445,23 +1548,29 @@ def test_task_sound_map_timeout_kills_and_reaps_the_fixed_child(
         "backend.core.sound_map",
     ]
     assert child.kwargs["shell"] is False
+    assert child.kwargs["stdin"] == subprocess.PIPE
     assert child.killed is True
-    assert child.wait_count == 2
+    assert child.wait_count >= 2
     assert child.stdin.closed is True
     assert branch == "unavailable"
     assert record["reason_code"] == "map_compute_failed"
     assert [path.name for path in cache.iterdir()] == ["sound_map.json"]
+    assert original_timeout == 120
+    assert "timeout" in caplog.text
+    assert "stage=decode_done" in caplog.text
+    assert "exit_code=-9" in caplog.text
 
 
 @pytest.mark.parametrize(
     "failure_mode",
-    ["nonzero", "missing_result", "invalid_result", "spawn_error"],
+    ["nonzero", "missing_result", "invalid_result", "spawn_error", "wait_error"],
 )
 def test_task_sound_map_child_failures_are_visible_but_nonfatal(
-    tmp_path, monkeypatch, failure_mode
+    tmp_path, monkeypatch, caplog, failure_mode
 ):
     from backend import worker
 
+    caplog.set_level(logging.DEBUG, logger="worker")
     audio = tmp_path / "input.wav"
     cache = tmp_path / "cache"
     cache.mkdir()
@@ -1481,8 +1590,10 @@ def test_task_sound_map_child_failures_are_visible_but_nonfatal(
     )
 
     class FakeStdin:
+        closed = False
+
         def close(self):
-            return None
+            self.closed = True
 
     class FakeProcess:
         def __init__(self, command):
@@ -1490,6 +1601,10 @@ def test_task_sound_map_child_failures_are_visible_but_nonfatal(
             self.stdin = FakeStdin()
 
         def wait(self, timeout=None):
+            if failure_mode == "wait_error":
+                if self.stdin.closed:
+                    return 72
+                raise OSError("wait failed")
             if failure_mode == "invalid_result":
                 result_path = Path(
                     self.command[self.command.index("--result") + 1]
@@ -1498,23 +1613,29 @@ def test_task_sound_map_child_failures_are_visible_but_nonfatal(
             return 4 if failure_mode == "nonzero" else 0
 
         def poll(self):
+            if failure_mode == "wait_error":
+                return 72 if self.stdin.closed else None
             return 4 if failure_mode == "nonzero" else 0
 
         def kill(self):
             return None
 
-    if failure_mode == "spawn_error":
-        monkeypatch.setattr(
-            worker.subprocess,
-            "Popen",
-            lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("spawn")),
-        )
-    else:
-        monkeypatch.setattr(
-            worker.subprocess,
-            "Popen",
-            lambda command, **_kwargs: FakeProcess(command),
-        )
+    key = "sk-0123456789abcdefghijklmnopqrstuvwxyz"
+    signed_url = "https://example.invalid/audio?token=FAKE_PRIVATE_TOKEN"
+
+    def popen(command, **kwargs):
+        if failure_mode == "spawn_error":
+            raise OSError("spawn")
+        stderr = kwargs["stderr"]
+        if hasattr(stderr, "write"):
+            if os.name != "nt":
+                assert stat.S_IMODE(os.fstat(stderr.fileno()).st_mode) == 0o600
+            stderr.write(b"old diagnostics\n" * 500)
+            stderr.write(f"sound-map stage=import_done\n测试解码失败 {audio} {key} {signed_url}\n".encode("utf-8"))
+            stderr.flush()
+        return FakeProcess(command)
+
+    monkeypatch.setattr(worker.subprocess, "Popen", popen)
 
     record, branch = worker._acquire_task_sound_map(audio, cache)
 
@@ -1522,6 +1643,16 @@ def test_task_sound_map_child_failures_are_visible_but_nonfatal(
     assert record["map_status"] == "unavailable"
     assert record["reason_code"] == "map_compute_failed"
     assert [path.name for path in cache.iterdir()] == ["sound_map.json"]
+    if failure_mode == "spawn_error":
+        assert "OSError" in caplog.text
+    else:
+        exit_code = {"nonzero": 4, "wait_error": 72}.get(failure_mode, 0)
+        assert "stage=import_done" in caplog.text
+        assert f"exit_code={exit_code}" in caplog.text
+        assert "测试解码失败" in caplog.text
+        assert str(audio) not in caplog.text and audio.name not in caplog.text
+        assert key not in caplog.text and signed_url not in caplog.text
+        assert len(caplog.text) < 8192
 
 
 def test_task_sound_map_save_failure_is_visible_but_nonfatal(
@@ -1799,7 +1930,7 @@ def test_terminal_messages_persist_visible_unavailable_sound_summary(
 
     expected = {
         "status": "unavailable",
-        "message": "声音参考未使用，字幕仍已生成。",
+        "message": "本次已跳过人声检查。",
         "reason_code": "map_compute_failed",
     }
     saved = json.loads((job_dir / "meta.json").read_text(encoding="utf-8"))
@@ -1815,7 +1946,7 @@ def test_every_late_worker_terminal_can_attach_the_same_sound_summary():
 
     summary = {
         "status": "unavailable",
-        "message": "声音参考未使用，字幕仍已生成。",
+        "message": "本次已跳过人声检查。",
         "reason_code": "map_compute_failed",
     }
 
@@ -1847,7 +1978,7 @@ def test_public_task_payload_strips_private_sound_map_data_and_normalizes_summar
     assert payload == {
         "sound_reference": {
             "status": "unavailable",
-            "message": "声音参考未使用，字幕仍已生成。",
+            "message": "本次已跳过人声检查。",
             "reason_code": "unknown",
         }
     }
@@ -1862,7 +1993,7 @@ def test_new_run_clears_an_old_sound_summary_without_publishing_a_fake_one(
         "status": "running",
         "sound_reference": {
             "status": "unavailable",
-            "message": "声音参考未使用，字幕仍已生成。",
+            "message": "本次已跳过人声检查。",
             "reason_code": "map_compute_failed",
         },
     }
@@ -1884,7 +2015,7 @@ def test_error_snapshot_never_claims_that_subtitles_were_generated(monkeypatch):
         "status": "error",
         "sound_reference": {
             "status": "unavailable",
-            "message": "声音参考未使用，字幕仍已生成。",
+            "message": "本次已跳过人声检查。",
             "reason_code": "map_compute_failed",
         },
     })
@@ -1958,7 +2089,7 @@ def test_restart_index_keeps_only_the_public_sound_reference_summary(
     entry = next(iter(main.GLOBAL_HASH_INDEX.values()))
     assert entry["sound_reference"] == {
         "status": "unavailable",
-        "message": "声音参考未使用，字幕仍已生成。",
+        "message": "本次已跳过人声检查。",
         "reason_code": "map_compute_failed",
     }
 
@@ -2007,7 +2138,7 @@ def test_done_checkpoint_recovery_keeps_the_public_sound_reference_summary(
 
     assert recovered["sound_reference"] == {
         "status": "unavailable",
-        "message": "声音参考未使用，字幕仍已生成。",
+        "message": "本次已跳过人声检查。",
         "reason_code": "map_compute_failed",
     }
 
@@ -2040,7 +2171,7 @@ def test_active_jobs_keeps_the_public_sound_reference_summary(monkeypatch):
 
     assert payload["jobs"][0]["state"]["result"]["quality"]["sound_reference"] == {
         "status": "unavailable",
-        "message": "声音参考未使用，字幕仍已生成。",
+        "message": "本次已跳过人声检查。",
         "reason_code": "unknown",
     }
 
@@ -2084,7 +2215,7 @@ def test_done_dedup_response_uses_the_public_sound_reference_projection(
 
     assert response["state"]["result"]["quality"]["sound_reference"] == {
         "status": "unavailable",
-        "message": "声音参考未使用，字幕仍已生成。",
+        "message": "本次已跳过人声检查。",
         "reason_code": "map_compute_failed",
     }
     assert set(response["state"]["result"]["quality"]["sound_reference"]) == {
