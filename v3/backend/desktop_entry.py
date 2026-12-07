@@ -232,24 +232,18 @@ def main(argv=None):
             return 1
         folder = argv[1] if len(argv) == 2 else None
         return 0 if _mount_windows_cuda_runtime(probe=True, staged_folder=folder) else 1
-    if argv[:1] != ["--sound-map"]:
-        log_startup_probe = sys.platform == "win32" and is_frozen() and argv[:1] != ["--worker"]
-        if log_startup_probe:
-            from backend.global_logs import start_global_logging, stop_global_logging
-            start_global_logging(settings_root() / "logs")
-        _mount_windows_cuda_runtime()
-        if log_startup_probe:
-            # Uvicorn 会重设日志，交由 FastAPI startup 重新挂载文件日志。
-            stop_global_logging()
+    log_startup_probe = sys.platform == "win32" and is_frozen() and argv[:1] != ["--worker"]
+    if log_startup_probe:
+        from backend.global_logs import start_global_logging, stop_global_logging
+        start_global_logging(settings_root() / "logs")
+    _mount_windows_cuda_runtime()
+    if log_startup_probe:
+        # Uvicorn 会重设日志，交由 FastAPI startup 重新挂载文件日志。
+        stop_global_logging()
     if argv[:1] == ["--worker"]:
         sys.argv[1:] = argv[1:]
         from backend import worker
         return worker.main()
-    if argv[:1] == ["--sound-map"]:
-        from backend.core import sound_map
-        # 与模块入口一致：看门狗仍在读父进程管道，不能等 Python 回收标准输入。
-        os._exit(sound_map.main(argv[1:]))
-
     from backend import model_registry
     from backend.main import run
     model_registry.cuda_startup_result = dict(_cuda_startup_result)

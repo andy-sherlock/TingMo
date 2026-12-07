@@ -113,6 +113,47 @@ def test_worker_manager_shutdown_all_kills_every_live_worker():
     assert manager._job_dirs == {}
 
 
+def test_worker_manager_shutdown_all_stops_windows_worker_process_tree(monkeypatch):
+    from backend import worker_manager
+
+    calls = []
+
+    class FakeProc:
+        def kill(self):
+            calls.append("kill worker only")
+
+        def wait(self, timeout):
+            calls.append(("wait", timeout))
+
+    class WindowsProc(FakeProc):
+        pid = 43210
+        returncode = None
+
+        def poll(self):
+            return self.returncode
+
+    process = WindowsProc()
+
+    def taskkill(command, **_kwargs):
+        calls.append(command)
+        process.returncode = 1
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(worker_manager.sys, "platform", "win32")
+    monkeypatch.setattr(worker_manager, "subprocess_no_window_kwargs", lambda: {})
+    monkeypatch.setattr(worker_manager.subprocess, "run", taskkill)
+    manager = worker_manager.WorkerManager()
+    manager._processes = {"normal": process, "fake": FakeProc()}
+    manager._current_runs = {"normal": {"run_kind": "normal", "process": process}}
+
+    manager.shutdown_all(timeout=2)
+
+    assert calls == [
+        ["taskkill", "/PID", "43210", "/T", "/F"], ("wait", 2), "kill worker only", ("wait", 2),
+    ]
+    assert not manager.has_pending_work()
+
+
 def test_worker_manager_process_lookup_error_still_waits_to_reap_process():
     from backend.worker_manager import WorkerManager
 

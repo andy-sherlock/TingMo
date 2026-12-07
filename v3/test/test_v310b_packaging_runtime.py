@@ -4,14 +4,15 @@ import ast
 import getpass
 import importlib.metadata
 import importlib.util
-import io
 import json
 import logging
 import multiprocessing
 import os
 import platform
 import runpy
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import wave
@@ -176,45 +177,63 @@ def test_service_and_worker_read_packaged_version_without_stdlib_toml(tmp_path, 
     assert "版本: 3.10-test" in caplog.messages
 
 
-def test_desktop_sound_map_exits_with_its_own_status(tmp_path):
-    # 无效请求有明确的退出码，误启动 Web 服务或丢失退出码都会失败。
-    cmd = [sys.executable, "-m", "backend.desktop_entry", "--sound-map",
-           "--request", str(tmp_path / "不存在.json"), "--result", str(tmp_path / "结果.json")]
-    result = subprocess.run(cmd, cwd=V3, timeout=10)
-    assert result.returncode == 2
-
-
-def test_desktop_sound_map_finishes_with_parent_pipe_open(tmp_path):
+@pytest.mark.parametrize("entry", [("backend.desktop_entry", "--worker"), ("backend.worker",)])
+def test_desktop_worker_sound_map_check_exits_with_status(entry):
+    from backend import desktop_entry
     from backend.core import sound_map
 
-    media = tmp_path / "静音 片段.wav"
+    cmd = [sys.executable, "-m", *entry, "--check-sound-map"]
+    result = subprocess.run(cmd, cwd=V3, capture_output=True, timeout=20)
+
+    assert result.returncode == 2, result.stderr.decode(errors="replace")
+    assert b"--check-sound-map <media> <cache_dir>" in result.stderr
+    assert "--sound-map" not in Path(desktop_entry.__file__).read_text(encoding="utf-8")
+    for name in ("_watch_parent_pipe", "stop_sound_map_process", "_run_cli", "main"):
+        assert not hasattr(sound_map, name)
+
+
+def test_desktop_worker_sound_map_check_runs_end_to_end(tmp_path, monkeypatch):
+    from backend.core import sound_map
+
+    monkeypatch.delenv("VIDEO_SUBBER_RUN_ID", raising=False)
+    media = tmp_path / "中文 空格.wav"
+    cache = tmp_path / "声音地图 缓存"
     with wave.open(str(media), "wb") as handle:
         handle.setparams((1, 2, 16000, 0, "NONE", ""))
         handle.writeframes(bytes(3200))
-    track = {"index": 0, "codec": "pcm_s16le", "sample_rate": 16000, "channels": 1}
-    identity = sound_map.build_map_input_identity(media, track, sound_map.bundled_vad_asset_path())
-    request, result = tmp_path / "request.json", tmp_path / "result.json"
-    request.write_text(json.dumps({"version": 1, "media_path": str(media), "map_input_identity": identity}))
-    cmd = [sys.executable, "-m", "backend.desktop_entry", "--sound-map",
-           "--request", str(request), "--result", str(result)]
-    # 生产父进程在子进程退出后才关闭管道。正常退出不能被看门狗覆盖成错误码。
-    with subprocess.Popen(cmd, cwd=V3, stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
-        try:
-            assert proc.wait(timeout=30) == 0
-            assert proc.stdout.read() == b""
-            assert proc.stderr.read().splitlines()[-5:] == [
-                b"sound-map stage=cli_start",
-                b"sound-map stage=numpy_done",
-                b"sound-map stage=onnx_done",
-                b"sound-map stage=decode_done",
-                b"sound-map stage=vad_done",
-            ]
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-    record = json.loads(result.read_text(encoding="utf-8"))["map_record"]
-    assert sound_map.validate_map_record(record, expected_identity=identity)["map_status"] == "ok"
+    cmd = [sys.executable, "-m", "backend.desktop_entry", "--worker", "--check-sound-map",
+           str(media), str(cache)]
+    result = subprocess.run(cmd, cwd=V3, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    assert result.stdout == b""
+    stages = [line for line in result.stderr.splitlines() if line.startswith(b"sound-map stage=")]
+    assert stages == [b"sound-map stage=" + stage for stage in (
+        b"worker_start", b"numpy_done", b"onnx_done", b"decode_done", b"vad_done",
+    )]
+    record = sound_map.validate_map_record(
+        json.loads((cache / "sound_map.json").read_text(encoding="utf-8")),
+    )
+    assert record["map_status"] == "ok"
+    assert record["total_samples"] == 1600
+
+
+def test_worker_sound_map_check_rejects_empty_audio_and_restores_logging(tmp_path, capsys):
+    from backend import worker
+
+    media = tmp_path / "空音频.wav"
+    with wave.open(str(media), "wb") as handle:
+        handle.setparams((1, 2, 16000, 0, "NONE", ""))
+        handle.writeframes(b"")
+    logger = logging.getLogger("worker")
+    level, handlers = logger.level, list(logger.handlers)
+
+    assert worker._run_sound_map_check(media, tmp_path / "cache") == 4
+    stderr = capsys.readouterr().err
+    assert "sound-map stage=worker_start" in stderr
+    assert "声音地图自检失败" in stderr
+    assert logger.level == level
+    assert logger.handlers == handlers
 
 
 def test_frozen_sound_map_prefers_bundled_vad_asset(tmp_path, monkeypatch):
@@ -294,7 +313,7 @@ def test_worker_commands_and_inherited_bin(tmp_path, monkeypatch, frozen):
 
 
 @pytest.mark.parametrize("frozen", [False, True])
-def test_sound_map_child_command(tmp_path, monkeypatch, frozen):
+def test_sound_map_runs_in_process_without_spawning_python_child(tmp_path, monkeypatch, frozen):
     from backend import worker
     from backend.core import extractor, sound_map
 
@@ -307,18 +326,25 @@ def test_sound_map_child_command(tmp_path, monkeypatch, frozen):
         "index": 0, "codec": "pcm_s16le", "sample_rate": 16000, "channels": 1,
     })
     monkeypatch.setattr(sys, "frozen", frozen, raising=False)
-    monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", NO_WINDOW, raising=False)
     cache = tmp_path / "缓存"
-    popen = Mock(side_effect=OSError("截取启动命令"))
+    popen = Mock(side_effect=AssertionError("声音地图不应启动 Python 子进程"))
     monkeypatch.setattr(subprocess, "Popen", popen)
-    worker._acquire_task_sound_map(media, cache)
-    cmd = popen.call_args.args[0]
-    prefix = ["--sound-map"] if frozen else ["-m", "backend.core.sound_map"]
-    request, result = Path(cmd[-3]), Path(cmd[-1])
-    assert cmd == [sys.executable, *prefix, "--request", str(request), "--result", str(result)]
-    assert request != result and request.parent == result.parent == cache
-    assert popen.call_args.kwargs["creationflags"] == NO_WINDOW
+
+    def compute(path, *, map_input_identity, diagnostics, timeout, stage_callback, _cancel_token=None):
+        assert path == media
+        assert timeout == worker._SOUND_MAP_TIMEOUT_SECONDS
+        stage_callback("vad_done")
+        diagnostics.update(decode_seconds=0.1, vad_seconds=0.1, total_seconds=0.3, peak_memory_bytes=None)
+        return sound_map.make_map_record(map_input_identity, [], total_samples=1600)
+
+    compute_spy = Mock(side_effect=compute)
+    monkeypatch.setattr(sound_map, "compute_sound_map", compute_spy)
+    record, branch = worker._acquire_task_sound_map(media, cache)
+
+    popen.assert_not_called()
+    compute_spy.assert_called_once()
+    assert branch == "recomputed"
+    assert record["total_samples"] == 1600
 
 
 def test_windows_language_probe_starts_ffmpeg_without_console(tmp_path, monkeypatch):
@@ -580,74 +606,97 @@ def test_windows_smoke_has_an_isolated_username_for_pytorch(smoke_script, tmp_pa
     assert env["PATH"].split(";")[0] == bundled_bin
 
 
-@pytest.mark.parametrize("outcome", ["ok", "nonzero", "timeout", "bad_json", "unavailable", "zero_samples"])
-def test_factory_uses_packaged_tools_and_checks_sound_map(smoke_script, tmp_path, monkeypatch, outcome):
+@pytest.mark.parametrize(
+    "outcome",
+    ["ok", "nonzero", "timeout", "bad_json", "unavailable", "zero_samples", "bool_samples", "wrong_codec"],
+)
+def test_factory_uses_packaged_tools_and_checks_sound_map(smoke_script, tmp_path, monkeypatch, capsys, outcome):
     resources = tmp_path / "安装资源"
     bins = resources / "bin"
     bins.mkdir(parents=True)
     suffix = ".exe" if os.name == "nt" else ""
-    ffmpeg, ffprobe = (bins / (name + suffix) for name in ("ffmpeg", "ffprobe"))
+    ffmpeg = bins / ("ffmpeg" + suffix)
     backend = resources / "backend-dist" / ("tingmo-backend" + suffix)
-    asset = backend.parent / "_internal/faster_whisper/assets/silero_vad_v6.onnx"
-    asset.parent.mkdir(parents=True)
-    asset.write_bytes(b"bundled-vad")
-    for tool in (ffmpeg, ffprobe, backend):
+    backend.parent.mkdir()
+    for tool in (ffmpeg, backend):
         tool.touch()
 
     calls = []
-    track = {"index": 0, "codec_name": "aac", "sample_rate": "48000", "channels": 2}
+    launch_sessions = []
+    sample_paths = []
+    child = Mock(pid=43210, returncode=None)
+    child.poll.side_effect = lambda: child.returncode
     normal_stderr = b"Usage: python -m backend.worker <config.json>"
     sound_map_stderr = b"old diagnostics\n" * 300 + "sound-map stage=onnx_done\n解码失败\n".encode("utf-8")
 
     def run(command, **kwargs):
         executable = Path(command[0])
         if executable == backend:
+            assert command == [backend, "--worker"]
+            calls.append("no_args")
             return subprocess.CompletedProcess(command, 1, b"", normal_stderr)
+        if os.name == "nt" and executable.name == "taskkill.exe":
+            assert command[1:] == ["/PID", str(child.pid), "/T", "/F"]
+            calls.append("taskkill")
+            return subprocess.CompletedProcess(command, 0)
+        assert executable == ffmpeg, f"验包脚本启动了意外的工具 {executable}"
         assert kwargs["env"]["PATH"].split(os.pathsep)[0] == str(bins)
-        calls.append(executable)
+        assert kwargs["stdin"] == subprocess.DEVNULL
         media = Path(command[-1])
         assert media.name == "人声 测试 (样本 1).m4a"
-        if executable == ffmpeg:
-            media.write_bytes(b"sample-aac")
-            return subprocess.CompletedProcess(command, 0, b"", b"")
-        assert executable == ffprobe and media.read_bytes() == b"sample-aac"
-        return subprocess.CompletedProcess(command, 0, json.dumps({"streams": [track]}), "")
-
-    sample_paths = []
+        assert command[1:-1] == [
+            "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+            "sine=frequency=440:sample_rate=48000:duration=0.4", "-ac", "2", "-c:a", "aac",
+        ]
+        media.write_bytes(b"sample-aac")
+        sample_paths.append(media)
+        calls.append("sample")
+        return subprocess.CompletedProcess(command, 0, b"", b"")
 
     def popen(command, **kwargs):
-        process = Mock()
-        process.poll.return_value = 0
+        launch_sessions.append(kwargs.get("start_new_session", False))
         if command[1] == "--host":
-            return nullcontext(process)
-        assert Path(command[0]) == backend and command[1] == "--sound-map"
-        assert kwargs["stdin"] == subprocess.PIPE and kwargs["stderr"] != subprocess.PIPE
+            server = Mock()
+            server.poll.return_value = 0
+            calls.append("server")
+            return nullcontext(server)
+        media = sample_paths[-1]
+        cache = media.parent / "sound-map-cache"
+        assert command == [backend, "--worker", "--check-sound-map", str(media), str(cache)]
+        assert media.read_bytes() == b"sample-aac"
+        assert kwargs["stdin"] == kwargs["stdout"] == subprocess.DEVNULL
         assert kwargs["env"]["VSUB_BUNDLED_BIN_DIR"] == str(bins)
         kwargs["stderr"].write(sound_map_stderr)
-        request, result = (Path(command[command.index(name) + 1]) for name in ("--request", "--result"))
-        payload = json.loads(request.read_text(encoding="utf-8"))
-        assert payload["version"] == 1
-        assert payload["map_input_identity"]["track_identity"]["codec"] == "aac"
-        sample_paths.append(Path(payload["media_path"]))
-        assert sample_paths[-1].is_file() and request.parent == result.parent
-        calls.append(backend)
-        process.stdin = io.BytesIO()
+        calls.append("sound_map")
 
         def wait(timeout=None):
-            if outcome == "timeout" and process.stdin.closed:
-                return 72
-            assert timeout == 60 and not process.stdin.closed
+            if timeout != 60:
+                assert outcome == "timeout"
+                if timeout == 5:
+                    raise subprocess.TimeoutExpired(command, timeout)
+                assert timeout is None
+                child.returncode = 72
+                return child.returncode
             if outcome == "timeout":
-                process.poll.return_value = None
                 raise subprocess.TimeoutExpired(command, timeout)
-            record = {"map_status": "unavailable" if outcome == "unavailable" else "ok",
-                      "total_samples": 0 if outcome == "zero_samples" else 6400}
-            result.write_text("{broken" if outcome == "bad_json" else json.dumps({"map_record": record}),
-                              encoding="utf-8")
-            return 4 if outcome == "nonzero" else 0
+            if outcome == "nonzero":
+                child.returncode = 4
+                return child.returncode
+            cache.mkdir()
+            record = {
+                "map_status": "unavailable" if outcome == "unavailable" else "ok",
+                "total_samples": {"zero_samples": 0, "bool_samples": True}.get(outcome, 6400),
+                "map_input_identity": {
+                    "track_identity": {"codec": "pcm_s16le" if outcome == "wrong_codec" else "aac"},
+                },
+            }
+            payload = "{broken" if outcome == "bad_json" else json.dumps(record)
+            (cache / "sound_map.json").write_text(payload, encoding="utf-8")
+            child.returncode = 0
+            return child.returncode
 
-        process.wait.side_effect = wait
-        return nullcontext(process)
+        child.wait.side_effect = wait
+        return nullcontext(child)
 
     monkeypatch.setattr(sys, "argv", ["check_bundled_backend.py", str(resources)])
     monkeypatch.setattr(smoke_script.socket, "socket", lambda: nullcontext(Mock()))
@@ -659,27 +708,156 @@ def test_factory_uses_packaged_tools_and_checks_sound_map(smoke_script, tmp_path
         monkeypatch.setattr(smoke_script, name, Mock())
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(subprocess, "Popen", popen)
+    killpg = Mock()
+    monkeypatch.setattr(smoke_script.os, "killpg", killpg, raising=False)
 
+    expected_calls = ["no_args", "sample", "sound_map"]
     if outcome == "ok":
         smoke_script.main()
         smoke_script.check_server.assert_called_once()
+        assert "包内声音地图检查通过，共 6400 个采样。" in capsys.readouterr().out
+        expected_calls.append("server")
     else:
-        with pytest.raises(RuntimeError, match="声音地图") as error:
+        with pytest.raises(RuntimeError, match="包内声音地图") as error:
             smoke_script.main()
         smoke_script.check_server.assert_not_called()
         if outcome in {"timeout", "nonzero"}:
-            message = str(error.value)
-            assert f"实际等待 {waited:.2f} 秒" in message
-            assert f"stderr 原始总字节数 {len(sound_map_stderr)}" in message
-            assert "sound-map stage=onnx_done" in message
+            summary, detail = str(error.value).split("\n", 1)
+            assert f"实际等待 {waited:.2f} 秒" in summary
+            assert f"stderr 原始总字节数 {len(sound_map_stderr)}" in summary
+            assert detail == sound_map_stderr[-4096:].decode("utf-8", errors="replace").strip()
             if outcome == "timeout":
-                assert "等待超过 60 秒超时" in message and "清理退出码 72" in message
-                assert "进程退出码" not in message
+                assert "等待超过 60 秒超时" in summary and "清理退出码 72" in summary
+                assert "进程退出码" not in summary
             else:
-                assert "运行失败" in message and "进程退出码 4" in message
-                assert "清理退出码" not in message
-    assert calls == [ffmpeg, ffprobe, backend]
+                assert "运行失败，进程退出码 4" in summary
+                assert "清理退出码" not in summary
+                child.poll.assert_called_once()
+        else:
+            assert "未返回有效的结果" in str(error.value)
+    if outcome == "timeout":
+        assert [call.kwargs for call in child.wait.call_args_list] == [{"timeout": 60}, {"timeout": 5}, {}]
+        if os.name == "nt":
+            expected_calls.append("taskkill")
+        else:
+            child.terminate.assert_called_once_with()
+        child.kill.assert_called_once_with()
+    else:
+        child.wait.assert_called_once_with(timeout=60)
+        child.kill.assert_not_called()
+    assert calls == expected_calls
+    assert launch_sessions == [os.name != "nt"] * (2 if outcome == "ok" else 1)
+    assert getattr(child, "_tingmo_owns_process_group", False) is not True
+    killpg.assert_not_called()
     assert not sample_paths[0].exists()
+
+
+def test_bundled_backend_stops_windows_process_tree(smoke_script, tmp_path, monkeypatch):
+    monkeypatch.setattr(smoke_script, "os", SimpleNamespace(name="nt"))
+    process = Mock(pid=43210)
+    process.poll.return_value = None
+    process.wait.return_value = 1
+    run = Mock(return_value=subprocess.CompletedProcess([], 0))
+    monkeypatch.setattr(subprocess, "run", run)
+    env = {"SystemRoot": str(tmp_path / "Windows")}
+
+    assert smoke_script._stop_process_tree(process, env) == 1
+
+    taskkill = Path(env["SystemRoot"]) / "System32" / "taskkill.exe"
+    assert run.call_args.args[0] == [taskkill, "/PID", "43210", "/T", "/F"]
+    process.wait.assert_called_once()
+    process.terminate.assert_not_called()
+    process.kill.assert_not_called()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Unix 进程组清理")
+def test_bundled_backend_timeout_stops_worker_and_its_child_process_group(smoke_script):
+    script = """
+import subprocess
+import sys
+import time
+
+# 子进程继承 stdout 管道的写端，只结束父进程时读端仍不会收到 EOF。
+decoder = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+print(decoder.pid, flush=True)
+time.sleep(60)
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", script], stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, start_new_session=True,
+    ) as worker_process:
+        worker_process._tingmo_owns_process_group = True
+        group_stopped = False
+        try:
+            assert select.select([worker_process.stdout], [], [], 5)[0], "模拟 FFmpeg 未启动"
+            child_pid = int(worker_process.stdout.readline())
+            assert os.getpgid(child_pid) == worker_process.pid
+            with pytest.raises(subprocess.TimeoutExpired):
+                worker_process.wait(timeout=0.05)
+
+            assert smoke_script._stop_process_tree(worker_process, os.environ) == -signal.SIGTERM
+            assert select.select([worker_process.stdout], [], [], 1)[0], "FFmpeg 子进程仍占着管道"
+            assert worker_process.stdout.read(1) == b""
+            group_stopped = True
+        finally:
+            if not group_stopped:
+                try:
+                    os.killpg(worker_process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                worker_process.wait(timeout=5)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Unix 进程组清理")
+@pytest.mark.parametrize("parent_state", ["exits-on-sigterm", "already-exited"])
+def test_bundled_backend_cleans_child_process_group_after_parent_exit(smoke_script, parent_state):
+    script = """
+import signal
+import subprocess
+import sys
+import time
+
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(7))
+decoder = subprocess.Popen([sys.executable, '-c', '''
+import os
+import signal
+import time
+
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+print(os.getpid(), flush=True)
+time.sleep(60)
+'''])
+if sys.argv[1] == 'already-exited':
+    sys.exit(7)
+time.sleep(60)
+"""
+    with smoke_script._start_isolated_popen(
+        [sys.executable, "-c", script, parent_state],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    ) as worker_process:
+        group_pid = worker_process.pid
+        group_stopped = False
+        try:
+            # 子进程忽略 SIGTERM 后才报出 PID，此时已持有 stdout 管道写端。
+            assert select.select([worker_process.stdout], [], [], 5)[0], "模拟 FFmpeg 未启动"
+            child_pid = int(worker_process.stdout.readline())
+            assert os.getpgid(child_pid) == group_pid
+            if parent_state == "already-exited":
+                assert worker_process.wait(timeout=5) == 7
+            else:
+                assert worker_process.poll() is None
+
+            assert smoke_script._stop_process_tree(worker_process, os.environ) == 7
+            assert select.select([worker_process.stdout], [], [], 1)[0], "FFmpeg 子进程仍占着管道"
+            assert worker_process.stdout.read(1) == b""
+            group_stopped = True
+        finally:
+            if not group_stopped:
+                try:
+                    os.killpg(group_pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                worker_process.wait(timeout=5)
 
 
 @pytest.mark.parametrize("target,machine,device,force,required", [

@@ -3,7 +3,6 @@
 这个模块不接收 Segment，也不会返回修改后的词、时间或字幕。
 """
 
-import argparse
 import bisect
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
@@ -11,7 +10,6 @@ import hashlib
 from importlib.util import find_spec
 import json
 import math
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -26,8 +24,6 @@ MAP_RECORD_VERSION = 1
 MAP_PRODUCER_VERSION = 1
 MAP_SAMPLING_RATE = 16000
 _FFMPEG_TIMEOUT_SECONDS = 90
-_ffmpeg_lock = threading.Lock()
-_active_ffmpeg = set()
 HINT_FORMAT_VERSION = 1
 HINT_RULE_VERSION = 1
 SOUND_REFERENCE_UNAVAILABLE_MESSAGE = "本次已跳过人声检查。"
@@ -348,38 +344,81 @@ def bundled_vad_asset_path(package_dir=None) -> Path:
     return asset
 
 
-def _decode_ffmpeg_pcm(media_path):
+class _SoundMapCancelToken:
+    def __init__(self):
+        self._cancelled = threading.Event()
+        self._lock = threading.Lock()
+        self._process = None
+
+    def is_cancelled(self) -> bool:
+        return self._cancelled.is_set()
+
+    def attach_process(self, proc) -> bool:
+        with self._lock:
+            if self._cancelled.is_set():
+                return False
+            self._process = proc
+            return True
+
+    def detach_process(self, proc):
+        with self._lock:
+            if self._process is proc:
+                self._process = None
+
+    def cancel(self):
+        with self._lock:
+            self._cancelled.set()
+            if self._process is not None and self._process.poll() is None:
+                self._process.kill()
+
+
+def _check_deadline(deadline, cancel_token=None):
+    if (
+        (cancel_token is not None and cancel_token.is_cancelled())
+        or (deadline is not None and time.monotonic() >= deadline)
+    ):
+        raise TimeoutError("声音地图计算超时")
+
+
+def _decode_ffmpeg_pcm(media_path, *, timeout=None, cancel_token=None):
     from backend.core.extractor import media_tool_path
     from backend.runtime_paths import subprocess_no_window_kwargs
 
+    effective_timeout = _FFMPEG_TIMEOUT_SECONDS if timeout is None else min(_FFMPEG_TIMEOUT_SECONDS, timeout)
+    if (cancel_token is not None and cancel_token.is_cancelled()) or effective_timeout <= 0:
+        raise TimeoutError("声音地图计算超时")
+
+    # FFmpeg 继承 worker 的标准错误输出，解码失败由上层统一记录，避免直接泄露媒体路径。
     command = [
-        media_tool_path("ffmpeg"), "-nostdin", "-v", "error", "-i", str(media_path),
+        media_tool_path("ffmpeg"), "-nostdin", "-v", "quiet", "-i", str(media_path),
         "-map", "0:a:0", "-vn", "-ac", "1", "-ar", str(MAP_SAMPLING_RATE),
         "-f", "s16le", "-acodec", "pcm_s16le", "pipe:1",
     ]
-    # 启动与登记用同一把锁，父进程断连时看门狗不会漏掉刚启动的 FFmpeg。
-    with _ffmpeg_lock:
-        process = subprocess.Popen(
-            command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            **subprocess_no_window_kwargs(),
-        )
-        _active_ffmpeg.add(process)
+    process = subprocess.Popen(
+        command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        **subprocess_no_window_kwargs(),
+    )
     try:
         with process:
+            if cancel_token is not None and not cancel_token.attach_process(process):
+                process.kill()
+                process.wait()
+                raise TimeoutError("声音地图计算超时")
             try:
-                pcm, _ = process.communicate(timeout=_FFMPEG_TIMEOUT_SECONDS)
+                pcm, _ = process.communicate(timeout=effective_timeout)
             finally:
                 if process.poll() is None:
                     process.kill()
                     process.wait()
-        if process.returncode != 0:
-            raise RuntimeError(f"FFmpeg 解码失败（退出码 {process.returncode}）")
-        return pcm
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"FFmpeg 解码超过 {_FFMPEG_TIMEOUT_SECONDS} 秒") from exc
+        raise TimeoutError(f"FFmpeg 解码超过 {effective_timeout:g} 秒") from exc
     finally:
-        with _ffmpeg_lock:
-            _active_ffmpeg.discard(process)
+        if cancel_token is not None:
+            cancel_token.detach_process(process)
+    if process.returncode != 0:
+        _check_deadline(None, cancel_token)
+        raise RuntimeError(f"FFmpeg 解码失败（退出码 {process.returncode}）")
+    return pcm
 
 
 # Silero 推理与切分改编自 faster-whisper 1.2.1 的 vad.py，源自 snakers4/silero-vad。
@@ -403,12 +442,15 @@ def _decode_ffmpeg_pcm(media_path):
 # LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
-def _silero_speech_probabilities(audio, asset_path, window_size, *, np, onnxruntime):
+def _silero_speech_probabilities(
+    audio, asset_path, window_size, *, np, onnxruntime, deadline=None, _cancel_token=None,
+):
     session_options = onnxruntime.SessionOptions()
     session_options.inter_op_num_threads = 1
     session_options.intra_op_num_threads = 1
     session_options.enable_cpu_mem_arena = False
     session_options.log_severity_level = 4
+    _check_deadline(deadline, _cancel_token)
     session = onnxruntime.InferenceSession(
         str(asset_path), providers=["CPUExecutionProvider"], sess_options=session_options,
     )
@@ -426,14 +468,18 @@ def _silero_speech_probabilities(audio, asset_path, window_size, *, np, onnxrunt
     batch_size = 10000
     outputs = []
     for start in range(0, len(inputs), batch_size):
+        _check_deadline(deadline, _cancel_token)
         output, h, c = session.run(
             None, {"input": inputs[start:start + batch_size], "h": h, "c": c},
         )
+        _check_deadline(deadline, _cancel_token)
         outputs.append(output)
     return np.concatenate(outputs, axis=0)
 
 
-def _silero_speech_timestamps(audio, asset_path, options, *, sampling_rate, np, onnxruntime):
+def _silero_speech_timestamps(
+    audio, asset_path, options, *, sampling_rate, np, onnxruntime, deadline=None, _cancel_token=None,
+):
     window_size = 512
     threshold = options["threshold"]
     neg_threshold = options["neg_threshold"]
@@ -446,7 +492,8 @@ def _silero_speech_timestamps(audio, asset_path, options, *, sampling_rate, np, 
     min_silence_at_max_speech = sampling_rate * 98 / 1000
 
     probabilities = _silero_speech_probabilities(
-        audio, asset_path, window_size, np=np, onnxruntime=onnxruntime,
+        audio, asset_path, window_size, np=np, onnxruntime=onnxruntime, deadline=deadline,
+        _cancel_token=_cancel_token,
     )
     speeches = []
     current_speech = {}
@@ -521,13 +568,33 @@ def _silero_speech_timestamps(audio, asset_path, options, *, sampling_rate, np, 
     return speeches
 
 
-def compute_sound_map(media_path, *, map_input_identity=None, diagnostics=None):
+def compute_sound_map(
+    media_path, *, map_input_identity=None, diagnostics=None, timeout=None, stage_callback=None, _cancel_token=None,
+):
+    deadline = None
+    if timeout is not None:
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or timeout <= 0
+        ):
+            raise ValueError("声音地图超时必须为有限正数")
+        deadline = time.monotonic() + timeout
+
+    def report_stage(stage):
+        if stage_callback is not None:
+            stage_callback(stage)
+
+    _check_deadline(deadline, _cancel_token)
     import numpy as np
-    print("sound-map stage=numpy_done", file=sys.stderr, flush=True)
+    report_stage("numpy_done")
 
+    _check_deadline(deadline, _cancel_token)
     import onnxruntime
-    print("sound-map stage=onnx_done", file=sys.stderr, flush=True)
+    report_stage("onnx_done")
 
+    _check_deadline(deadline, _cancel_token)
     from backend.core.extractor import probe_audio_track_identity
 
     if diagnostics is not None and not isinstance(diagnostics, dict):
@@ -541,17 +608,21 @@ def compute_sound_map(media_path, *, map_input_identity=None, diagnostics=None):
     else:
         identity = validate_map_input_identity(map_input_identity)
     decode_started = time.monotonic()
-    audio = np.frombuffer(_decode_ffmpeg_pcm(media_path), dtype="<i2").astype(np.float32)
+    remaining = None if deadline is None else (deadline - time.monotonic())
+    audio = np.frombuffer(
+        _decode_ffmpeg_pcm(media_path, timeout=remaining, cancel_token=_cancel_token), dtype="<i2",
+    ).astype(np.float32)
     audio /= 32768.0
     decode_seconds = time.monotonic() - decode_started
-    print("sound-map stage=decode_done", file=sys.stderr, flush=True)
+    report_stage("decode_done")
     vad_started = time.monotonic()
     raw_intervals = _silero_speech_timestamps(
         audio, asset_path, VAD_OPTIONS,
-        sampling_rate=MAP_SAMPLING_RATE, np=np, onnxruntime=onnxruntime,
+        sampling_rate=MAP_SAMPLING_RATE, np=np, onnxruntime=onnxruntime, deadline=deadline,
+        _cancel_token=_cancel_token,
     )
     vad_seconds = time.monotonic() - vad_started
-    print("sound-map stage=vad_done", file=sys.stderr, flush=True)
+    report_stage("vad_done")
     intervals = [
         {
             "start_sample": int(interval["start"]),
@@ -691,83 +762,3 @@ def build_hint_fingerprint(
         "hint_rule_version": HINT_RULE_VERSION,
     }
     return hashlib.sha256(canonical_json_bytes(payload)).hexdigest()
-
-
-def _watch_parent_pipe():
-    try:
-        stream = getattr(sys.stdin, "buffer", sys.stdin)
-        stream.read(1)
-    except Exception:
-        pass
-    with _ffmpeg_lock:
-        try:
-            for process in _active_ffmpeg:
-                process.kill()
-                process.wait()
-        finally:
-            os._exit(72)
-
-
-def stop_sound_map_process(process):
-    """先让看门狗回收 FFmpeg，子进程若无响应则强制结束。"""
-    process.stdin.close()
-    try:
-        return process.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        from backend.worker_manager import _kill_worker
-
-        _kill_worker(process, stop_download_children=True)
-        return process.wait()
-
-
-def _run_cli(request_path, result_path) -> int:
-    print("sound-map stage=cli_start", file=sys.stderr, flush=True)
-    from backend.core.safe_archive import read_json_archive, write_json_archive
-
-    request_path = Path(request_path)
-    result_path = Path(result_path)
-    try:
-        if request_path.parent.resolve() != result_path.parent.resolve():
-            return 2
-        if request_path.is_symlink() or result_path.is_symlink():
-            return 2
-        request = read_json_archive(request_path, max_bytes=64 * 1024)
-        if (
-            not isinstance(request, dict)
-            or set(request) != {"version", "media_path", "map_input_identity"}
-            or request["version"] != 1
-            or not isinstance(request["media_path"], str)
-        ):
-            return 2
-        identity = validate_map_input_identity(request["map_input_identity"])
-        watchdog = threading.Thread(target=_watch_parent_pipe, daemon=True)
-        watchdog.start()
-        diagnostics = {}
-        record = compute_sound_map(
-            request["media_path"],
-            map_input_identity=identity,
-            diagnostics=diagnostics,
-        )
-        result = {
-            "version": 1,
-            "map_record": record,
-            "diagnostics": validate_sound_map_diagnostics(diagnostics),
-        }
-        return 0 if write_json_archive(
-            result_path, result, chmod=0o600, allow_nan=False
-        ) else 3
-    except Exception as exc:
-        print(f"sound-map error={type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
-        return 4
-
-
-def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--request", required=True)
-    parser.add_argument("--result", required=True)
-    args = parser.parse_args(argv)
-    return _run_cli(args.request, args.result)
-
-
-if __name__ == "__main__":
-    os._exit(main())

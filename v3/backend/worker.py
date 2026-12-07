@@ -13,7 +13,7 @@ from backend import hf_mirror  # noqa: F401  # 设置 HF 镜像，必须在任�
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from types import SimpleNamespace
-from backend.runtime_paths import bundle_root, is_frozen, pyproject_path, read_app_version, subprocess_no_window_kwargs
+from backend.runtime_paths import pyproject_path, read_app_version, subprocess_no_window_kwargs
 
 # 模块级保存子进程的真实 stdout。main() 内会把 sys.stdout 重定向到 sys.stderr 以保护
 # JSON IPC 协议；模块级函数（如 stderr_progress）写入 _real_stdout 直达父进程的 PIPE。
@@ -374,8 +374,7 @@ def _exit_parent_gone():
 
     用 os._exit 而不是 sys.exit：stderr_progress 会在翻译线程池的子线程里被调用，
     sys.exit 在子线程里只结束那一条线程，其余线程会继续花钱。
-    注意：os._exit 不等子进程。以后新增长时间运行的子进程，必须自带
-    「父进程没了就退出」的看门狗（参照 core/sound_map.py 的 _watch_parent_pipe）。
+    os._exit 不等子进程。任务收尾时由 worker_manager 按进程组或进程树统一回收。
     """
     os._exit(1)
 
@@ -2739,35 +2738,35 @@ def _serialize_sound_conflicts(conflicts, words):
 _SOUND_MAP_TIMEOUT_SECONDS = 120
 
 
-def _log_sound_map_failure(stderr_file, media_path, cache_dir, failure, return_code, exc):
+def _log_sound_map_failure(media_path, cache_dir, failure, stages, exc, *, asset_path=None):
     from backend.core.video_downloader import redact_download_urls
 
-    head = tail = ""
-    if stderr_file is not None:
-        try:
-            size = stderr_file.seek(0, os.SEEK_END)
-            offset = max(0, size - 4096)
-            if offset:
-                stderr_file.seek(0)
-                head = stderr_file.read(512).decode("utf-8", errors="replace")
-            stderr_file.seek(offset)
-            tail = stderr_file.read(4096).decode("utf-8", errors="replace")
-            if offset:
-                tail = tail.partition("\n")[2]
-        except OSError:
-            pass
-    stages = _re.findall(
-        r"(?m)^sound-map stage=(cli_start|numpy_done|onnx_done|import_done|decode_done|vad_done)\r?$",
-        head + "\n" + tail,
-    )
-    for path in (media_path, cache_dir):
-        for value in (str(path), path.as_posix()):
-            tail = tail.replace(value, "[路径已隐藏]")
-    tail = tail.replace(media_path.name, "[媒体名已隐藏]")
+    detail = str(exc)
+    paths = (media_path, cache_dir)
+    if asset_path is not None:
+        paths = (asset_path, *paths, asset_path.parent)
+    candidates = set()
+    for path in paths:
+        variants = [path]
+        resolve = getattr(path, "resolve", None)
+        if resolve is not None:
+            try:
+                variants.append(resolve())
+            except OSError:
+                pass
+        for variant in variants:
+            for value in (str(variant), variant.as_posix()):
+                candidates.update((value, value.replace("\\", "\\\\")))
+    for value in sorted(candidates, key=len, reverse=True):
+        detail = detail.replace(value, "[路径已隐藏]")
+    if asset_path is not None:
+        detail = detail.replace(asset_path.name, "[模型名已隐藏]")
+    detail = detail.replace(media_path.name, "[媒体名已隐藏]")
+    detail = scrub_logs(redact_download_urls(detail))
+    tail = "\n".join(detail.splitlines()[-8:])[-1024:]
     _log.debug(
-        "声音地图子进程失败 failure=%s stage=%s exit_code=%s error=%s stderr_tail=%r",
-        failure, stages[-1] if stages else "startup", return_code, type(exc).__name__,
-        scrub_logs(redact_download_urls("\n".join(tail.splitlines()[-8:]))),
+        "声音地图计算失败 failure=%s stage=%s error=%s detail=%r",
+        failure, stages[-1] if stages else "startup", type(exc).__name__, tail,
     )
 
 
@@ -2784,15 +2783,16 @@ def _sound_map_unavailable_record(identity, reason_code):
 
 
 def _acquire_task_sound_map(
-    media_path, cache_dir, *, source_content_sha256=None
+    media_path, cache_dir, *, source_content_sha256=None, _stage_callback=None
 ):
     from backend.core.extractor import probe_audio_track_identity
     from backend.core.sound_map import (
+        _SoundMapCancelToken,
         build_map_input_identity,
         bundled_vad_asset_path,
+        compute_sound_map,
         load_map_record,
         save_map_record,
-        stop_sound_map_process,
         validate_map_record,
         validate_sound_map_diagnostics,
     )
@@ -2865,106 +2865,64 @@ def _acquire_task_sound_map(
         )
         return reusable, "reused"
 
-    request_path = result_path = stderr_file = process = None
-    return_code = None
-    failure = "prepare"
+    cancel_token = _SoundMapCancelToken()
+    stages = []
+    outcome = {"result": None, "error": None}
+
+    def _record_stage(stage):
+        if cancel_token.is_cancelled():
+            return
+        stages.append(stage)
+        if _stage_callback is not None:
+            _stage_callback(stage)
+
+    def _run_compute():
+        diagnostics = {}
+        try:
+            result = compute_sound_map(
+                media_path,
+                map_input_identity=identity,
+                diagnostics=diagnostics,
+                timeout=_SOUND_MAP_TIMEOUT_SECONDS,
+                stage_callback=_record_stage,
+                _cancel_token=cancel_token,
+            )
+            outcome["result"] = result, diagnostics
+        except BaseException as exc:
+            outcome["error"] = exc
+
     try:
-        request_fd, request_name = tempfile.mkstemp(
-            prefix=".sound-map-request-", suffix=".json", dir=cache_dir
-        )
-        request_path = Path(request_name)
-        os.close(request_fd)
-        result_fd, result_name = tempfile.mkstemp(
-            prefix=".sound-map-result-", suffix=".json", dir=cache_dir
-        )
-        result_path = Path(result_name)
-        os.close(result_fd)
-        if not write_json_archive(
-            request_path,
-            {
-                "version": 1,
-                "media_path": str(media_path),
-                "map_input_identity": identity,
-            },
-            chmod=0o600,
-            allow_nan=False,
-        ):
-            raise RuntimeError("声音地图请求无法落盘")
-        os.chmod(result_path, 0o600)
-        entry = ["--sound-map"] if is_frozen() else ["-m", "backend.core.sound_map"]
-        command = [
-            sys.executable, *entry,
-            "--request",
-            str(request_path),
-            "--result",
-            str(result_path),
-        ]
-        stderr_file = tempfile.TemporaryFile(
-            prefix=".sound-map-stderr-", suffix=".log", dir=cache_dir,
-        )
-        if os.name == "nt":
-            os.chmod(stderr_file.name, 0o600)
-        else:
-            os.fchmod(stderr_file.fileno(), 0o600)
-        failure = "spawn"
-        process = subprocess.Popen(
-            command,
-            shell=False,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=stderr_file,
-            cwd=str(bundle_root()),
-            **subprocess_no_window_kwargs(),
-        )
-        failure = "wait"
-        return_code = process.wait(timeout=_SOUND_MAP_TIMEOUT_SECONDS)
-        if return_code != 0:
-            failure = "nonzero_exit"
-            raise RuntimeError("声音地图子进程失败")
-        failure = "result"
-        result_payload = read_json_archive(result_path, max_bytes=17 * 1024 * 1024)
-        if (
-            not isinstance(result_payload, dict)
-            or set(result_payload) != {"version", "map_record", "diagnostics"}
-            or result_payload["version"] != 1
-        ):
-            raise ValueError("声音地图子进程结果无效")
-        result = validate_map_record(result_payload["map_record"], expected_identity=identity)
-        diagnostics = validate_sound_map_diagnostics(result_payload["diagnostics"])
+        worker_thread = threading.Thread(target=_run_compute, daemon=True)
+        worker_thread.start()
+        worker_thread.join(timeout=_SOUND_MAP_TIMEOUT_SECONDS)
+        if worker_thread.is_alive():
+            cancel_token.cancel()
+            # 给解码线程收尸的时间，卡在模型调用里的线程无需等它返回。
+            worker_thread.join(timeout=1.0)
+            raise TimeoutError(f"声音地图计算超过 {_SOUND_MAP_TIMEOUT_SECONDS} 秒")
+        if outcome["error"] is not None:
+            raise outcome["error"]
+        result, diagnostics = outcome["result"]
+        result = validate_map_record(result, expected_identity=identity)
+        validate_sound_map_diagnostics(diagnostics)
         if result["map_status"] != "ok":
-            raise ValueError("声音地图子进程结果不可用")
+            raise ValueError("声音地图计算结果不可用")
         if not save_map_record(map_path, result):
-            record = _sound_map_unavailable_record(identity, "map_save_failed")
-            return record, "unavailable"
+            return _sound_map_unavailable_record(identity, "map_save_failed"), "unavailable"
         _log.info(
-            "声音地图性能: branch=recomputed decode=%.3fs vad=%.3fs "
-            "child_total=%.3fs parent_total=%.3fs peak_memory_bytes=%s",
+            "声音地图性能: branch=recomputed decode=%.3fs vad=%.3fs total=%.3fs peak_memory_bytes=%s",
             diagnostics["decode_seconds"],
             diagnostics["vad_seconds"],
-            diagnostics["total_seconds"],
             time.monotonic() - acquire_started,
             diagnostics["peak_memory_bytes"],
         )
         return result, "recomputed"
     except Exception as exc:
-        if isinstance(exc, subprocess.TimeoutExpired):
-            failure = "timeout"
-        if process is not None and return_code is None:
-            return_code = process.poll()
-            if return_code is None:
-                return_code = stop_sound_map_process(process)
-        _log_sound_map_failure(stderr_file, media_path, cache_dir, failure, return_code, exc)
+        failure = "timeout" if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)) else "compute"
+        _log_sound_map_failure(media_path, cache_dir, failure, stages, exc, asset_path=asset_path)
         record = _sound_map_unavailable_record(identity, "map_compute_failed")
         save_map_record(map_path, record)
         return record, "unavailable"
-    finally:
-        if process is not None and process.stdin is not None:
-            process.stdin.close()
-        if stderr_file is not None:
-            stderr_file.close()
-        for path in (request_path, result_path):
-            if path is not None:
-                path.unlink(missing_ok=True)
 
 
 def _step_transcribe(stage, audio_path, transcript_path, model,
@@ -4779,10 +4737,39 @@ def _run_pure_export(job_dir, config, run_id):
         raise
 
 
+def _run_sound_map_check(media_path, cache_dir) -> int:
+    print("sound-map stage=worker_start", file=sys.stderr, flush=True)
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setLevel(logging.DEBUG)
+    previous_level = _log.level
+    _log.addHandler(handler)
+    _log.setLevel(logging.DEBUG)
+    try:
+        record, _ = _acquire_task_sound_map(
+            media_path, cache_dir,
+            _stage_callback=lambda stage: print(f"sound-map stage={stage}", file=sys.stderr, flush=True),
+        )
+    finally:
+        _log.removeHandler(handler)
+        _log.setLevel(previous_level)
+    samples = record.get("total_samples")
+    if record.get("map_status") != "ok" or type(samples) is not int or samples <= 0:
+        reason = record.get("reason_code") or "没有有效的采样"
+        print(f"声音地图自检失败：{reason}", file=sys.stderr, flush=True)
+        return 4
+    return 0
+
+
 def main():
     if len(sys.argv) < 2:
         print("Usage: python -m backend.worker <config.json>", file=sys.stderr)
         sys.exit(1)
+
+    if sys.argv[1] == "--check-sound-map":
+        if len(sys.argv) != 4:
+            print("Usage: python -m backend.worker --check-sound-map <media> <cache_dir>", file=sys.stderr)
+            return 2
+        return _run_sound_map_check(sys.argv[2], sys.argv[3])
 
     global current_step
     _t_start = time.time()
@@ -5447,4 +5434,4 @@ def stderr_progress(stage: str, percent: int, message: str, detail: str = "", re
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import signal
 import socket
 import subprocess
 import sys
@@ -14,11 +15,11 @@ import time
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from backend.core.extractor import probe_audio_track_identity
 from backend.core.hardware_detector import WHISPER_CUDA_DIR, WHISPER_CUDA_DLLS
-from backend.core.safe_archive import write_json_archive
-from backend.core.sound_map import bundled_vad_asset_path, build_map_input_identity, stop_sound_map_process
 from backend.runtime_paths import subprocess_no_window_kwargs
+
+
+_POPEN_TYPE = subprocess.Popen
 
 
 def check_windows_cuda_files(resources):
@@ -50,11 +51,61 @@ def check_uninstall_inventory(backend, install, env):
     print("包内后端卸载清单入口及当前用户上下文检查通过。", flush=True)
 
 
+def _start_isolated_popen(command, **kwargs):
+    new_session = os.name != "nt"
+    if new_session:
+        kwargs["start_new_session"] = True
+    process = subprocess.Popen(command, **kwargs)
+    if new_session and issubclass(type(process), _POPEN_TYPE):
+        process._tingmo_owns_process_group = True
+    return process
+
+
+def _try_signal_process_group(pid, sig):
+    try:
+        os.killpg(pid, sig)
+    except OSError:
+        return False
+    return True
+
+
+def _stop_process_tree(process, env):
+    owns_pg = (
+        os.name != "nt"
+        and getattr(process, "_tingmo_owns_process_group", False) is True
+        and isinstance(getattr(process, "pid", None), int)
+    )
+    if process.poll() is not None:
+        if owns_pg:
+            _try_signal_process_group(process.pid, signal.SIGKILL)
+        return process.returncode
+    if os.name == "nt":
+        taskkill = Path(env["SystemRoot"]) / "System32" / "taskkill.exe"
+        try:
+            subprocess.run(
+                [taskkill, "/PID", str(process.pid), "/T", "/F"],
+                capture_output=True, timeout=5, **subprocess_no_window_kwargs(),
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    elif not (owns_pg and _try_signal_process_group(process.pid, signal.SIGTERM)):
+        process.terminate()
+    try:
+        code = process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        if not (owns_pg and _try_signal_process_group(process.pid, signal.SIGKILL)):
+            process.kill()
+        return process.wait()
+    if owns_pg:
+        # 父进程退出后，同组子进程可能仍在运行。
+        _try_signal_process_group(process.pid, signal.SIGKILL)
+    return code
+
+
 def check_sound_map(backend, resources, home, env):
     suffix = ".exe" if os.name == "nt" else ""
     bundled_bin = resources / "bin"
     ffmpeg = bundled_bin / ("ffmpeg" + suffix)
-    ffprobe = bundled_bin / ("ffprobe" + suffix)
     media = home / "人声 测试 (样本 1).m4a"
     sample = subprocess.run(
         [ffmpeg, "-nostdin", "-v", "error", "-f", "lavfi", "-i",
@@ -64,45 +115,37 @@ def check_sound_map(backend, resources, home, env):
     )
     if sample.returncode != 0:
         raise RuntimeError(f"声音地图验包样本生成失败：{sample.stderr.decode('utf-8', errors='replace')}")
-    track = probe_audio_track_identity(media, ffprobe_path=ffprobe, env=env)
-    asset = bundled_vad_asset_path(backend.parent / "_internal/faster_whisper")
-    identity = build_map_input_identity(media, track, asset)
-    request, result = home / "sound-map-request.json", home / "sound-map-result.json"
-    if not write_json_archive(request, {"version": 1, "media_path": str(media), "map_input_identity": identity},
-                              chmod=0o600, allow_nan=False):
-        raise RuntimeError("声音地图验包请求写入失败")
-
-    command = [backend, "--sound-map", "--request", str(request), "--result", str(result)]
-    timed_out = False
+    cache_dir = home / "sound-map-cache"
+    command = [backend, "--worker", "--check-sound-map", str(media), str(cache_dir)]
     with tempfile.TemporaryFile(dir=home) as stderr:
-        # wait 不关闭 stdin，让看门狗看到与正式任务一致的父进程连接。
-        with subprocess.Popen(command, cwd=home, env=env, stdin=subprocess.PIPE,
-                              stdout=subprocess.DEVNULL, stderr=stderr,
-                              **subprocess_no_window_kwargs()) as child:
+        with _start_isolated_popen(
+            command, cwd=home, env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=stderr, **subprocess_no_window_kwargs(),
+        ) as child:
             wait_started = time.monotonic()
             try:
                 return_code = child.wait(timeout=60)
             except subprocess.TimeoutExpired:
-                wait_seconds = time.monotonic() - wait_started
-                timed_out = True
-                return_code = stop_sound_map_process(child)
-            else:
-                wait_seconds = time.monotonic() - wait_started
-        if timed_out or return_code != 0:
-            stderr_size = stderr.seek(0, os.SEEK_END)
-            stderr.seek(max(0, stderr_size - 4096))
-            detail = stderr.read().decode("utf-8", errors="replace").strip()
-            reason = (f"等待超过 60 秒超时，清理退出码 {return_code}" if timed_out else
-                      f"运行失败，进程退出码 {return_code}")
-            raise RuntimeError(
-                f"包内声音地图{reason}（实际等待 {wait_seconds:.2f} 秒，stderr 原始总字节数 {stderr_size}）\n{detail}"
-            )
+                return_code = None
+            wait_seconds = time.monotonic() - wait_started
+            if return_code != 0:
+                cleanup_code = _stop_process_tree(child, env)
+                stderr_size = stderr.seek(0, os.SEEK_END)
+                stderr.seek(max(0, stderr_size - 4096))
+                detail = stderr.read().decode("utf-8", errors="replace").strip()
+                reason = (f"等待超过 60 秒超时，清理退出码 {cleanup_code}" if return_code is None else
+                          f"运行失败，进程退出码 {return_code}")
+                raise RuntimeError(
+                    f"包内声音地图{reason}（实际等待 {wait_seconds:.2f} 秒，stderr 原始总字节数 {stderr_size}）\n{detail}"
+                )
 
     try:
-        record = json.loads(result.read_text(encoding="utf-8"))["map_record"]
+        record = json.loads((cache_dir / "sound_map.json").read_text(encoding="utf-8"))
         samples = record["total_samples"]
         if record["map_status"] != "ok" or type(samples) is not int or samples <= 0:
             raise ValueError("声音地图不可用或没有采样")
+        if record["map_input_identity"]["track_identity"]["codec"] != "aac":
+            raise ValueError("声音地图未绑定 AAC 音轨")
     except (OSError, KeyError, TypeError, ValueError) as exc:
         raise RuntimeError("包内声音地图未返回有效的结果") from exc
     print(f"包内声音地图检查通过，共 {samples} 个采样。", flush=True)
@@ -257,22 +300,14 @@ def main():
         if worker.returncode != 1 or b"backend.worker <config.json>" not in worker.stderr:
             raise RuntimeError(f"worker 入口异常 ({worker.returncode}): {worker.stderr.decode(errors='replace')}")
         check_sound_map(backend, resources, Path(tmp), env)
-        with subprocess.Popen([backend, "--host", "127.0.0.1", "--port", str(args.port), "--no-reload"],
-                              cwd=tmp, env=env, stdin=subprocess.DEVNULL) as server:
+        with _start_isolated_popen(
+            [backend, "--host", "127.0.0.1", "--port", str(args.port), "--no-reload"],
+            cwd=tmp, env=env, stdin=subprocess.DEVNULL,
+        ) as server:
             try:
                 check_server(server, args.port, resources, require_mlx=require_mlx)
             finally:
-                if server.poll() is None:
-                    if os.name == "nt":
-                        taskkill = Path(env["SystemRoot"]) / "System32" / "taskkill.exe"
-                        subprocess.run([taskkill, "/PID", str(server.pid), "/T", "/F"], capture_output=True)
-                    else:
-                        server.terminate()
-                    try:
-                        server.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        server.kill()
-                        server.wait()
+                _stop_process_tree(server, env)
     print("本次执行的检查已通过，测试进程和临时用户目录已清理。")
 
 

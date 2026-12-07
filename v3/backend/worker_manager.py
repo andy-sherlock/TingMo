@@ -15,7 +15,13 @@ _POPEN_TYPE = subprocess.Popen
 
 
 def _kill_worker(proc, *, stop_download_children=False):
-    if stop_download_children and sys.platform == "win32" and proc.poll() is None:
+    if (
+        stop_download_children
+        and sys.platform == "win32"
+        and getattr(proc, "pid", None) is not None
+        and getattr(proc, "poll", None) is not None
+        and proc.poll() is None
+    ):
         # 下载或合成的子进程也可能打开了任务文件。先结束整棵进程树再清理。
         try:
             result = subprocess.run(
@@ -243,7 +249,7 @@ class WorkerManager:
         """Kill all tracked workers before the backend process exits."""
         for job_id in list(self._processes):
             try:
-                self._kill_if_alive(job_id, timeout=timeout)
+                self._kill_if_alive(job_id, timeout=timeout, stop_children=True)
             except Exception as exc:
                 _log.warning("[worker:%s] shutdown cleanup failed: %s", job_id, exc)
 
