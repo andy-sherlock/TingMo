@@ -54,7 +54,7 @@ def activate_license(activation_code: str, app_version: str = "") -> tuple[int, 
     try:
         device = get_device_hash()
     except DeviceIdError:
-        return 503, {"error": "暂时无法识别这台电脑，请重试。"}
+        return 503, {"error": "无法读取本机设备标识，请重试。"}
     body = {"activation_code": code, "device_hash": device, "app_version": app_version}
     try:
         request = urllib.request.Request(api_url + "/v1/activate", method="POST",
@@ -79,10 +79,10 @@ def activate_license(activation_code: str, app_version: str = "") -> tuple[int, 
     envelope = data.get("license") if isinstance(data, dict) else None
     result = license_verify.verify_license_data(envelope, device, get_effective_public_key())
     if not result.valid:
-        return 502, {"error": "这台电脑没能确认激活结果，请重试。"}
+        return 502, {"error": "激活凭证未通过本机验证。"}
     try:
         save_license_data(envelope)
     except OSError:
-        return 500, {"error": "没能保存激活结果，请检查磁盘空间和文件夹权限后重试。"}
+        return 500, {"error": "无法保存激活凭证，请检查磁盘空间与目录权限。"}
     return 200, {"ok": True, "activated": True, "already_activated": bool(data.get("already_activated")),
                  "code_label": result.payload["code_label"], "activated_at": result.payload["activated_at"]}

@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import logging
 import multiprocessing
-import os
 import re
 import shutil
 import threading
@@ -296,7 +295,6 @@ def _has_enough_disk_space(target_dir: Path, expected_bytes: int) -> bool:
 
 def _make_progress_callback(state: dict, expected_bytes: int | None, stop_event=None):
     """ModelScope 的 progress_callbacks 适配成前端百分比。"""
-    os.environ["INTRA_CLOUD_ACCELERATION"] = "false"
     from modelscope.hub.callback import ProgressCallback
 
     class ModelDownloadProgress(ProgressCallback):
@@ -417,7 +415,6 @@ def start_download(model_id: str) -> dict:
         daemon=True,
     )
     _downloads[model_id] = {"state": state, "process": process, "stop_event": stop_event}
-    os.environ["INTRA_CLOUD_ACCELERATION"] = "false"
     process.start()
 
     return {"ok": True, "progress": 0}
@@ -461,8 +458,7 @@ def delete_model(model_id: str, backend: str | None = None) -> dict:
     try:
         shutil.rmtree(target)
     except PermissionError:
-        return {"error_code": "model_in_use",
-                "error": "模型可能还在使用中，请等任务结束后再删除。也可以重新打开听墨后再试。"}
+        return {"error": "模型文件正在被占用。请关闭正在处理的任务，或重启 App 后再试。"}
     except OSError as e:
         return {"error": f"删除模型失败：{getattr(e, 'strerror', None) or e}"}
     return {"ok": True, "deleted": True}
@@ -474,7 +470,6 @@ def _download_model(model_id: str, state: dict, stop_event=None):
     target = _model_storage_dir(model_id)
     expected = _parse_size_to_bytes(MODELS[model_id]["size"])
     try:
-        os.environ["INTRA_CLOUD_ACCELERATION"] = "false"
         from modelscope.hub.snapshot_download import snapshot_download
 
         target.mkdir(parents=True, exist_ok=True)

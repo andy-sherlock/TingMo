@@ -13,7 +13,6 @@ resolve_model_path(model_key) 解析本地路径。当前解析规则：
 from __future__ import annotations
 
 import re
-import stat
 import sys
 import time
 from pathlib import Path
@@ -31,21 +30,21 @@ MODEL_KEYS = ("whisper", "qwen_asr", "qwen_fa", "sensevoice")
 _STATIC_ENTRIES = {
     "qwen_asr": {
         "model_key": "qwen_asr",
-        "display_name": "辅助识别组件",
+        "display_name": "识别增强组件",
         "repo": "Qwen/Qwen3-ASR-1.7B",
         "size_bytes": int(4.38 * 1024 ** 3),
         "probe_file": "config.json",
     },
     "qwen_fa": {
         "model_key": "qwen_fa",
-        "display_name": "校准字幕时间的组件",
+        "display_name": "时间轴对齐组件",
         "repo": "Qwen/Qwen3-ForcedAligner-0.6B",
         "size_bytes": int(1.71 * 1024 ** 3),
         "probe_file": "config.json",
     },
     "sensevoice": {
         "model_key": "sensevoice",
-        "display_name": "分辨说话声的组件",
+        "display_name": "人声分类组件",
         "repo": "iic/SenseVoiceSmall",
         "size_bytes": int(0.88 * 1024 ** 3),
         "probe_file": "model.pt",
@@ -212,20 +211,17 @@ def windows_nvidia_available() -> bool:
     return _detect_nvidia_display()
 
 
-def old_cuda_packs(compat_tag=CUDA_TAG, *, include_staging=False) -> list[Path]:
+def old_cuda_packs(compat_tag=CUDA_TAG) -> list[Path]:
     old = []
     for root in cuda_runtime_roots():
         try:
-            if not stat.S_ISDIR(runtime_paths.direct_path_stat(root).st_mode):
+            if root.resolve() != root:
                 continue
             for path in root.iterdir():
-                tag = path.name.removeprefix(".installing-") if include_staging else path.name
-                if path.name == compat_tag or not _CUDA_TAG_PATTERN.fullmatch(tag):
-                    continue
-                info = path.lstat()
-                if stat.S_ISDIR(info.st_mode) and not runtime_paths.is_link_or_reparse_point(info):
+                if (path.name != compat_tag and _CUDA_TAG_PATTERN.fullmatch(path.name)
+                        and path.is_dir() and path.resolve() == path):
                     old.append(path)
-        except (OSError, ValueError):
+        except (OSError, RuntimeError):
             continue
     return old
 

@@ -382,9 +382,8 @@ def test_copy_progress_renders_through_the_normal_progress_path():
         _DOM_STUB,
         """
 let progressed=[];
-function setJobProgress(jid,state){
-  const {percent,phase,display_message,activity,run_id}=state;
-  progressed.push({jid,percent,stage:phase,message:display_message,detail:activity,runId:run_id});
+function setJobProgress(jid,percent,stage,message,detail,runId){
+  progressed.push({jid,percent,stage,message,detail});
 }
 """,
         "activeJobs.J={config:{}};",
@@ -411,7 +410,7 @@ console.log(JSON.stringify({progressed}));
 
     assert data["progressed"] == [{
         "jid": "J", "percent": 99, "stage": "copy",
-        "message": "正在保存成品到目标文件夹…", "detail": "50%", "runId": "r1",
+        "message": "正在保存成品到目标文件夹…", "detail": "50%",
     }], "复制进度必须走普通 setJobProgress 路径"
 
 
@@ -438,7 +437,7 @@ console.log(JSON.stringify({labels}));
 
 
 def test_done_card_renders_unavailable_sound_reference_summary():
-    message = "本次已跳过人声检查。"
+    message = "声音参考未使用，字幕仍已生成。"
     data = _run_node("\n".join([
         _DOM_STUB,
         _function_source("hideMilestones"),

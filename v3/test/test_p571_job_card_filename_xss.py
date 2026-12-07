@@ -412,7 +412,6 @@ def test_all_entry_paths_apply_task_state_and_cancel_modal_preserve_filename_saf
         "saveActiveJobs",
         "removeActiveJobId",
         "markRestoredCard",
-        "openInfoModal",
         "setInfoModal",
         "renderCardDone",
         "renderCardError",
@@ -517,7 +516,7 @@ function fetch(url) {
     assert result["missingDisplayed"] == "会议录像<v2>.mp4"
     assert result["restoredDisplayed"] == "clip<img src=x onerror=window.__p571=1>.mp4"
     assert result["restoredChildTags"] == []
-    assert result["modalTitle"] == "确定删除这个任务？"
+    assert result["modalTitle"] == "关掉这张卡？"
     assert "clip<img src=x onerror=window.__p571=1>.mp4" in result["modalBody"]
     assert result["xssFlag"] is None
 

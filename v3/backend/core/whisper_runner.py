@@ -561,9 +561,9 @@ def transcribe_with_faster_whisper(
     model_size: str,
     language: str | None,
     vad_threshold: float = 0.0,
-    *, precise: bool = False, progress_callback=None,
+    *, precise: bool = False,
 ) -> tuple[list[WhisperSegment], WhisperInfo]:
-    """Report progress as segments arrive, returning text only from the successful attempt."""
+    """Buffer each attempt before handing any segments to the caller."""
     with _whisper_phase(precise, "识别模型加载失败"):
         model_path = resolve_whisper_model_path(model_size)
     vad_kwargs = {}
@@ -576,38 +576,26 @@ def transcribe_with_faster_whisper(
                 "min_silence_duration_ms": 100,
             },
         }
-    def run(device, attempt):
+    def run(device):
         with _whisper_phase(precise, "识别模型加载失败"):
             model = _load_faster_model(model_path, device)
         segments = []
         with _whisper_phase(precise, "在全片识别过程中中断", segments):
-            segments_iter, raw_info = model.transcribe(
+            segments_iter, info = model.transcribe(
                 audio_path, beam_size=5, language=language,
                 condition_on_previous_text=True, log_prob_threshold=-1.0,
                 word_timestamps=True, **vad_kwargs)
-            info = _faster_info(raw_info)
-            processed = 0.0
             for seg in segments_iter:
                 segments.append(_normalize_segment(seg))
-                if progress_callback:
-                    processed = max(processed, segments[-1].end)
-                    progress_callback({
-                        "whisper_attempt": attempt, "completed_segments": len(segments),
-                        "processed_duration": processed, "audio_duration": info.duration,
-                    })
-        return segments, info
+        return segments, _faster_info(info)
 
     if faster_whisper_device() == "cuda":
         try:
-            return run("cuda", 1)
+            return run("cuda")
         except Exception as exc:
             _whisper_cuda_failed("全片识别", exc.__cause__ or exc)
-        # 离开异常处理后再重跑，失败的迭代器、模型和已产出的字幕一起释放。
-        if progress_callback:
-            progress_callback({"whisper_attempt": 2, "completed_segments": 0,
-                               "processed_duration": 0.0, "audio_duration": 0.0})
-        return run("cpu", 2)
-    return run("cpu", 1)
+    # 离开异常处理后再重跑，失败的迭代器、模型和已产出的字幕一起释放。
+    return run("cpu")
 
 
 def _create_language_probe_clip(
@@ -780,12 +768,8 @@ def transcribe_whisper(
     model_size: str,
     language: str | None,
     vad_threshold: float = 0.0,
-    *, precise: bool = False, progress_callback=None,
+    *, precise: bool = False,
 ) -> tuple[list[WhisperSegment], WhisperInfo]:
     backend = choose_whisper_backend()
-    options = {"precise": True} if precise else {}
-    if backend == "mlx":
-        return transcribe_with_mlx_whisper(audio_path, model_size, language, vad_threshold, **options)
-    if progress_callback:
-        options["progress_callback"] = progress_callback
-    return transcribe_with_faster_whisper(audio_path, model_size, language, vad_threshold, **options)
+    run = transcribe_with_mlx_whisper if backend == "mlx" else transcribe_with_faster_whisper
+    return run(audio_path, model_size, language, vad_threshold, **({"precise": True} if precise else {}))

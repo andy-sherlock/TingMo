@@ -65,7 +65,7 @@ def test_save_worker_project_failure_reports_its_confirmed_rows(tmp_path, monkey
 
     terminal = _finish_started_worker(job, started, monkeypatch)
 
-    assert terminal["type"] == "error" and "任务记录没能更新" in terminal["message"]
+    assert terminal["type"] == "error" and "项目档" in terminal["message"]
     assert (terminal["segment_count"], terminal["success_count"], terminal["failed_count"], terminal["failed_keys"]) == (2, 2, 0, [])
     assert json.loads(path.read_text())["failed_count"] == 0
 

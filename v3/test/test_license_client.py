@@ -300,8 +300,8 @@ def test_legacy_file_remains_activated_offline_and_new_activation_uses_tingmo(
 
 @pytest.mark.parametrize("code,status,error", [
     ("invalid", 404, "激活码无效，请检查是否输入正确。"), ("disabled", 403, "该激活码已停用。"),
-    ("quota", 409, "本轮内测名额已满。"), ("forged", 502, "这台电脑没能确认激活结果，请重试。"),
-    ("other", 502, "这台电脑没能确认激活结果，请重试。")])
+    ("quota", 409, "本轮内测名额已满。"), ("forged", 502, "激活凭证未通过本机验证。"),
+    ("other", 502, "激活凭证未通过本机验证。")])
 def test_activation_rejected(activation, code, status, error):
     client, serve, _ = activation
     with serve():

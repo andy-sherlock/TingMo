@@ -12,12 +12,9 @@ repair：文件级修复为主方案 —— manifest v2 按 size+sha256 定位�
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
-import csv
 import errno
 import json
 import logging
-import os
 import stat
 import subprocess
 import sys
@@ -25,10 +22,11 @@ import multiprocessing
 import shutil
 import threading
 import time
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
-from backend import env_check, model_manager, model_manifest, model_registry, runtime_paths
+from backend import env_check, model_manager, model_manifest, model_registry
+from backend.core.checkpoint import UnsafeCachePath, ensure_no_symlink
 from backend.core.safe_archive import write_json_archive
 from backend.global_logs import download_log_queue, run_logged_download, user_log
 
@@ -70,7 +68,6 @@ def _snapshot_download(repo: str, target: Path, allow_patterns=None,
                        state: dict | None = None, expected_bytes: int | None = 0,
                        stop_event=None) -> None:
     """ModelScope snapshot_download 的统一入口（测试在此打桩）。"""
-    os.environ["INTRA_CLOUD_ACCELERATION"] = "false"
     from modelscope.hub.snapshot_download import snapshot_download
 
     kwargs = {}
@@ -119,13 +116,11 @@ def start_prepare(whisper_model_id: str | None = None, *, cuda_only=False) -> di
         # 一定为 True（原子落态最后一步才翻），故此处清空不会丢正在进行的修复状态。
         if _repair_state and not _repair_state.get("repairing"):
             _repair_state.clear()
-        if cuda_only:
-            assessment = {"missing": [], "ready": [], "unfixable": []}
-            cuda = model_registry.cuda_component_status()
-            if cuda.get("available"):
-                assessment["ready" if cuda["ready"] else "missing"].append(model_registry.CUDA_KEY)
-        else:
-            assessment = assess_environment(whisper_model_id)
+        assessment = ({"missing": [], "ready": [], "unfixable": []} if cuda_only
+                      else assess_environment(whisper_model_id))
+        cuda = model_registry.cuda_component_status()
+        if cuda.get("available"):
+            assessment["ready" if cuda["ready"] else "missing"].append(model_registry.CUDA_KEY)
         if _prepare["running"]:
             remaining = _prepare["queue"][_prepare["index"]:]
             return {"queued": list(remaining),
@@ -156,7 +151,7 @@ def start_prepare(whisper_model_id: str | None = None, *, cuda_only=False) -> di
 
 def _run_prepare() -> None:
     """准备线程：按固定顺序串行下载缺失模型。单项失败记录后继续下一项。"""
-    operation = "显卡组件安装" if _prepare["cuda_only"] else "一键准备"
+    operation = "显卡组件升级" if _prepare["cuda_only"] else "一键准备"
     user_log.info("%s已开始", operation)
     try:
         for i, key in enumerate(_prepare["queue"]):
@@ -185,8 +180,8 @@ def _run_prepare() -> None:
                 message = f"{name}失败：{error}"
                 _prepare["failures"].append({"key": key, "message": message})
                 user_log.warning("%s", message)
-            elif key == model_registry.CUDA_KEY and progress == 100 and not cancelled:
-                user_log.info("显卡组件安装完成，等待后台重启启用。")
+            elif key == model_registry.CUDA_KEY and progress == 100:
+                user_log.info("显卡组件安装完成，重新打开听墨后启用。")
     finally:
         with _MODEL_OP_LOCK:
             if _prepare["stop"]:
@@ -252,7 +247,6 @@ def _download_one(key: str) -> str | None:
         state["downloading"] = False
         state["cancelled"] = True
         return None
-    os.environ["INTRA_CLOUD_ACCELERATION"] = "false"
     process.start()
     if _prepare["stop"]:
         stop_event.set()
@@ -264,9 +258,7 @@ def _download_one(key: str) -> str | None:
         state["downloading"] = False
         state["error"] = "安装意外中止，请重试。"
     if key == model_registry.CUDA_KEY:
-        model_registry.cuda_installation_verified = (
-            process.exitcode == 0 and state.get("cuda_phase") == "complete"
-        )
+        model_registry.cuda_installation_verified = process.exitcode == 0 and state.get("progress") == 100
     return None
 
 
@@ -309,182 +301,52 @@ class _CudaInstallError(ValueError):
     """可直接显示给用户的显卡组件安装错误。"""
 
 
-def _cuda_wheel_members(archive):
+def _extract_cuda_wheel(wheel: Path, packages: Path, stop_event) -> None:
     from backend.desktop_entry import is_cuda_wheel_package
 
-    for member in archive.infolist():
-        parts = _cuda_entry_parts(member.filename)
-        if stat.S_ISLNK(member.external_attr >> 16):
-            raise _CudaInstallError("显卡安装包里有不安全的文件路径。")
-        if is_cuda_wheel_package(parts[0]):
-            yield member
-
-
-def _cuda_entry_parts(name):
-    parts = name.rstrip("/").split("/")
-    if any(not part or part.rstrip(" .") != part for part in parts) or "\\" in name or ":" in name:
-        raise _CudaInstallError("显卡安装包里有不安全的文件路径。")
-    return parts
-
-
-def _extract_cuda_wheel(wheel: Path, packages: Path, stop_event, state=None) -> None:
-    if state is None:
-        state = {}
-    state.update(cuda_phase="extract", progress=0, speed_text="正在解压显卡提速组件")
     with ZipFile(wheel) as archive:
-        members = list(_cuda_wheel_members(archive))
-        total = sum(member.file_size for member in members)
-        if shutil.disk_usage(packages).free < total:
-            raise OSError(errno.ENOSPC, "磁盘空间不足，无法解压显卡安装包。")
-        extracted, percent = 0, 0
+        members = []
+        for member in archive.infolist():
+            parts = member.filename.rstrip("/").split("/")
+            if (any(p in {"", ".", ".."} for p in parts) or "\\" in member.filename
+                    or ":" in member.filename or stat.S_ISLNK(member.external_attr >> 16)):
+                raise _CudaInstallError("显卡安装包里有不安全的文件路径。")
+            if is_cuda_wheel_package(parts[0]):
+                members.append(member)
+        if shutil.disk_usage(packages).free < sum(m.file_size for m in members):
+            raise _CudaInstallError("磁盘空间不足，无法解压显卡安装包。")
         for member in members:
-            _check_cuda_stop(stop_event)
-            path = packages / member.filename
-            if member.is_dir():
-                path.mkdir(parents=True, exist_ok=True)
-                continue
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with archive.open(member) as source, path.open("wb") as output:
-                while chunk := source.read(1024 * 1024):
-                    _check_cuda_stop(stop_event)
-                    extracted += output.write(chunk)
-                    progress = extracted * 100 // total
-                    if progress != percent:
-                        percent = progress
-                        state["progress"] = progress
+            if stop_event is not None and stop_event.is_set():
+                raise model_manager.DownloadStopped("用户已停止下载")
+            archive.extract(member, packages)
 
 
-def _cuda_path_stat(path: Path, *, directory=False):
+def _is_managed_cuda_pack(folder: Path) -> bool:
+    manifest = folder / "manifest.json"
+    if manifest.resolve() != manifest:
+        return False
     try:
-        info = runtime_paths.direct_path_stat(path)
-    except FileNotFoundError:
-        return None
-    except ValueError as exc:
-        raise _CudaInstallError("显卡组件安装位置含有指向别处的链接，请更改保存位置后重试。") from exc
-    expected_type = stat.S_ISDIR if directory else stat.S_ISREG
-    if not expected_type(info.st_mode):
-        raise _CudaInstallError("显卡组件安装位置已有其他文件，请更改保存位置后重试。")
-    return info
-
-
-def _legacy_cuda_file_list(entries, packages: Path, tag: str):
-    version = tag.split("-")[1].removeprefix("torch")
-    records = [path for path, info in entries
-               if path.name == "RECORD" and stat.S_ISREG(info.st_mode)
-               and path.parent.parent == packages and path.parent.name.startswith(f"torch-{version}.")]
-    if len(records) != 1:
-        raise ValueError("缺少旧显卡包文件清单")
-    with records[0].open(encoding="utf-8", newline="") as handle:
-        return [name for name, _digest, _size in csv.reader(handle)]
-
-
-def _cuda_owned_paths(names, tag: str) -> dict[str, bool]:
-    from backend.desktop_entry import is_cuda_wheel_package
-
-    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
-        raise ValueError("显卡包文件清单格式不正确")
-    python_tag, _, variant = tag.split("-")
-    owned = {}
-    for name in names:
-        parts = _cuda_entry_parts(name)
-        if not is_cuda_wheel_package(parts[0], variant=variant):
-            continue
-        path = PurePosixPath(*parts)
-        owned[path.as_posix()] = name.endswith("/")
-        for parent in path.parents:
-            owned.setdefault(parent.as_posix(), True)
-        if path.suffix == ".py" and not name.endswith("/"):
-            # 旧探针和运行时可能已为清单内的 Python 模块生成标准字节码。
-            cache = path.parent / "__pycache__"
-            owned[cache.as_posix()] = True
-            for optimization in ("", ".opt-1", ".opt-2"):
-                file = f"{path.stem}.cpython-{python_tag.removeprefix('py')}{optimization}.pyc"
-                owned[(cache / file).as_posix()] = False
-    return owned
-
-
-def _managed_cuda_entries(folder: Path, tag: str, folder_info, wheel_files=None):
-    from backend.desktop_entry import _cuda_package_entries, _read_cuda_manifest
-
-    entries = [(folder, folder_info)]
-    children = list(folder.iterdir())
-    if not children:
-        return entries
-    manifest_path = folder / "manifest.json"
-    packages = folder / "site-packages"
-    try:
-        manifest = _read_cuda_manifest(folder, tag)
-        # 清单最后删除。中途删到被占用的文件时，仍保留安装归属与剩余文件记录。
-        entries.append((manifest_path, manifest_path.lstat()))
-        if any(path.name not in {"manifest.json", "site-packages"} for path in children):
-            raise ValueError("显卡组件目录包含其他文件")
-        if packages not in children:
-            return entries
-        entries.append((packages, _cuda_path_stat(packages, directory=True)))
-        installed = list(_cuda_package_entries(packages, variant=tag.rsplit("-", 1)[-1]))
-        if installed:
-            names = manifest.get("files", wheel_files)
-            if names is None:
-                names = _legacy_cuda_file_list(installed, packages, tag)
-            owned = _cuda_owned_paths(names, tag)
-            for path, info in installed:
-                if owned.get(path.relative_to(packages).as_posix()) is not stat.S_ISDIR(info.st_mode):
-                    raise ValueError(f"文件不在显卡包清单中：{path.name}")
-        entries.extend(installed)
-    except (FileNotFoundError, ValueError, RecursionError, csv.Error) as exc:
-        raise _CudaInstallError("显卡组件安装位置已有其他文件，请更改保存位置后重试。") from exc
-    return entries
-
-
-_CUDA_SHARING_ERRORS = {32, 33}  # ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION
-
-
-def _cuda_access_error(exc: OSError) -> bool:
-    return isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in {5, *_CUDA_SHARING_ERRORS}
-
-
-def _remove_cuda_pack(folder: Path, tag: str, *, wheel_files=None) -> None:
-    entries = None
-    for delay in (0.05, 0.15, 0.35, None):
-        try:
-            if entries is None:
-                folder_info = _cuda_path_stat(folder, directory=True)
-                if folder_info is None:
-                    return
-                entries = _managed_cuda_entries(folder, tag, folder_info, wheel_files)
-            _check_cuda_pack_handles(entries)
-            while entries:
-                path, info = entries[-1]
-                directory = stat.S_ISDIR(info.st_mode)
-                current = _cuda_path_stat(path, directory=directory)
-                if current is not None:
-                    if not os.path.samestat(current, info):
-                        raise _CudaInstallError("显卡组件安装位置已变化，请重试。")
-                    if not current.st_mode & stat.S_IWRITE:
-                        path.chmod(current.st_mode | stat.S_IWRITE)
-                    path.rmdir() if directory else path.unlink()
-                entries.pop()
-            return
-        except OSError as exc:
-            code = getattr(exc, "winerror", None)
-            if delay is None or not (code in _CUDA_SHARING_ERRORS
-                                     or code is None and isinstance(exc, PermissionError)):
-                raise
-            time.sleep(delay)
+        info = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (isinstance(info, dict) and type(info.get("schema_version")) is int
+            and info["schema_version"] == 1 and info.get("ready") is True
+            and info.get("compat_tag") == folder.name)
 
 
 def _clean_old_cuda_packs(compat_tag: str) -> None:
     """只清理有听墨安装记录且未被占用的旧扩展。"""
-    for old in model_registry.old_cuda_packs(compat_tag, include_staging=True):
+    for old in model_registry.old_cuda_packs(compat_tag):
         try:
-            _remove_cuda_pack(old, old.name.removeprefix(".installing-"))
-        except (OSError, ValueError) as exc:
-            _log.warning("保留旧显卡包 %s：%s", old.name, _cuda_install_error_message(exc, root=old.parent))
+            if _is_managed_cuda_pack(old) and not _cuda_pack_busy(old):
+                shutil.rmtree(old)
+        except (OSError, ValueError, RuntimeError):
+            _log.info("旧显卡包暂时无法清理：%s", old.name)
 
 
-def _check_cuda_pack_handles(entries) -> None:
+def _cuda_pack_busy(folder: Path) -> bool:
     if sys.platform != "win32":
-        return
+        return False
     # 用删除权限检查 DLL 是否仍被进程占用，再交给系统执行删除。
     import ctypes
     from ctypes import wintypes
@@ -497,19 +359,14 @@ def _check_cuda_pack_handles(entries) -> None:
     close = kernel.CloseHandle
     close.argtypes = [wintypes.HANDLE]
     invalid = ctypes.c_void_p(-1).value
-    for file, info in entries:
-        if not stat.S_ISREG(info.st_mode) or file.suffix.lower() not in {".dll", ".pyd"}:
+    for file in (folder / "site-packages").rglob("*"):
+        if file.suffix.lower() not in {".dll", ".pyd"}:
             continue
         handle = open_file(str(file), 0x10000, 0, None, 3, 0x80, None)
         if handle == invalid:
-            code = ctypes.get_last_error()
-            if code in {2, 3}:  # 文件已不存在
-                continue
-            error = OSError(errno.EACCES if code == 5 else errno.EBUSY,
-                            "无法取得显卡组件文件的删除权限", str(file))
-            error.winerror = code
-            raise error
+            return True
         close(handle)
+    return False
 
 
 def _check_cuda_stop(stop_event) -> None:
@@ -518,7 +375,6 @@ def _check_cuda_stop(stop_event) -> None:
 
 
 def _download_cuda_manifest(path: Path, tag: str, stop_event) -> None:
-    os.environ["INTRA_CLOUD_ACCELERATION"] = "false"
     from modelscope.hub.errors import FileDownloadError, NotExistError
     from modelscope.hub.file_download import model_file_download
 
@@ -528,66 +384,57 @@ def _download_cuda_manifest(path: Path, tag: str, stop_event) -> None:
         model_file_download(model_id=model_registry.CUDA_REPO, file_path=path.name,
                             local_dir=str(path.parent))
     except NotExistError as exc:
-        raise _CudaInstallError("下载源缺少安装信息，请反馈此问题。") from exc
+        raise _CudaInstallError("下载仓库缺少显卡组件清单（manifest.json），请反馈此问题。") from exc
     except Exception as exc:
-        if isinstance(exc, OSError) and (_cuda_access_error(exc) or exc.errno == errno.ENOSPC):
-            raise
         if isinstance(exc, FileDownloadError) and "hash validation failed" in str(exc).lower():
-            raise _CudaInstallError("显卡组件的安装信息校验没通过，请重试。") from exc
-        raise _CudaInstallError(f"无法读取显卡组件的安装信息。{model_manager._friendly_error(str(exc))}") from exc
+            raise _CudaInstallError("显卡组件清单校验失败，请重试。") from exc
+        raise _CudaInstallError(model_manager._friendly_error(str(exc))) from exc
     _check_cuda_stop(stop_event)
-    _cuda_path_stat(path)
+    ensure_no_symlink(path.parent, path)
     try:
         manifest = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
-        raise _CudaInstallError("没能保存显卡组件的安装信息，请重试。") from exc
+        raise _CudaInstallError("显卡组件清单未保存，请重试。") from exc
     except (ValueError, RecursionError) as exc:
         # 防止 SDK 在下次重试时又命中本地的坏清单。
         try:
             path.unlink(missing_ok=True)
         except OSError:
             _log.warning("无法移除下载缓存中的坏清单", exc_info=True)
-        raise _CudaInstallError("下载源的显卡安装信息有误，请重试。") from exc
+        raise _CudaInstallError("显卡组件清单格式错误，请重试。") from exc
     if not isinstance(manifest, dict) or manifest.get("compatibility_tag") != tag:
-        raise _CudaInstallError("下载源的显卡安装包与当前版本的听墨不匹配。")
+        raise _CudaInstallError("下载仓库的显卡包版本与当前软件不匹配。")
 
 
-@contextmanager
-def _timed_cuda_step(step):
-    started = time.monotonic()
-    try:
-        yield
-    finally:
-        _log.debug("显卡组件%s耗时 %.2f 秒", step, time.monotonic() - started)
+def _install_cuda_runtime(state: dict, stop_event) -> None:
+    from backend.desktop_entry import _validated_extension, probe_cuda_runtime
 
-
-def _get_cuda_wheel(download: Path, tag: str, state: dict, stop_event) -> Path:
     registry = model_registry
+    root = registry.cuda_runtime_roots()[0]
+    tag = registry.CUDA_TAG
+    target = root / tag
+    download = root / ".downloads" / tag
+    staging = root / (".installing-" + tag)
     wheel = download / "wheels" / registry.CUDA_WHEEL
-    state.update(cuda_phase="verify", progress=0, speed_text="正在检查本地显卡安装包")
-    with _timed_cuda_step("本地指纹检查"):
-        for path in (download.parent, download, wheel.parent):
-            _cuda_path_stat(path, directory=True)
-        _cuda_path_stat(wheel)
-        if wheel.is_file():
-            digest = model_manifest.sha256_file(wheel)
-            _check_cuda_stop(stop_event)
-            if digest == registry.CUDA_WHEEL_SHA256:
-                state.update(cuda_phase="reuse", cuda_reused_wheel=True,
-                             speed_text="已找到之前下载好的安装包，跳过下载")
-                return wheel
-            # 只移除这份坏包，保留 SDK 的断点下载缓存。
-            wheel.unlink()
-
-    _check_cuda_stop(stop_event)
     remote_manifest = download / "manifest.json"
-    _cuda_path_stat(remote_manifest)
+    ensure_no_symlink(root, target, download.parent, download, staging, wheel.parent, wheel, remote_manifest)
+    if any(path.resolve() != path for path in (root, target, download, staging, wheel.parent, wheel, remote_manifest)):
+        raise _CudaInstallError("显卡组件目录指向其他位置，请更改数据目录后重试。")
+    root.mkdir(parents=True, exist_ok=True)
+    if staging.exists():
+        shutil.rmtree(staging)
     download.mkdir(parents=True, exist_ok=True)
-    state.update(cuda_phase="manifest", speed_text="正在读取显卡组件的安装信息")
-    with _timed_cuda_step("读取清单"):
-        _download_cuda_manifest(remote_manifest, tag, stop_event)
-    state.update(cuda_phase="download", progress=0, speed_text="等待网络")
-    with _timed_cuda_step("下载安装包"):
+    _check_cuda_stop(stop_event)
+    state["speed_text"] = "正在读取显卡组件清单"
+    _download_cuda_manifest(remote_manifest, tag, stop_event)
+    if wheel.is_file():
+        state["speed_text"] = "正在校验已下载的显卡安装包"
+        if model_manifest.sha256_file(wheel) != registry.CUDA_WHEEL_SHA256:
+            # 只移除这一份坏包，保留 SDK 的断点下载缓存。
+            wheel.unlink()
+    _check_cuda_stop(stop_event)
+    if not wheel.is_file():
+        state["speed_text"] = "等待网络"
         try:
             _snapshot_download(registry.CUDA_REPO, download,
                                allow_patterns=[f"wheels/{registry.CUDA_WHEEL}"],
@@ -596,126 +443,83 @@ def _get_cuda_wheel(download: Path, tag: str, state: dict, stop_event) -> Path:
             raise
         except Exception as exc:
             _check_cuda_stop(stop_event)
-            if isinstance(exc, OSError) and (_cuda_access_error(exc) or exc.errno == errno.ENOSPC):
-                raise
             if "hash validation failed" in str(exc).lower():
                 raise _CudaInstallError("显卡包完整性校验失败，请重试下载。") from exc
-            raise _CudaInstallError(f"显卡安装包下载失败：{model_manager._friendly_error(str(exc))}") from exc
-    _check_cuda_stop(stop_event)
-    state.update(cuda_phase="verify", speed_text="正在校验显卡安装包")
-    with _timed_cuda_step("下载后指纹检查"):
-        _cuda_path_stat(wheel)
+            raise _CudaInstallError(model_manager._friendly_error(str(exc))) from exc
+        _check_cuda_stop(stop_event)
+        ensure_no_symlink(wheel.parent, wheel)
         if not wheel.is_file():
             raise _CudaInstallError("未下载到显卡安装包，请重试。")
+        state.update(progress=99, speed_text="正在校验显卡安装包")
         if model_manifest.sha256_file(wheel) != registry.CUDA_WHEEL_SHA256:
             wheel.unlink()
             raise _CudaInstallError("显卡包完整性校验失败，请重试下载。")
-    return wheel
-
-
-def _install_cuda_runtime(state: dict, stop_event) -> None:
-    from backend.desktop_entry import _validated_extension, probe_cuda_runtime
-
-    root = model_registry.cuda_runtime_roots()[0]
-    tag = model_registry.CUDA_TAG
-    target = root / tag
-    _cuda_path_stat(root, directory=True)
-    _cuda_path_stat(target, directory=True)
-    _check_cuda_stop(stop_event)
-    wheel = _get_cuda_wheel(root / ".downloads" / tag, tag, state, stop_event)
     _check_cuda_stop(stop_event)
     state["total_bytes"] = wheel.stat().st_size
-    with ZipFile(wheel) as archive:
-        wheel_files = [member.filename for member in _cuda_wheel_members(archive)]
-
-    state.update(cuda_phase="install", speed_text="正在准备显卡组件安装位置")
-    with _timed_cuda_step("准备安装目录"):
-        _remove_cuda_pack(target, tag, wheel_files=wheel_files)
-        target.mkdir()
-        manifest_path = target / "manifest.json"
-        manifest = {"schema_version": 1, "ready": False, "compat_tag": tag, "files": wheel_files}
-        if not write_json_archive(manifest_path, manifest, raise_oserror=True):
-            raise _CudaInstallError("无法保存显卡组件的安装记录，请检查安装位置后重试。")
-        packages = target / "site-packages"
+    state["progress"] = 99
+    state["speed_text"] = "正在解压并检查显卡组件"
+    try:
+        packages = staging / "site-packages"
         packages.mkdir(parents=True)
-    with _timed_cuda_step("解压"):
-        _extract_cuda_wheel(wheel, packages, stop_event, state)
+        _extract_cuda_wheel(wheel, packages, stop_event)
+        if not write_json_archive(staging / "manifest.json",
+                                  {"schema_version": 1, "ready": True, "compat_tag": tag}):
+            raise _CudaInstallError("无法保存显卡组件安装记录，请检查磁盘空间和目录权限。")
         try:
-            _validated_extension(target, tag, allow_unready=True)
+            _validated_extension(staging, tag)
         except (ValueError, FileNotFoundError) as exc:
             raise _CudaInstallError("解压后的显卡组件文件不完整或版本不匹配，请重试。") from exc
-    _check_cuda_stop(stop_event)
-    state.update(cuda_phase="probe", speed_text="正在检查显卡能否加速，首次检查可能需要约 30～60 秒")
-    with _timed_cuda_step("试跑"):
+        _check_cuda_stop(stop_event)
+        state["speed_text"] = "正在验证显卡组件能否运行"
         try:
-            probe_cuda_runtime(target)
+            probe_cuda_runtime(staging)
         except subprocess.TimeoutExpired as exc:
-            raise _CudaInstallError("检查显卡用时过长，请稍后重试。") from exc
+            raise _CudaInstallError("显卡组件初始化超时，请重试") from exc
         except RuntimeError as exc:
-            raise _CudaInstallError("显卡加速检查没通过，请重试。") from exc
-    _check_cuda_stop(stop_event)
-    state.update(cuda_phase="publish", speed_text="正在保存显卡组件安装记录")
-    _cuda_path_stat(manifest_path)
-    if not write_json_archive(manifest_path, {**manifest, "ready": True}, raise_oserror=True):
-        raise _CudaInstallError("无法保存显卡组件的安装记录，请检查安装位置后重试。")
+            raise _CudaInstallError(str(exc)) from exc
+        _check_cuda_stop(stop_event)
+        if target.exists():
+            if not _is_managed_cuda_pack(target):
+                try:
+                    target.rmdir()
+                except OSError as exc:
+                    raise _CudaInstallError("显卡组件目录内已有未知文件，请更改数据目录后重试。") from exc
+            else:
+                if _cuda_pack_busy(target):
+                    raise _CudaInstallError("显卡组件正在使用，请重启听墨后重试。")
+                shutil.rmtree(target)
+        staging.rename(target)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
     try:
         wheel.unlink(missing_ok=True)
     except OSError:
         _log.info("已安装，下载缓存暂时无法清理")
 
 
-def _cuda_install_error_message(exc: Exception, *, root: Path | None = None) -> str:
-    if isinstance(exc, _CudaInstallError):
-        return str(exc)
-    if isinstance(exc, BadZipFile):
-        return "无法解压显卡安装包，文件可能已损坏。"
-    if isinstance(exc, OSError):
-        if exc.errno == errno.ENOSPC:
-            return "当前保存位置磁盘空间不足，无法安装显卡组件。可更换保存位置，或清理磁盘空间后再重试。"
-        code = getattr(exc, "winerror", None)
-        if code in _CUDA_SHARING_ERRORS:
-            return "显卡组件正在使用，请重启听墨后重试。"
-        if _cuda_access_error(exc):
-            if root is None:
-                root = model_registry.cuda_runtime_roots()[0]
-            failed_name = getattr(exc, "filename2", None) or exc.filename
-            target = Path(failed_name) if failed_name else root
-            probe = target if target.is_relative_to(root) else root
-            try:
-                while probe != root and not probe.is_dir():
-                    probe = probe.parent
-                _cuda_path_stat(probe, directory=True)
-                runtime_paths.check_writable_directory(probe)
-                if failed_name and probe == target and probe != root:
-                    _cuda_path_stat(probe.parent, directory=True)
-                    runtime_paths.check_writable_directory(probe.parent)
-            except _CudaInstallError as path_error:
-                return str(path_error)
-            except OSError as write_error:
-                if write_error.errno == errno.ENOSPC:
-                    return _cuda_install_error_message(write_error)
-                code = 5
-            if code == 5:
-                return ("当前保存位置没有写入权限，无法安装显卡组件。"
-                        "可更换保存位置，或手动开启文件夹写入权限后再重试。")
-            return ("显卡组件被系统或安全软件临时占用，未能完成安装。"
-                    "可将保存位置加入安全软件信任区，或稍后重试。")
-    return "显卡组件未能完成安装，具体原因已记录在开发者日志。"
-
-
 def _download_cuda_runtime(_key: str, state: dict, stop_event) -> None:
     try:
-        with _timed_cuda_step("安装总"):
-            _install_cuda_runtime(state, stop_event)
-        state.update(cuda_phase="complete", progress=100)
+        _install_cuda_runtime(state, stop_event)
+        state["progress"] = 100
     except model_manager.DownloadStopped:
         state["cancelled"] = True
     except Exception as exc:
         if stop_event is not None and stop_event.is_set():
             state["cancelled"] = True
             return
-        _log.exception("显卡组件安装失败（阶段 %s）", state.get("cuda_phase"))
-        state["error"] = _cuda_install_error_message(exc)
+        _log.exception("显卡组件安装失败")
+        if isinstance(exc, _CudaInstallError):
+            state["error"] = str(exc)
+        elif isinstance(exc, UnsafeCachePath):
+            state["error"] = "显卡组件目录指向其他位置，请更改数据目录后重试。"
+        elif isinstance(exc, BadZipFile):
+            state["error"] = "无法解压显卡安装包，文件可能已损坏。"
+        elif isinstance(exc, PermissionError):
+            state["error"] = "无法写入显卡组件目录，请更改数据目录后重试。"
+        elif isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+            state["error"] = "磁盘空间不足，请清理后重试。"
+        else:
+            state["error"] = "显卡组件未能完成安装，具体原因已记录在开发者日志。"
     finally:
         state["downloading"] = False
         state["speed_bytes_per_sec"] = 0
@@ -800,14 +604,13 @@ def get_prepare_status() -> dict:
 
     cuda = model_registry.cuda_component_status()
     key = model_registry.CUDA_KEY
-    download = model_manager._download_state(prepare["states"].get(key))
     if cuda.get("available") or key in queue:
+        download = model_manager._download_state(prepare["states"].get(key))
         size = download.get("total_bytes") or model_registry.CUDA_DOWNLOAD_ESTIMATE
         percent = 100 if cuda.get("ready") else download.get("progress", 0)
         models[key] = {
             "display_name": "NVIDIA 显卡加速组件",
             "ready": bool(cuda.get("ready")), "size_bytes": size,
-            "status": cuda.get("status"),
             "progress": percent, "downloading": bool(download.get("downloading")),
             "speed_text": download.get("speed_text", ""), "error": download.get("error"),
         }
@@ -821,8 +624,6 @@ def get_prepare_status() -> dict:
         "running": running,
         "cuda_queued": key in queue,
         "cuda_only": prepare.get("cuda_only", False),
-        "cuda_phase": download.get("cuda_phase") if current == key else None,
-        "cuda_reused_wheel": bool(download.get("cuda_reused_wheel")) if current == key else False,
         "current_item": current_info["display_name"] if current_info else "",
         "item_index": (prepare["index"] + 1) if running else 0,
         "total": len(queue),

@@ -6,27 +6,17 @@ from test.test_d1b_frontend import HTML, _function_source, _run_node
 
 _PAGE = r"""
 function element(){
-  const node={
-    innerHTML:'',textContent:'',className:'',style:{},
+  return {
+    innerHTML:'',textContent:'',style:{},classList:{add(){},remove(){}},
     setAttribute(){},focus(){},
     appendChild(node){this.detail=node.textContent;this.child=node}
   };
-  node.classList={
-    add:c=>{node.className+=' '+c},
-    remove:c=>{node.className=node.className.split(' ').filter(name=>name!==c).join(' ')},
-    contains:c=>node.className.split(' ').includes(c)
-  };
-  return node;
 }
 const elements={};
 const $=id=>elements[id]??=element();
-$('versionTag').textContent='v3.10';
-const storage=new Map();
-const localStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
 const document={getElementById:()=>null,createElement:element};
 const window={};
 let latestEnvStatus=null,_envCheckedOnce=false,_prepareBannerActive=false,_prepareFailure=null;
-let backendPollGeneration=0;
 let downloadDirectory='C:/TingMo/数据<目录>',outputDirectoryRequest=0;
 const State={settings:{model:'large-v2'}};
 const _configSavePromise=Promise.resolve(true);
@@ -48,7 +38,7 @@ let env=base, status={}, prepareResult={running:false};
 const reloadEnv=async()=>renderEnv(env);
 const fetch=async(url,options={})=>{
   const body=options.body?JSON.parse(options.body):null;
-  calls.push({url,body,...(url==='/api/logs/open'?{method:options.method,headers:options.headers}:{})});
+  calls.push({url,body});
   const data=url==='/api/models/status'?{prepare:status}:
     url==='/api/data-directory'?{root:body?.root||downloadDirectory,models:'models',jobs:'jobs',output:'成品'}:prepareResult;
   return {ok:true,json:async()=>data};
@@ -65,7 +55,6 @@ function screen(){
     outputLink:html.includes('更改成品位置'),
     cuda:$('envStatecuda').title||'',
     dots:$('envPill').innerHTML,
-    visible:$('envBanner').classList.contains('show'),
     html
   };
 }
@@ -82,7 +71,7 @@ def _run_page(scenario, extra_functions=()):
         "renderPrepareBanner", "pollPrepareUntilDone",
     )
     return _run_node("\n".join([
-        _PAGE, copy, re.search(r"const CUDA_IGNORE_KEY=.*?;", HTML).group(0),
+        _PAGE, copy,
         *(_function_source(name) for name in (*functions, *extra_functions)),
         scenario,
     ]))
@@ -93,7 +82,7 @@ def test_banner_picks_one_action_for_fresh_damaged_missing_and_upgrade():
 const fresh={...base,whisper:absent,qwen_asr:absent,model_repair:{has_downloads:false,targets:[]}};
 const damaged={...fresh,model_repair:{has_downloads:true,targets:['whisper']}};
 const missing={...fresh,model_repair:{has_downloads:true,targets:[]}};
-const upgrade={...base,cuda_component:{available:true,status:'incompatible',action:'upgrade',reason:'旧显卡组件需要更新'}};
+const upgrade={...damaged,cuda_component:{available:true,status:'incompatible',action:'upgrade',reason:'旧显卡组件需要更新'}};
 const noNvidia={...base,cuda_component:{available:false,status:'enabled'}};
 const shown=[];
 for(const sample of [fresh,damaged,missing,upgrade,noNvidia]){
@@ -104,9 +93,9 @@ for(const sample of [fresh,damaged,missing,upgrade,noNvidia]){
 console.log(JSON.stringify(shown));
 """)
     fresh, damaged, missing, upgrade, no_nvidia = states
-    assert fresh["title"] == "还缺少生成字幕所需的组件"
+    assert fresh["title"] == "运行环境未准备好"
     assert [s["button"] for s in states[:4]] == ["一键准备", "一键修复", "一键修复", "一键升级"]
-    assert all(s["buttonCount"] == 1 for s in states[:3])
+    assert all(s["buttonCount"] == 1 for s in states[:4])
     assert "模型与组件将下载到：C:/TingMo/数据<目录>" == fresh["path"]
     assert "数据<目录>" not in fresh["html"]
     assert fresh["locationLink"] and not fresh["outputLink"]
@@ -132,77 +121,6 @@ console.log(JSON.stringify(screen()));
     assert 'class="progress-fill" style="width:19%"' in state["html"]
 
 
-def test_cuda_progress_distinguishes_extract_percentage_from_an_indeterminate_probe():
-    result = _run_page("""
-const p={running:true,cuda_only:true,cuda_queued:true,cuda_reused_wheel:true,current_item:'显卡组件'};
-renderPrepareBanner({...p,cuda_phase:'extract',percent:37,speed_text:'正在解压显卡提速组件'});
-const extracting=screen().html;
-const extractText=$('cudaPrepareMessage').textContent;
-renderPrepareBanner({...p,cuda_phase:'probe',percent:99,speed_text:'正在检查显卡能否加速，首次检查可能需要约 30～60 秒'});
-console.log(JSON.stringify({extracting,extractText,probing:screen().html,probeText:$('cudaPrepareMessage').textContent}));
-""")
-    assert "已找到之前下载好的安装包，跳过下载" in result["extracting"]
-    assert "正在解压显卡提速组件" in result["extractText"]
-    assert 'style="width:37%"' in result["extracting"]
-    assert "首次检查可能需要约 30～60 秒" in result["probeText"]
-    assert "progress-fill indeterminate" in result["probing"]
-    assert "99%" not in result["probing"]
-
-
-def test_cuda_ignore_is_versioned_reversible_and_only_for_an_optional_warning():
-    result = _run_page("""
-const cuda={available:true,status:'not_installed',ready:false,action:'prepare'};
-env={...base,cuda_component:cuda};
-renderEnv(env);
-const first=screen();
-$('envBannerIgnore').onclick?.();
-const hidden=screen();
-renderEnv(env);
-const stillHidden=screen();
-$('envStatecuda').onclick?.({preventDefault(){}});
-const reopened=screen();
-$('envBannerIgnore').onclick?.();
-$('versionTag').textContent='v3.11';
-renderEnv(env);
-const newVersion=screen();
-renderEnv({...env,whisper:absent});
-const mandatoryMissing=screen();
-renderPrepareBanner({running:true,cuda_only:true,cuda_queued:true,cuda_phase:'download'});
-const installing=screen();
-console.log(JSON.stringify({first,hidden,stillHidden,reopened,newVersion,mandatoryMissing,installing}));
-""")
-    assert "忽略" in result["first"]["html"]
-    for key in ("hidden", "stillHidden"):
-        assert result[key]["visible"] is False
-        assert 'class="env-status-item is-link"' in result[key]["dots"]
-    for key in ("reopened", "newVersion"):
-        assert result[key]["visible"] is True
-        assert 'class="env-status-item is-link"' not in result[key]["dots"]
-    assert "忽略" not in result["mandatoryMissing"]["html"]
-    assert "忽略" not in result["installing"]["html"]
-
-
-def test_cuda_banner_uses_its_own_install_action_and_can_open_logs():
-    result = _run_page("""
-(async()=>{
-  env={...base,cuda_component:{available:true,status:'not_installed',action:'prepare'}};
-  renderEnv(env);
-  const before=screen();
-  await $('envBannerLogs').onclick?.({preventDefault(){}});
-  await $('envBannerAction').onclick();
-  console.log(JSON.stringify({before,calls,modals}));
-})();
-""")
-    assert "仍可生成字幕。辅助识别暂用处理器，速度可能较慢。语音识别会单独检查能否用显卡。" in result["before"]["html"]
-    assert "打开日志文件夹" in result["before"]["html"]
-    assert result["calls"] == [
-        {"url": "/api/logs/open", "body": None, "method": "POST",
-         "headers": {"X-Video-Subber-Action": "open-logs"}},
-        {"url": "/api/prepare", "body": {"model": "large-v2", "cuda_only": True}},
-    ]
-    assert result["modals"] == []
-
-
 def test_prepare_and_upgrade_submit_directly_and_directory_link_opens_settings():
     data = _run_page("""
 (async()=>{
@@ -224,9 +142,9 @@ def test_prepare_and_upgrade_submit_directly_and_directory_link_opens_settings()
     }
     assert data["after"]["calls"][-1]["url"] == "/api/data-directory"
     title, body, actions = data["after"]["modals"][0]
-    assert title == "模型和任务文件的位置"
+    assert title == "数据目录"
     assert "成品" not in body
-    assert [opt["label"] for opt in actions] == ["更改模型和任务文件的位置", "关闭"]
+    assert [opt["label"] for opt in actions] == ["更改数据根目录", "关闭"]
 
 
 def test_cuda_failure_stays_visible_across_refresh_and_retries_the_same_operation():

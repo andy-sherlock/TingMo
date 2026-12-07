@@ -72,7 +72,6 @@ globalThis.document={createElement:()=>el()};
 def _summary_text(msg: dict) -> str:
     return _node(f"""{_FAKE_DOM}
 {_js_function('aiUnusedText')}
-{_js_function('hasNameWarning')}
 {_js_function('renderTranslationSummary')}
 renderTranslationSummary('J', {json.dumps(msg, ensure_ascii=False)});
 console.log(JSON.stringify({{text:$('quality-J').textContent}}));
@@ -98,11 +97,11 @@ def test_shortfall_bar_and_its_styles_stay():
 
 
 def test_new_zealand_card_shows_none_of_it():
-    """真实任务 4979552328 的字段喂进去：卡上只显示已译好的句数。"""
+    """真实任务 4979552328 的字段喂进去：卡上只剩翻译档位和 API 成功数。"""
     text = _summary_text(_NZ)
     for word in _GONE:
         assert word not in text, f"任务卡仍显示「{word}」：{text!r}"
-    assert text == "本轮译好了 562 句"
+    assert text == "API 逐段翻译 · 本轮 API 成功 562/562"
 
 
 def test_nothing_to_say_shows_no_empty_box():
@@ -111,9 +110,8 @@ def test_nothing_to_say_shows_no_empty_box():
     先放一句旧内容再渲染空消息，证明「显示过」的框也会收起。"""
     out = _node(f"""{_FAKE_DOM}
 {_js_function('aiUnusedText')}
-{_js_function('hasNameWarning')}
 {_js_function('renderTranslationSummary')}
-renderTranslationSummary('J', {{sound_reference:{{status:'unavailable',message:'本次已跳过人声检查。'}}}});
+renderTranslationSummary('J', {{sound_reference:{{status:'unavailable',message:'声音参考未使用，字幕仍已生成。'}}}});
 const before=[...$('quality-J')._cls];
 renderTranslationSummary('J', {{sound_reference:{{status:'used',message:''}}}});
 console.log(JSON.stringify({{before, text:$('quality-J').textContent, cls:[...$('quality-J')._cls]}}));
@@ -134,12 +132,12 @@ def test_every_other_line_survives():
                    "api_total_count": 562, "kept_original_count": 2,
                    "ai_unused": [{"step": "breaks", "reason": "format"}]},
                sound_reference={"status": "unavailable",
-                                "message": "本次已跳过人声检查。"})
+                                "message": "声音参考未使用，字幕仍已生成。"})
     text = _summary_text(msg)
     parts = text.split(" · ")
     assert parts[0] == "第 1 分钟识别失败，那里的字幕已留空。", "识别说明必须排第一"
-    for line in ("本轮译好了 550 句",
-                 "有 2 句未能翻译，保留了原文", "本次已跳过人声检查。"):
+    for line in ("API 逐段翻译", "本轮 API 成功 550/562",
+                 "有 2 句未能翻译，保留了原文", "声音参考未使用，字幕仍已生成。"):
         assert line in parts, f"少了「{line}」：{text!r}"
     assert any(p.startswith("本次未使用") for p in parts), f"少了「本次未使用…」：{text!r}"
 
@@ -165,7 +163,6 @@ globalThis.partialCopy=()=>({{title:'还差几句没翻完',body:''}});
 globalThis.renderOutputFolder=()=>{{}};
 {_js_function('taskStateView')}
 {_js_function('aiUnusedText')}
-{_js_function('hasNameWarning')}
 {_js_function('renderTranslationSummary')}
 {_js_function('renderPartialCard')}
 renderPartialCard('J', taskStateView({json.dumps(state, ensure_ascii=False)}));

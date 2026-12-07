@@ -125,36 +125,3 @@ def test_global_debug_log_gets_full_exception_stack_from_a_download_child(tmp_pa
     assert "Traceback (most recent call last)" in debug
     assert "RuntimeError: SDK 下载失败：测试异常" in debug
     assert user == ""
-
-
-def test_open_global_logs_only_opens_the_fixed_directory_on_an_authorized_request(tmp_path, monkeypatch):
-    settings = tmp_path / "setting"
-    monkeypatch.setattr(main, "settings_root", lambda: settings)
-    opened = []
-    monkeypatch.setattr(main, "_reveal_in_file_manager", opened.append)
-    client = TestClient(main.app, base_url="http://127.0.0.1")
-    route = "/api/logs/open"
-    headers = {"X-Video-Subber-Action": "open-logs"}
-    assert client.get(route, headers=headers).status_code in {404, 405}
-    assert client.post(route).status_code == 403
-    assert client.post(route, headers={**headers, "Host": "outside.example"}).status_code == 403
-    assert not settings.exists() and not opened
-    assert client.post(route, headers=headers, json={"path": str(tmp_path)}).json() == {"ok": True}
-    assert (settings / "logs").is_dir()
-    assert opened == [settings / "logs"]
-
-
-def test_open_global_logs_refuses_a_linked_directory(tmp_path, monkeypatch):
-    settings = tmp_path / "setting"
-    settings.mkdir()
-    outside = tmp_path / "other"
-    outside.mkdir()
-    (settings / "logs").symlink_to(outside, target_is_directory=True)
-    monkeypatch.setattr(main, "settings_root", lambda: settings)
-    opened = []
-    monkeypatch.setattr(main, "_reveal_in_file_manager", opened.append)
-    response = TestClient(main.app, base_url="http://localhost").post(
-        "/api/logs/open", headers={"X-Video-Subber-Action": "open-logs"},
-    )
-    assert response.status_code == 400
-    assert not opened

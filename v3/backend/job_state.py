@@ -2,11 +2,8 @@
 
 import re
 from pathlib import PurePath
-from urllib.parse import urlsplit
 
-from .core.sound_map import SOUND_REFERENCE_UNAVAILABLE_MESSAGE
 from .core.video_downloader import redact_download_urls
-from .output_artifacts import VIDEO_MODES
 
 SCHEMA_VERSION = 1
 PUBLIC_TASK_STATE_FIELDS = (
@@ -25,21 +22,6 @@ _SOUND_REASONS = {
 }
 NAME_WARNING_FIELDS = ("name_mismatch", "reference_missing", "name_data_damaged")
 TRANSLATION_COUNT_FIELDS = ("api_success_count", "api_total_count")
-SAVE_FAILURE_KINDS = {"product_delivery_failed", "project_record_save_failed"}
-_MODEL_ERROR_ACTIONS = {
-    "model_not_ready": ("prepare",),
-    "required_file_missing": ("prepare", "repair"),
-}
-_LEGACY_MISSING_MODEL_MESSAGE = "缺少必要的模型文件。请回到主界面执行一键准备，或点击一键修复后重试。"
-_LEGACY_MODEL_NOT_READY = re.compile(
-    r"处理过程中断。错误详情：(识别增强组件|时间轴对齐组件|人声分类组件)"
-    r"未就绪，请先在主界面执行一键准备"
-)
-_PROGRESS_SUBSTAGES = {
-    "transcribe": ("preparing_recognition", "recognizing_speech", "analyzing_sound", "completed",
-                   "checking_speech_timing", "checking_subtitles"),
-    "burn": ("video_ready",),
-}
 
 
 def name_warning_flags(value):
@@ -196,7 +178,7 @@ def _quality(job):
         reason = sound.get("reason_code")
         sound_public = {
             "status": sound_status,
-            "message": "" if sound_status == "used" else SOUND_REFERENCE_UNAVAILABLE_MESSAGE,
+            "message": "" if sound_status == "used" else "声音参考未使用，字幕仍已生成。",
             "reason_code": None if sound_status == "used"
             else reason if reason in _SOUND_REASONS else "unknown",
         }
@@ -229,10 +211,10 @@ def _display(job, status, phase):
     message = safe_public_text(job.get("message"), job)
     activity = safe_public_text(job.get("activity"), job)
     if job.get("retry_status") in {"running", "post_processing"}:
-        return message or "正在重试未翻译的句子", activity
+        return message or "正在重试剩余字幕", activity
     completed = _int(job.get("completed_segments"))
     if phase == "transcribe" and (job.get("transcription_phase") or completed is not None):
-        label = ("正在分辨说话声和其他声音"
+        label = ("正在分析声音类型，请稍等"
                  if job.get("transcription_phase") == "analyzing_sound"
                  else message or "正在识别语音，请稍等")
         # P453：`completed_segments` 有 4 个写入点、3 种含义（Whisper 字幕段数 /
@@ -253,29 +235,9 @@ _LINK_DOWNLOAD_FAILURES = {
 }
 
 
-def _model_error_actions(job, status, failure_kind):
-    if status != "error":
-        return ()
-    if isinstance(failure_kind, str):
-        return _MODEL_ERROR_ACTIONS.get(failure_kind, ())
-    # 只兼容发布过的固定旧报错。当前 Worker 直接写错误类型。
-    error = job.get("error")
-    if error == _LEGACY_MISSING_MODEL_MESSAGE:
-        return _MODEL_ERROR_ACTIONS["required_file_missing"]
-    if isinstance(error, str) and _LEGACY_MODEL_NOT_READY.fullmatch(error):
-        return _MODEL_ERROR_ACTIONS["model_not_ready"]
-    return ()
-
-
-def has_video_save(job: dict) -> bool:
-    export_id = job.get("export_id")
-    return (job.get("resume_action") == "save" and job.get("actual_output_mode") in VIDEO_MODES
-            and isinstance(export_id, str) and bool(re.fullmatch(r"[0-9a-f]{32}", export_id)))
-
-
 def can_retry_link_download(job: dict) -> bool:
     config = job.get("config")
-    if not isinstance(config, dict) or not config.get("source_url") or has_video_save(job):
+    if not isinstance(config, dict) or not config.get("source_url"):
         return False
     status, stage = job.get("status"), job.get("stage")
     kind = job.get("failure_kind")
@@ -304,25 +266,6 @@ def _download_error_reason(job: dict) -> str | None:
     return safe_public_text(" ".join(detail.split()), job)
 
 
-def video_filename(job: dict) -> str | None:
-    """公开卡片名。分轨路径仍留给下载、抽音频和恢复使用。"""
-    source = job.get("source_path") if isinstance(job, dict) else None
-    if not isinstance(source, str) or not source:
-        return None
-    path = PurePath(source)
-    title = path.stem.removesuffix("_video")
-    config = job.get("config")
-    url = config.get("source_url") if isinstance(config, dict) else None
-    if title and title != path.stem and isinstance(url, str):
-        try:
-            host = (urlsplit(url).hostname or "").rstrip(".")
-        except ValueError:
-            host = ""
-        if host in {"bilibili.com", "b23.tv"} or host.endswith(".bilibili.com"):
-            return title + path.suffix
-    return path.name
-
-
 def build_public_task_state(job: dict) -> dict:
     """从一份任务事实生成公开状态；不改输入、不读磁盘、不持有状态。"""
     job = job if isinstance(job, dict) else {}
@@ -346,7 +289,7 @@ def build_public_task_state(job: dict) -> dict:
     output_ready = bool(status in {"done", "partial"} and
                         job.get("output_ready") and owns_result)
     partial_action = job.get("partial_resume_action")
-    action = ("save" if has_video_save(job) or (partial_action == "retry" and job.get("resume_action") == "save")
+    action = ("save" if partial_action == "retry" and job.get("resume_action") == "save"
               else partial_action or job.get("resume_action"))
     action = action if action in {"retry", "accept", "save"} else None
     retry_download = can_retry_link_download(job)
@@ -354,8 +297,6 @@ def build_public_task_state(job: dict) -> dict:
         action = "download"
     download_error_reason = _download_error_reason(job) if retry_download and status == "error" else None
     failure_kind = job.get("failure_kind")
-    error_actions = _model_error_actions(job, status, failure_kind)
-    substage = job.get("substage") or job.get("transcription_phase")
     try:
         percent = max(0, min(100, round(float(job.get("progress", 0)))))
     except (TypeError, ValueError, OverflowError):
@@ -363,36 +304,22 @@ def build_public_task_state(job: dict) -> dict:
     quality = _quality(job)
     if status == "error":
         quality["sound_reference"] = None
-    attempt = _int(job.get("whisper_attempt"))
-    transcription_revision = _int(job.get("transcription_progress_revision"))
-    output_mode = job.get("actual_output_mode")
+    source = job.get("source_path")
     return {
         "schema_version": SCHEMA_VERSION,
         "job_id": safe_public_text(job.get("id") or job.get("job_id"), job), "run_id": run_id,
         # Z2：卡片名只有后台这一个作者——从任务记录里唯一的地址算出来（链接任务下载完成前为空）
-        "video_filename": video_filename(job),
+        "video_filename": PurePath(source).name if isinstance(source, str) and source else None,
         "revision": _int(job.get("revision")) or 0, "status": status, "phase": phase,
         "percent": 100 if status in {"done", "error"} else percent,
-        **({"substage": substage}
-           if status == "running" and substage in _PROGRESS_SUBSTAGES.get(phase, ()) else {}),
-        **({"output_mode": output_mode} if output_mode in ("srt", "txt", "mux", "burn") else {}),
-        **({"whisper_attempt": attempt} if phase == "transcribe" and attempt else {}),
-        **({"transcription_progress_revision": transcription_revision}
-           if phase == "transcribe" and transcription_revision is not None else {}),
         "progress": _progress(job), "display_message": message, "activity": activity,
-        "actions": {"can_resume": status == "interrupted" or retry_download or (status == "error" and action == "save"),
+        "actions": {"can_resume": status == "interrupted" or retry_download,
                     "can_retry": status == "partial" and (_int(job.get("failed_count")) or 0) > 0,
-                    "resume_action": action,
-                    **({"error_actions": list(error_actions)} if error_actions else {})},
+                    "resume_action": action},
         "result": {"output_ready": output_ready,
                    **({"failure_kind": failure_kind}
-                      if needs_key or (
-                          isinstance(failure_kind, str) and status == "error"
-                          and (failure_kind in SAVE_FAILURE_KINDS
-                               or failure_kind in _MODEL_ERROR_ACTIONS
-                               or failure_kind == "ffmpeg_not_installed"
-                               or (retry_download and failure_kind in _LINK_DOWNLOAD_FAILURES))
-                      )
+                      if needs_key or (retry_download and isinstance(failure_kind, str)
+                                       and failure_kind in _LINK_DOWNLOAD_FAILURES)
                       else {}),
                    **({"download_error_reason": download_error_reason} if download_error_reason else {}),
                    "can_show_output_folder": output_ready,

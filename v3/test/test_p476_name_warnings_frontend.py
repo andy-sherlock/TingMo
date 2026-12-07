@@ -57,17 +57,20 @@ def _summary(summary):
     return _node("\n".join([
         "const target={textContent:'',classList:{add(){},remove(){}}};const $=()=>target;",
         _function("aiUnusedText"),
-        _function("hasNameWarning"),
         _function("renderTranslationSummary"),
         "renderTranslationSummary('j'," + json.dumps({"translation_summary": summary}, ensure_ascii=False) + ");",
         "console.log(JSON.stringify(target.textContent));",
     ]))
 
 
-@pytest.mark.parametrize("field", ["name_mismatch", "reference_missing", "name_data_damaged"])
-def test_each_name_warning_is_visible_without_private_content(field):
+@pytest.mark.parametrize(("field", "expected"), [
+    ("name_mismatch", "名字写法可能不一致"),
+    ("reference_missing", "全片参考不可用"),
+    ("name_data_damaged", "名称资料不可用"),
+])
+def test_each_name_warning_is_visible_without_private_content(field, expected):
     text = _summary({field: True, "source": "敏感名称测试", "key": "假密钥测试"})
-    assert "人名地名可能不一致，请检查字幕" in text
+    assert expected in text
     assert "敏感名称测试" not in text and "假密钥测试" not in text
 
 
@@ -75,20 +78,22 @@ def test_name_warning_accepts_only_boolean_true_and_preserves_other_text():
     text = _summary({"name_mismatch": "true", "reference_missing": 1,
                      "name_data_damaged": False, "api_success_count": 1,
                      "api_total_count": 2, "kept_original_count": 1})
-    assert "人名地名可能不一致" not in text
-    assert "本轮译好了 1 句" in text
+    assert "名字写法可能不一致" not in text
+    assert "全片参考不可用" not in text
+    assert "名称资料不可用" not in text
+    assert "本轮 API 成功 1/2" in text
     assert "有 1 句未能翻译，保留了原文" in text
 
 
 def test_cached_reference_warning_does_not_invent_current_round_actions():
     text = _summary({"reference_missing": True, "api_success_count": None, "api_total_count": None})
-    assert "人名地名可能不一致" in text
+    assert "全片参考不可用" in text
     assert "本次从空名称表开始翻译" not in text
 
 
-def test_multiple_name_warnings_are_displayed_once():
+def test_all_name_warnings_are_visible_together():
     text = _summary({"name_mismatch": True, "reference_missing": True, "name_data_damaged": True})
-    assert text == "人名地名可能不一致，请检查字幕"
+    assert all(message in text for message in ("名字写法可能不一致", "全片参考不可用", "名称资料不可用"))
 
 
 @pytest.mark.parametrize(("success", "total", "expected"), [
@@ -96,14 +101,14 @@ def test_multiple_name_warnings_are_displayed_once():
     (1, None, None),
     ("", 7, None),
     (False, 7, None),
-    (0, 0, "本轮译好了 0 句"),
-    (0, 7, "本轮译好了 0 句"),
-    (6, 7, "本轮译好了 6 句"),
+    (0, 0, "本轮 API 成功 0/0"),
+    (0, 7, "本轮 API 成功 0/7"),
+    (6, 7, "本轮 API 成功 6/7"),
 ])
 def test_success_counts_show_only_known_numbers(success, total, expected):
     text = _summary({"name_mismatch": True, "api_success_count": success, "api_total_count": total})
     if expected is None:
-        assert "本轮译好了" not in text
+        assert "本轮 API 成功" not in text
     else:
         assert expected in text
 
@@ -132,7 +137,6 @@ const localStorage={getItem:k=>storage.has(k)?storage.get(k):null,setItem:(k,v)=
 const activeJobs={}; let settingsLocked=false;
 const State={settings:{model:'current'},doneJobConfig:null};
 const _MILESTONES=['准备视频','识别语音','检查字幕','翻译','生成文件'];
-const downloadDirectory='',VIDEO_EXTS=['mp4'],AUDIO_EXTS=['mp3'],SUBTITLE_EXTS=['srt'];
 let requestLog=[],syncHistory=[],unlockCalls=0,scene='first';
 const responses={};
 function fetch(url,opts={}){requestLog.push([url,opts.method||'GET']);
@@ -156,7 +160,6 @@ const resetAfterUserCancel=()=>{};const discardInterruptedCard=()=>{};const requ
 
 _REAL_FUNCTIONS = [
     "aiUnusedText", "renderTranslationSummary", "renderCardDone", "addJobCard",
-    "jobConfigSummary", "normalizeJobOutputMode", "fileKind",
     "taskStateView", "hasNameWarning", "shouldApplyState", "applyTaskState", "readJobResponse",
     "mergeableJobSettings", "reconnectJobs", "fetchWithTimeout", "restoreActiveJobsAtStartup",
     "readActiveJobIds", "writeActiveJobIds", "addActiveJobIds", "saveActiveJobs",
@@ -206,8 +209,8 @@ def test_live_done_retains_warning_then_close_does_not_delete_or_reappear():
         assert data[key]["running"] == []
         assert data[key]["locked"] is False
         assert data[key]["card"] is True
-        assert "人名地名可能不一致" in data[key]["text"]
-        assert "本轮译好了" not in data[key]["text"]
+        assert "名字写法可能不一致" in data[key]["text"]
+        assert "本轮 API 成功" not in data[key]["text"]
     assert data["afterClose"]["ids"] == [] and data["afterClose"]["card"] is False
     assert data["afterAgain"] is False
     assert all(method != "DELETE" for _, method in data["requests"])
@@ -231,7 +234,7 @@ def test_recovered_done_warning_does_not_take_running_jobs_settings_or_lock():
     assert data["before"]["ids"] == ["done", "running"]
     assert data["before"]["running"] == ["running"]
     assert data["before"]["model"] == "live" and data["before"]["locked"] is True
-    assert "人名地名可能不一致" in data["before"]["text"]
+    assert "全片参考不可用" in data["before"]["text"]
     assert data["after"] == {"ids": ["running"], "running": ["running"], "locked": True, "model": "live"}
     assert all(method != "DELETE" for _, method in data["requests"])
 
@@ -247,7 +250,7 @@ console.log(JSON.stringify({before,after:{ids:readActiveJobIds(),card:!!$('card-
 """)
     assert data["before"]["ids"] == ["done"]
     assert data["before"]["running"] == [] and data["before"]["locked"] is False
-    assert "人名地名可能不一致" in data["before"]["text"]
+    assert "名称资料不可用" in data["before"]["text"]
     assert data["after"] == {"ids": [], "card": False}
     assert all(method != "DELETE" for _, method in data["requests"])
 
@@ -258,7 +261,7 @@ addJobCard('done','测试视频.mp4');activeJobs.done.config={model:'current'};s
 applyTaskState('done',state('done','done',{api_success_count:1,api_total_count:1}));
 console.log(JSON.stringify({ids:readActiveJobIds(),running:Object.keys(activeJobs),text:$('quality-done').textContent}));
 """)
-    assert data == {"ids": [], "running": [], "text": "本轮译好了 1 句"}
+    assert data == {"ids": [], "running": [], "text": "本轮 API 成功 1/1"}
 
 
 def test_reselect_existing_card_without_warning_keeps_existing_card_view():
@@ -271,4 +274,4 @@ const done=state('done','done',{api_success_count:2,api_total_count:2});
 handleFoundJob({found:true,state:done,details:details('old')},'测试视频.mp4');
 console.log(JSON.stringify({before,after:$('quality-done').textContent,ids:readActiveJobIds()}));
 """)
-    assert data == {"before": "本轮译好了 1 句", "after": "本轮译好了 1 句", "ids": []}
+    assert data == {"before": "本轮 API 成功 1/1", "after": "本轮 API 成功 1/1", "ids": []}

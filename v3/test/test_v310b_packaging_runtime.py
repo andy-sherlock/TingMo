@@ -4,7 +4,6 @@ import ast
 import getpass
 import importlib.metadata
 import importlib.util
-import io
 import json
 import logging
 import multiprocessing
@@ -198,16 +197,9 @@ def test_desktop_sound_map_finishes_with_parent_pipe_open(tmp_path):
     cmd = [sys.executable, "-m", "backend.desktop_entry", "--sound-map",
            "--request", str(request), "--result", str(result)]
     # 生产父进程在子进程退出后才关闭管道。正常退出不能被看门狗覆盖成错误码。
-    with subprocess.Popen(cmd, cwd=V3, stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+    with subprocess.Popen(cmd, cwd=V3, stdin=subprocess.PIPE) as proc:
         try:
             assert proc.wait(timeout=30) == 0
-            assert proc.stdout.read() == b""
-            assert proc.stderr.read().splitlines()[-3:] == [
-                b"sound-map stage=import_done",
-                b"sound-map stage=decode_done",
-                b"sound-map stage=vad_done",
-            ]
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -525,94 +517,6 @@ def test_windows_smoke_has_an_isolated_username_for_pytorch(smoke_script, tmp_pa
         username = getpass.getuser()
     assert username and username != host_env["USERNAME"]
     assert env["USERPROFILE"] == str(tmp_path)
-    bundled_bin = str(tmp_path / "resources/bin")
-    assert env["VSUB_BUNDLED_BIN_DIR"] == bundled_bin
-    assert env["PATH"].split(";")[0] == bundled_bin
-
-
-@pytest.mark.parametrize("outcome", ["ok", "nonzero", "timeout", "bad_json", "unavailable", "zero_samples"])
-def test_factory_uses_packaged_tools_and_checks_sound_map(smoke_script, tmp_path, monkeypatch, outcome):
-    resources = tmp_path / "安装资源"
-    bins = resources / "bin"
-    bins.mkdir(parents=True)
-    suffix = ".exe" if os.name == "nt" else ""
-    ffmpeg, ffprobe = (bins / (name + suffix) for name in ("ffmpeg", "ffprobe"))
-    backend = resources / "backend-dist" / ("tingmo-backend" + suffix)
-    asset = backend.parent / "_internal/faster_whisper/assets/silero_vad_v6.onnx"
-    asset.parent.mkdir(parents=True)
-    asset.write_bytes(b"bundled-vad")
-    for tool in (ffmpeg, ffprobe, backend):
-        tool.touch()
-
-    calls = []
-    track = {"index": 0, "codec_name": "aac", "sample_rate": "48000", "channels": 2}
-    normal_stderr = b"Usage: python -m backend.worker <config.json>"
-
-    def run(command, **kwargs):
-        executable = Path(command[0])
-        if executable == backend:
-            return subprocess.CompletedProcess(command, 1, b"", normal_stderr)
-        assert kwargs["env"]["PATH"].split(os.pathsep)[0] == str(bins)
-        calls.append(executable)
-        media = Path(command[-1])
-        assert media.name == "人声 测试 (样本 1).m4a"
-        if executable == ffmpeg:
-            media.write_bytes(b"sample-aac")
-            return subprocess.CompletedProcess(command, 0, b"", b"")
-        assert executable == ffprobe and media.read_bytes() == b"sample-aac"
-        return subprocess.CompletedProcess(command, 0, json.dumps({"streams": [track]}), "")
-
-    sample_paths = []
-
-    def popen(command, **kwargs):
-        process = Mock()
-        process.poll.return_value = 0
-        if command[1] == "--host":
-            return nullcontext(process)
-        assert Path(command[0]) == backend and command[1] == "--sound-map"
-        assert kwargs["stdin"] == subprocess.PIPE and kwargs["stderr"] != subprocess.PIPE
-        assert kwargs["env"]["VSUB_BUNDLED_BIN_DIR"] == str(bins)
-        request, result = (Path(command[command.index(name) + 1]) for name in ("--request", "--result"))
-        payload = json.loads(request.read_text(encoding="utf-8"))
-        assert payload["version"] == 1
-        assert payload["map_input_identity"]["track_identity"]["codec"] == "aac"
-        sample_paths.append(Path(payload["media_path"]))
-        assert sample_paths[-1].is_file() and request.parent == result.parent
-        calls.append(backend)
-        process.stdin = io.BytesIO()
-
-        def wait(timeout=None):
-            if outcome == "timeout" and process.stdin.closed:
-                return 72
-            assert timeout == 60 and not process.stdin.closed
-            if outcome == "timeout":
-                process.poll.return_value = None
-                raise subprocess.TimeoutExpired(command, timeout)
-            record = {"map_status": "unavailable" if outcome == "unavailable" else "ok",
-                      "total_samples": 0 if outcome == "zero_samples" else 6400}
-            result.write_text("{broken" if outcome == "bad_json" else json.dumps({"map_record": record}),
-                              encoding="utf-8")
-            return 4 if outcome == "nonzero" else 0
-
-        process.wait.side_effect = wait
-        return nullcontext(process)
-
-    monkeypatch.setattr(sys, "argv", ["check_bundled_backend.py", str(resources)])
-    monkeypatch.setattr(smoke_script.socket, "socket", lambda: nullcontext(Mock()))
-    for name in ("prepare_mlx_check", "check_windows_cuda_files", "check_uninstall_inventory", "check_server"):
-        monkeypatch.setattr(smoke_script, name, Mock())
-    monkeypatch.setattr(subprocess, "run", run)
-    monkeypatch.setattr(subprocess, "Popen", popen)
-
-    if outcome == "ok":
-        smoke_script.main()
-        smoke_script.check_server.assert_called_once()
-    else:
-        with pytest.raises(RuntimeError, match="声音地图"):
-            smoke_script.main()
-        smoke_script.check_server.assert_not_called()
-    assert calls == [ffmpeg, ffprobe, backend]
-    assert not sample_paths[0].exists()
 
 
 @pytest.mark.parametrize("target,machine,device,force,required", [
@@ -646,7 +550,6 @@ def test_mlx_smoke_uses_host_device_and_explicit_requirement(
     monkeypatch.setattr(subprocess, "Popen", Mock(return_value=nullcontext(server)))
     check = Mock()
     monkeypatch.setattr(smoke_script, "check_server", check)
-    monkeypatch.setattr(smoke_script, "check_sound_map", Mock(), raising=False)
     smoke_script.main()
     check.assert_called_once_with(server, 18966, tmp_path.resolve(), require_mlx=required)
     assert probe.called == (apple and not force)

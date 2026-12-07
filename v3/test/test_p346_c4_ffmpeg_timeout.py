@@ -235,9 +235,7 @@ class TestAudioDegradeLogDenoise(unittest.TestCase):
 
         fake.YoutubeDL = _FakeYDL
         vd = importlib.import_module("backend.core.video_downloader")
-        with (patch.dict(sys.modules, {"yt_dlp": fake}),
-              patch.object(vd, "verify_safe_url", return_value=True),
-              patch.object(vd, "_guard_download_requests")):
+        with patch.dict(sys.modules, {"yt_dlp": fake}):
             with self.assertLogs("backend.core.video_downloader", level="DEBUG") as cm:
                 result = vd._download_stream(
                     "https://x/v.mp4", "/tmp", "bestaudio", "audio", None)

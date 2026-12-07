@@ -218,7 +218,7 @@ def test_trusted_subtitle_can_be_saved_when_sentence_archive_is_missing(tmp_path
     terminal = _finish_started_worker(job, started, monkeypatch)
 
     assert (destination / "clip.srt").is_file()
-    assert terminal["type"] == "error" and "任务记录没能更新" in terminal["message"]
+    assert terminal["type"] == "error" and "项目档" in terminal["message"]
     assert "字幕" in terminal["message"] and "已保存" in terminal["message"]
     assert not (tmp_path / "projects/p562job.json").exists()
 

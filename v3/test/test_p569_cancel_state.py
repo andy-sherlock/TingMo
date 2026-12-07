@@ -14,7 +14,7 @@ HTML = (Path(__file__).parent.parent / "frontend" / "index.html").read_text(
 
 
 def function_source(name):
-    one_line = name == "removeCard"
+    one_line = name in {"removeCard", "dismissRestoredCard"}
     pattern = (
         rf"^function {name}\([^\n]+$"
         if one_line
@@ -34,7 +34,7 @@ function element(id=''){
     classList:{add:c=>classes.add(c),remove:(...names)=>names.forEach(c=>classes.delete(c)),contains:c=>classes.has(c),
       toggle:(c,enabled)=>enabled?classes.add(c):classes.delete(c)},
     listeners:{},addEventListener(name,handler){this.listeners[name]=handler},
-    remove(){delete nodes[id]},scrollIntoView(){},querySelector(selector){return selector==='.job-card-name'?{textContent:'旧视频.mp4'}:null}};
+    remove(){delete nodes[id]},scrollIntoView(){},querySelector(){return {textContent:'旧视频.mp4'}}};
 }
 function restoredInterrupted(id){const card=element(id);card.classList.add('job-card-restored');card.classList.add('job-card-interrupted');return card}
 for(const id of ['vbName','vbSub','startBtn','urlInput','localPathInput','dzFile','videoChangeBtn','videoBox'])nodes[id]=element(id);
@@ -52,15 +52,14 @@ const setScene=value=>{scene=value};
 const currentScene=()=>`scene-${scene}`;
 const unlockUI=()=>{};const lockUI=(disableStart=true)=>{if(disableStart)sbtn.disabled=true};
 const refreshStartBtn=()=>{sbtn.disabled=false};
-let lastToast=null;const showToast=message=>{lastToast=message};
-const dismissTerminalCard=()=>{};const saveActiveJobs=()=>{};
+const showToast=()=>{};const dismissTerminalCard=()=>{};const saveActiveJobs=()=>{};
 let connectCard=jid=>{
   const job=activeJobs[jid];
   delete job.restoredStatus;job.terminal=false;job.disconnect=()=>{};
 };
 let gateRelease,gateReject,gateChoice,gateCalls=0;
 const startGate=(button,onChoice)=>{gateChoice=onChoice;if(button)button.disabled=true;gateCalls++;return new Promise((resolve,reject)=>{gateRelease=value=>{if(!value&&button){button.disabled=false;if(button===sbtn)refreshStartBtn()}resolve(value)};gateReject=reject})};
-const addJobCard=(jid,filename,config={})=>{nodes['card-'+jid]=element('card-'+jid);activeJobs[jid]={filename,config}};
+const addJobCard=(jid,filename)=>{nodes['card-'+jid]=element('card-'+jid);activeJobs[jid]={filename,config:{}}};
 const markRestoredCard=(jid,status)=>{activeJobs[jid].restoredStatus=status;nodes['card-'+jid].classList.add('job-card-restored')};
 const renderInterruptedCard=jid=>{nodes['card-'+jid].classList.add('job-card-interrupted')};
 const renderCardError=jid=>{nodes['card-'+jid].classList.add('job-card-error-terminal')};
@@ -80,9 +79,8 @@ const refreshShortfallBanner=()=>{};const flashDropzone=()=>{};
 let writePartialIgnore=()=>{};const renderRetryProgress=()=>{};const showNextPartialPrompt=()=>{};
 let _partialPromptCurrent=null;
 let readJobResponse=async()=>({kind:'ok',job:{state:{status:'interrupted',actions:{resume_action:'retry'}},details:{config:{},video_filename:'旧视频.mp4'}}});
-let fetch=async()=>({ok:true,json:async()=>({ok:true,status:'running',config:{}})});
-const deleteResponse=(ok=true)=>({ok,json:async()=>({ok})});
-let fetchWithTimeout=async()=>deleteResponse();
+let fetch=async()=>({ok:true,json:async()=>({status:'running',config:{}})});
+let fetchWithTimeout=async()=>({ok:true,json:async()=>({})});
 let lastXHR;
 class FormData{append(){}}
 class XMLHttpRequest{
@@ -212,7 +210,7 @@ def test_cancelling_an_older_task_does_not_enable_a_new_start_in_progress():
   fetchWithTimeout=()=>new Promise(resolve=>{reply=resolve});
   const cancel=requestCancelCard('current');
   showVideoBox('新选择.mp4','正在检测连接',null);sbtn.disabled=true;
-  reply(deleteResponse());await cancel;
+  reply({ok:true,json:async()=>({})});await cancel;
   console.log(JSON.stringify({scene,locked:settingsLocked,top:nodes.vbSub.videoChoice.jobId,
     name:nodes.vbName.textContent,buttonDisabled:sbtn.disabled,remaining:Object.keys(activeJobs)}));
 })().catch(error=>{console.error(error);process.exitCode=1});
@@ -242,19 +240,6 @@ def test_cancel_failure_keeps_both_tasks_and_current_top():
                       "top": "current", "currentCard": True, "otherCard": True, "locked": True}
 
 
-def test_delete_with_unreachable_service_keeps_card_and_shows_a_plain_chinese_hint():
-    result = run_page_functions(r"""
-(async()=>{
-  addJobCard('current','当前视频.mp4');
-  showVideoBox('当前视频.mp4','处理中','current');
-  fetchWithTimeout=async()=>{throw new TypeError('Failed to fetch')};
-  await requestCancelCard('current');
-  console.log(JSON.stringify({toast:lastToast,retained:!!nodes['card-current']}));
-})().catch(error=>{console.error(error);process.exitCode=1});
-""")
-    assert result == {"toast": "暂时无法删除任务，请稍后重试。", "retained": True}
-
-
 @pytest.mark.parametrize("continue_first", [True, False])
 def test_continue_failure_and_cancel_success_finish_cleanup_in_either_order(continue_first):
     result = run_page_functions(r"""
@@ -265,8 +250,8 @@ def test_continue_failure_and_cancel_success_finish_cleanup_in_either_order(cont
   const resume=resumeInterruptedJob('old',element('resume'));
   const choice=nodes.vbSub.videoChoice;
   const cancel=requestCancelCard('current');
-  if(CONTINUE_FIRST){gateRelease(null);await resume;reply(deleteResponse());await cancel}
-  else{reply(deleteResponse());await cancel;gateRelease(null);await resume}
+  if(CONTINUE_FIRST){gateRelease(null);await resume;reply({ok:true,json:async()=>({})});await cancel}
+  else{reply({ok:true,json:async()=>({})});await cancel;gateRelease(null);await resume}
   console.log(JSON.stringify({scene,locked:settingsLocked,remaining:Object.keys(activeJobs),
     top:nodes.vbSub.videoChoice.jobId,oldCard:!!nodes['card-old'],pending:'resumePending' in choice}));
 })().catch(error=>{console.error(error);process.exitCode=1});
@@ -302,7 +287,7 @@ def test_terminal_notification_before_delete_keeps_solo_resume_unlocked(status):
   const resume=resumeInterruptedJob('old',element('resume'));
   const cancel=requestCancelCard('current');
   applyTaskState('current',{status:STATUS,revision:1,actions:{}});
-  reply(deleteResponse());await cancel;gateRelease({});await resume;
+  reply({ok:true,json:async()=>({})});await cancel;gateRelease({});await resume;
   console.log(JSON.stringify({scene,locked:settingsLocked,remaining:Object.keys(activeJobs),
     top:nodes.vbSub.videoChoice.jobId,buttonDisabled:sbtn.disabled}));
 })().catch(error=>{console.error(error);process.exitCode=1});
@@ -325,7 +310,7 @@ def test_direct_finished_resume_keeps_other_running_task_locked(status, entry):
   const resume=resumeInterruptedJob('old',element('resume'),{recheck:ENTRY==='recheck',exportOnly:ENTRY==='resume'});
   const cancel=requestCancelCard('current');
   recheck({ok:true,json:async()=>({state:{job_id:'old',status:STATUS,actions:{},failed_count:1},details:{}})});
-  await resume;reply(deleteResponse());await cancel;
+  await resume;reply({ok:true,json:async()=>({})});await cancel;
   console.log(JSON.stringify({locked:settingsLocked,buttonDisabled:sbtn.disabled,
     top:nodes.vbSub.videoChoice.jobId,otherCard:!!nodes['card-other'],other:!!activeJobs.other}));
 })().catch(error=>{console.error(error);process.exitCode=1});
@@ -384,7 +369,7 @@ def test_continue_succeeds_before_cancel_response_and_keeps_its_top():
   fetchWithTimeout=()=>new Promise(resolve=>{reply=resolve});
   const resume=resumeInterruptedJob('old',element('resume'));const choice=nodes.vbSub.videoChoice;
   const cancel=requestCancelCard('current');gateRelease({});await resume;
-  reply(deleteResponse());await cancel;
+  reply({ok:true,json:async()=>({})});await cancel;
   console.log(JSON.stringify({scene,locked:settingsLocked,remaining:Object.keys(activeJobs),
     top:nodes.vbSub.videoChoice.jobId,pending:'resumePending' in choice}));
 })().catch(error=>{console.error(error);process.exitCode=1});
@@ -436,7 +421,7 @@ def test_direct_finished_resume_does_not_overwrite_later_selection(status, entry
   const cancel=requestCancelCard('current');
   showVideoBox('新选择.mp4','正在检测连接',null);sbtn.disabled=true;
   recheck({ok:true,json:async()=>({state:{job_id:'old',status:STATUS,actions:{},failed_count:1},details:{}})});
-  await resume;reply(deleteResponse());await cancel;
+  await resume;reply({ok:true,json:async()=>({})});await cancel;
   console.log(JSON.stringify({locked:settingsLocked,buttonDisabled:sbtn.disabled,
     top:nodes.vbSub.videoChoice.jobId,name:nodes.vbName.textContent,other:!!activeJobs.other}));
 })().catch(error=>{console.error(error);process.exitCode=1});
@@ -452,7 +437,7 @@ def test_export_only_continue_after_cancel_never_checks_the_model_or_connection(
   showVideoBox('当前视频.mp4','处理中','current');let reply,request;
   fetch=(url,opts)=>{request={url,body:JSON.parse(opts.body)};return new Promise(resolve=>{reply=resolve})};
   const resume=resumeInterruptedJob('old',element('resume'),{exportOnly:true});
-  await requestCancelCard('current');reply({ok:true,json:async()=>({ok:true,status:'running',config:{}})});await resume;
+  await requestCancelCard('current');reply({ok:true,json:async()=>({status:'running',config:{}})});await resume;
   console.log(JSON.stringify({gateCalls,request,scene,top:nodes.vbSub.videoChoice.jobId,locked:settingsLocked}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
@@ -581,7 +566,7 @@ def test_cancel_starts_before_continue_then_continue_fails_still_cleans_up():
   fetchWithTimeout=()=>new Promise(resolve=>{reply=resolve});
   const cancel=requestCancelCard('current');
   const resume=resumeInterruptedJob('old',element('resume'));
-  reply(deleteResponse());await cancel;gateRelease(null);await resume;
+  reply({ok:true,json:async()=>({})});await cancel;gateRelease(null);await resume;
   console.log(JSON.stringify({scene,locked:settingsLocked,top:nodes.vbSub.videoChoice.jobId,
     remaining:Object.keys(activeJobs),oldCard:!!nodes['card-old']}));
 })().catch(error=>{console.error(error);process.exitCode=1});
@@ -598,7 +583,7 @@ def test_cancel_starts_before_continue_and_notification_arrives_first():
   fetchWithTimeout=()=>new Promise(resolve=>{reply=resolve});
   const cancel=requestCancelCard('current');const resume=resumeInterruptedJob('old',element('resume'));
   applyTaskState('current',{status:'interrupted',revision:1,actions:{}});
-  reply(deleteResponse());await cancel;gateRelease({});await resume;
+  reply({ok:true,json:async()=>({})});await cancel;gateRelease({});await resume;
   console.log(JSON.stringify({scene,locked:settingsLocked,top:nodes.vbSub.videoChoice.jobId,
     remaining:Object.keys(activeJobs),buttonDisabled:sbtn.disabled}));
 })().catch(error=>{console.error(error);process.exitCode=1});
@@ -621,7 +606,7 @@ def test_cancel_last_task_after_continue_directly_finishes_keeps_completed_top(e
   const resume=resumeInterruptedJob('old',element('resume'),{recheck:ENTRY==='recheck',exportOnly:ENTRY==='resume'});
   finish({ok:true,json:async()=>({state:{job_id:'old',status:STATUS,actions:{},output_ready:true},details:{video_filename:'旧视频.mp4'}})});
   await resume;const lockedWhileCurrentRunning=settingsLocked;
-  reply(deleteResponse());await cancel;
+  reply({ok:true,json:async()=>({})});await cancel;
   console.log(JSON.stringify({scene,locked:settingsLocked,lockedWhileCurrentRunning,
     top:nodes.vbSub.videoChoice.jobId,name:nodes.vbName.textContent,
     remaining:Object.keys(activeJobs),terminalCard:nodes['card-old'].classList.contains('job-card-'+STATUS)}));
@@ -647,7 +632,7 @@ def test_old_cancel_does_not_finish_a_later_start_with_the_same_task_id():
   if(nodes.vbSub.videoChoice===finishedChoice||nodes.vbSub.videoChoice.jobId!=='old'||!sbtn.disabled)
     throw new Error('没有走到同编号的新开始操作');
   const laterChoice=nodes.vbSub.videoChoice;
-  reply(deleteResponse());await cancel;
+  reply({ok:true,json:async()=>({})});await cancel;
   console.log(JSON.stringify({sameChoice:nodes.vbSub.videoChoice===laterChoice,
     scene,locked:settingsLocked,buttonDisabled:sbtn.disabled,top:nodes.vbSub.videoChoice.jobId}));
 })().catch(error=>{console.error(error);process.exitCode=1});
@@ -720,7 +705,7 @@ def test_continued_task_finishes_before_last_cancel_response():
   applyTaskState('old',{status:'done',revision:1,output_ready:true});
   if(!settingsLocked||!nodes['card-old'].classList.contains('job-card-done'))
     throw new Error('没有走到旧任务先完成、另一任务仍在的路径');
-  reply(deleteResponse());await cancel;
+  reply({ok:true,json:async()=>({})});await cancel;
   console.log(JSON.stringify({scene,locked:settingsLocked,top:nodes.vbSub.videoChoice.jobId,
     remaining:Object.keys(activeJobs),doneCard:!!nodes['card-old']}));
 })().catch(error=>{console.error(error);process.exitCode=1});
@@ -737,7 +722,7 @@ def test_slow_restoration_of_another_partial_card_does_not_add_a_stuck_lock():
   fetch=url=>{
     if(url==='/api/jobs/old')return new Promise(resolve=>{oldReply=resolve});
     if(url==='/api/jobs/partial')return new Promise(resolve=>{partialReply=resolve});
-    if(url==='/api/jobs/old/resume')return Promise.resolve({ok:true,json:async()=>({ok:true,status:'running',config:{}})});
+    if(url==='/api/jobs/old/resume')return Promise.resolve({ok:true,json:async()=>({status:'running',config:{}})});
     throw new Error('意外请求 '+url);
   };
   readJobResponse=async response=>response;
@@ -787,7 +772,7 @@ def test_interrupted_then_resume_before_cancel_reply_preserves_solo_unlock(cance
   if(settingsLocked)throw new Error('没有走到中断后先解锁的路径');
   gateRelease({});await resume;
   const lockedBeforeReply=settingsLocked;
-  reply(deleteResponse(CANCEL_SUCCESS));await cancel;
+  reply({ok:CANCEL_SUCCESS,json:async()=>({})});await cancel;
   console.log(JSON.stringify({lockedBeforeReply,locked:settingsLocked,scene,
     remaining:Object.keys(activeJobs),top:nodes.vbSub.videoChoice.jobId,
     oldCard:!!nodes['card-old'],currentCard:!!nodes['card-current']}));
@@ -925,7 +910,7 @@ def test_cancel_older_upload_after_user_clears_new_selection_unlocks():
   fetchWithTimeout=()=>new Promise(resolve=>{reply=resolve});
   const cancel=requestCancelCard('current');
   nodes.videoChangeBtn.listeners.click();const selected=nodes.vbSub.videoChoice;
-  reply(deleteResponse());await cancel;
+  reply({ok:true,json:async()=>({})});await cancel;
   console.log(JSON.stringify({scene,locked:settingsLocked,name:nodes.vbName.textContent,
     sameChoice:nodes.vbSub.videoChoice===selected,buttonDisabled:sbtn.disabled,remaining:Object.keys(activeJobs)}));
 })().catch(error=>{console.error(error);process.exitCode=1});
@@ -955,7 +940,7 @@ def test_cancel_after_new_selection_was_cleared_then_resume_old_card_keeps_nativ
   await prepareNewSelection();nodes['card-old']=restoredInterrupted('card-old');let reply;
   fetchWithTimeout=()=>new Promise(resolve=>{reply=resolve});
   const cancel=requestCancelCard('current');nodes.videoChangeBtn.listeners.click();
-  reply(deleteResponse());await cancel;
+  reply({ok:true,json:async()=>({})});await cancel;
   const afterCancel=settingsLocked;
   const resume=resumeInterruptedJob('old',element('resume'));gateRelease({});await resume;
   console.log(JSON.stringify({scene,locked:settingsLocked,top:nodes.vbSub.videoChoice.jobId,
@@ -1134,7 +1119,7 @@ def test_new_gate_failure_before_older_cancel_reply_still_unlocks_after_cancel()
   const newStart=startJob(),selected=nodes.vbSub.videoChoice;
   const cancel=requestCancelCard('current');gateRelease(null);await newStart;
   const lockedBeforeReply=settingsLocked;
-  reply(deleteResponse());await cancel;
+  reply({ok:true,json:async()=>({})});await cancel;
   console.log(JSON.stringify({lockedBeforeReply,locked:settingsLocked,buttonDisabled:sbtn.disabled,
     name:nodes.vbName.textContent,sameChoice:nodes.vbSub.videoChoice===selected}));
 })().catch(error=>{console.error(error);process.exitCode=1});
@@ -1153,7 +1138,7 @@ def test_old_task_notice_does_not_enable_new_start_button(status):
   const cancel=requestCancelCard('current');
   applyTaskState('current',{status:STATUS,revision:1,actions:{}});
   const afterNotice={locked:settingsLocked,buttonDisabled:sbtn.disabled};
-  reply(deleteResponse());await cancel;
+  reply({ok:true,json:async()=>({})});await cancel;
   console.log(JSON.stringify({afterNotice,buttonDisabled:sbtn.disabled,
     sameChoice:nodes.vbSub.videoChoice===selected,name:nodes.vbName.textContent}));
   gateRelease(null);await newStart;
@@ -1209,8 +1194,8 @@ def test_cancel_requested_before_new_start_keeps_selection_and_eventually_unlock
   fetchWithTimeout=()=>new Promise(resolve=>{reply=resolve});
   const cancel=requestCancelCard('current');
   const newStart=startJob(),selected=nodes.vbSub.videoChoice;
-  if(CANCEL_REPLY_FIRST){reply(deleteResponse());await cancel;gateRelease(null);await newStart}
-  else{gateRelease(null);await newStart;reply(deleteResponse());await cancel}
+  if(CANCEL_REPLY_FIRST){reply({ok:true,json:async()=>({})});await cancel;gateRelease(null);await newStart}
+  else{gateRelease(null);await newStart;reply({ok:true,json:async()=>({})});await cancel}
   console.log(JSON.stringify({scene,locked:settingsLocked,name:nodes.vbName.textContent,
     buttonDisabled:sbtn.disabled,sameChoice:nodes.vbSub.videoChoice===selected,remaining:Object.keys(activeJobs)}));
 })().catch(error=>{console.error(error);process.exitCode=1});
@@ -1246,7 +1231,7 @@ def test_cancel_with_new_link_then_blur_and_resume_old_card_keeps_native_unlock(
   fetchWithTimeout=()=>new Promise(resolve=>{reply=resolve});
   const cancel=requestCancelCard('current');
   nodes.videoChangeBtn.listeners.click();uri.value='https://example.invalid/new';uri.listeners.input();
-  reply(deleteResponse());await cancel;
+  reply({ok:true,json:async()=>({})});await cancel;
   uri.listeners.change();
   const resume=resumeInterruptedJob('old',element('resume'));gateRelease({});await resume;
   console.log(JSON.stringify({scene,locked:settingsLocked,top:nodes.vbSub.videoChoice.jobId,
@@ -1308,8 +1293,8 @@ def test_two_restored_interrupted_cards_during_cancel_continue_overlap(cancel_fi
   if(CANCEL_FIRST){cancel=requestCancelCard('current');resume=resumeInterruptedJob('old',element('resume'))}
   else{resume=resumeInterruptedJob('old',element('resume'));cancel=requestCancelCard('current')}
   applyTaskState('current',{status:'interrupted',revision:1,actions:{}});
-  if(REPLY_FIRST){reply(deleteResponse(CANCEL_SUCCESS));await cancel;gateRelease({});await resume}
-  else{gateRelease({});await resume;reply(deleteResponse(CANCEL_SUCCESS));await cancel}
+  if(REPLY_FIRST){reply({ok:CANCEL_SUCCESS,json:async()=>({})});await cancel;gateRelease({});await resume}
+  else{gateRelease({});await resume;reply({ok:CANCEL_SUCCESS,json:async()=>({})});await cancel}
   console.log(JSON.stringify({scene,locked:settingsLocked,top:nodes.vbSub.videoChoice.jobId,
     remaining:Object.keys(activeJobs),oldCard:!!nodes['card-old'],otherCard:!!nodes['card-otherold'],
     cancelledCard:!!nodes['card-current']}));
@@ -1405,37 +1390,35 @@ console.log(JSON.stringify({clearedOnConnect,error:card.classList.contains('job-
     assert result == {"clearedOnConnect": True, "error": False, "done": False, "failed": False, "active": True}
 
 
-def test_startup_recovers_jobs_while_model_and_license_checks_are_pending():
+def test_startup_checks_model_once_before_recovering_jobs():
     init = HTML.split("// ============ Init ============", 1)[1].split("</script>", 1)[0]
     environment = r"""
-let restoreCount=0,modelRequests=0,licenseRequests=0,releaseModel,releaseLicense,_backendReachable;
+let restoreCount=0,modelRequests=0,modelsLoaded=false,releaseModel,_backendReachable;
 let outputDirectoryRequest=0,directoryRequests=0,releaseDirectory;
 const ready=new Promise(resolve=>{releaseModel=resolve});
-const license=new Promise(resolve=>{releaseLicense=resolve});
 const directory=new Promise(resolve=>{releaseDirectory=resolve});
 const desktopInvoke=null, startupSettingsBaseline=null, configNeedsSave=false;
 const document={addEventListener(){}};
 const $=()=>({close(){}});
 const sbtn={toggleAttribute(){},setAttribute(){}};
 const envNeedsPrepare=()=>false,envRuntimeBlocked=()=>false;
-const renderEnv=()=>{},getSimulateParam=()=>'';
-async function checkLicenseStatus(){licenseRequests++;await license}
+const renderEnv=()=>{},getSimulateParam=()=>'',checkLicenseStatus=async()=>{};
 const updateBackendLists=()=>{};
 const showActualOutputDirectory=()=>{};
 const fetchWithTimeout=async url=>{
   if(url==='/api/data-directory'){directoryRequests++;return directory}
   return {ok:true,json:async()=>({ok:true,version:'3.10',startup:'complete',environment:{}})};
 };
-async function fetchModelStatus(){modelRequests++;await ready}
-async function restoreActiveJobsAtStartup(){restoreCount++}
+async function fetchModelStatus(){modelRequests++;await ready;modelsLoaded=true}
+async function restoreActiveJobsAtStartup(){
+  if(!modelsLoaded)throw new Error('旧任务在模型状态返回前恢复');
+  restoreCount++;
+}
 """
     script = "\n".join([environment, function_source("loadActualOutputDirectory"), init]) + r"""
 (async()=>{
-  const firstPoll=pollStartup();
-  await new Promise(resolve=>setImmediate(resolve));
-  if(restoreCount!==1||modelRequests!==1||licenseRequests!==1)throw new Error('旧任务、模型和激活应并行查询');
-  releaseLicense();
-  await firstPoll;
+  await pollStartup();
+  if(restoreCount!==0||modelRequests!==1)throw new Error('模型检查应先启动，每轮只做一次');
   if(directoryRequests!==1)throw new Error('就绪后应读取一次成品目录');
   releaseModel();
   await new Promise(resolve=>setImmediate(resolve));
@@ -1443,51 +1426,12 @@ async function restoreActiveJobsAtStartup(){restoreCount++}
   if(restoreCount!==1)throw new Error('成品目录尚未返回时也应恢复旧任务');
   if(directoryRequests!==1)throw new Error('成品目录不应在同一轮启动中重查');
   releaseDirectory({ok:true,json:async()=>({output:'/tmp/听墨成品'})});
-  console.log(JSON.stringify({modelRequests,licenseRequests,restoreCount}));
+  console.log(JSON.stringify({modelRequests,restoreCount}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """
     result = subprocess.run(["node", "-e", script], text=True, capture_output=True)
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == {"modelRequests": 1, "licenseRequests": 1, "restoreCount": 1}
-
-
-@pytest.mark.parametrize("accepted", [True, False])
-def test_resume_only_clears_its_unsubmitted_selection_after_backend_accepts(accepted):
-    result = run_page_functions(r"""
-(async()=>{
-  settingsLocked=false;
-  nodes['card-old']=restoredInterrupted('card-old');
-  selectFile({name:'还没提交.mp4'}, '/videos/还没提交.mp4');
-  let reply;
-  fetch=()=>new Promise(resolve=>{reply=resolve});
-  const pending=resumeInterruptedJob('old',element(),{exportOnly:true});
-  const before=State.videoFile.name;
-  const accepted=ACCEPTED;
-  reply({ok:true,json:async()=>({ok:accepted,status:'running',config:{}})});
-  const resumed=await pending;
-  console.log(JSON.stringify({before,resumed,draft:State.videoFile?.name||null,path:State.desktopSourcePath}));
-})().catch(error=>{console.error(error);process.exitCode=1});
-""".replace("ACCEPTED", json.dumps(accepted)))
-    assert result == {"before": "还没提交.mp4", "resumed": accepted,
-                      "draft": None if accepted else "还没提交.mp4",
-                      "path": None if accepted else "/videos/还没提交.mp4"}
-
-
-def test_resuming_before_model_status_arrives_can_still_show_missing_model_action():
-    result = run_page_functions(r"""
-let missing=null;
-const showRecoveryModelMissingModal=reply=>{missing=reply.original_model};
-(async()=>{
-  settingsLocked=false;
-  nodes['card-old']=restoredInterrupted('card-old');
-  selectFile({name:'还没提交.mp4'});
-  fetch=async()=>({ok:true,json:async()=>({ok:false,status:'model_missing',original_model:'large-v2'})});
-  const button=element();
-  const resumed=await resumeInterruptedJob('old',button,{exportOnly:true});
-  console.log(JSON.stringify({resumed,missing,draft:State.videoFile.name,disabled:button.disabled}));
-})().catch(error=>{console.error(error);process.exitCode=1});
-""")
-    assert result == {"resumed": False, "missing": "large-v2", "draft": "还没提交.mp4", "disabled": False}
+    assert json.loads(result.stdout) == {"modelRequests": 1, "restoreCount": 1}
 
 
 def test_waiting_for_user_choice_does_not_keep_a_cancelled_job_locked():

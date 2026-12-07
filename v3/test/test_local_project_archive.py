@@ -79,7 +79,7 @@ def test_archive_failure_after_delivery_is_visible_and_keeps_output(
     data = events[-1]
     assert (
         data["type"] == "error"
-        and "任务记录" in data["message"]
+        and "项目档" in data["message"]
         and "已保存" in data["message"]
     )
     from pathlib import Path

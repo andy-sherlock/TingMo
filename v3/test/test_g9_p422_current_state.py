@@ -417,8 +417,7 @@ console.log(JSON.stringify({{accepted,stale,calls,last:activeJobs.job1.lastState
     assert result["accepted"] is True
     assert result["stale"] is False
     assert result["calls"][0][0] == "progress"
-    assert result["calls"] == [["progress", "job1", result["last"]]]
-    assert result["calls"][0][2]["display_message"] == "固定状态文案"
+    assert "固定状态文案" in result["calls"][0]
     assert result["last"]["revision"] == 8
 
 

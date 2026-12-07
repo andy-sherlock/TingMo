@@ -119,8 +119,8 @@ def test_unavailable_error_message_shown_as_is():
     from backend.translation.paid_request import PaidAIUnavailable
 
     error = PaidAIUnavailable("auth", "DeepSeek 的 API Key 全部被拒绝，请检查 Key 是否正确、是否已过期")
-    assert worker._terminal_error_fields(error)["message"] == str(error)
-    assert worker._terminal_error_fields(RuntimeError("Timeout"))["message"] == worker._friendly_error("Timeout")
+    assert worker._terminal_error_message(error) == str(error)
+    assert worker._terminal_error_message(RuntimeError("Timeout")) == worker._friendly_error("Timeout")
 
 
 # ── 主流程接线：worker.main 真跑（生产调用点） ─────────────────────────────

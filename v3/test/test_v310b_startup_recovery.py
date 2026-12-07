@@ -86,11 +86,6 @@ def test_bounded_backend_log_uses_pipes_and_reports_exit():
     assert "后台已退出" in RUST
 
 
-def test_restart_request_invalidates_old_desktop_credentials_synchronously():
-    command = RUST.split("async fn restart_desktop_backend(", 1)[1].split("\n}", 1)[0]
-    assert "process.request_restart();" in command
-
-
 def test_desktop_health_bridge_does_not_open_local_config_to_null_origin(monkeypatch):
     from fastapi import FastAPI
     from fastapi.middleware.cors import CORSMiddleware
@@ -187,7 +182,7 @@ const checkLicenseStatus=async()=>{}, fetchModelStatus=async()=>{}, restoreActiv
   backendDeadline=Date.now()+30000;
   assert.equal(sbtn.gray,true);
   click();
-  assert.match(toasts.at(-1), /听墨正在启动，可以先选视频/);
+  assert.match(toasts.at(-1), /启动服务/);
   State.settings.outputMode='srt';
   State.settings.style.size=48;
   await saveConfig();
@@ -195,7 +190,7 @@ const checkLicenseStatus=async()=>{}, fetchModelStatus=async()=>{}, restoreActiv
   assert.ok(!keyStore.includes('existing'));
   await pollStartup();
   click();
-  assert.match(toasts.at(-1), /正在检查字幕功能/);
+  assert.match(toasts.at(-1), /正在做检测/);
   assert.ok(!api.includes('startJob'));
   health='complete';
   await pollStartup();
@@ -211,7 +206,6 @@ const checkLicenseStatus=async()=>{}, fetchModelStatus=async()=>{}, restoreActiv
   await pollStartup();
   assert.equal(sbtn.gray,true);
   assert.equal($('backendFailure').open,true);
-  assert.equal($('backendFailureTitle').textContent,'处理服务已停止');
   assert.match($('backendFailureReason').textContent,/exit status: 7/);
   assert.match($('backendLogPath').textContent,/backend-startup.log$/);
   await retryBackend();
@@ -224,111 +218,5 @@ const checkLicenseStatus=async()=>{}, fetchModelStatus=async()=>{}, restoreActiv
 })().catch(error=>{console.error(error);process.exitCode=1});
 """
     script = harness + config + wiring + "sbtn.addEventListener('click'," + click + case
-    result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
-    assert result.returncode == 0, result.stderr
-
-
-def test_cuda_completion_waits_for_idle_and_only_checks_health_on_the_new_backend():
-    from test.test_d1b_frontend import _function_source
-
-    bridge = HTML[HTML.index("const desktopInvoke="):HTML.index("// ============ State ============")]
-    startup = HTML.split("// ============ Init ============", 1)[1].split(
-        "document.addEventListener('DOMContentLoaded'", 1,
-    )[0]
-    harness = """
-const assert=require('node:assert/strict');
-const calls=[], healthRequests=[], modals=[], toasts=[], cleared=[];
-const timers=new Map(), nodes={};
-let timerId=0, busy=true, statuses=[], preparing=true, modalOpen=false, configNeedsSave=false;
-let startupSettingsBaseline=null, _prepareBannerActive=false, _prepareFailure=null, _backendReachable=true;
-let modelDownloads={}, latestEnvStatus=null;
-const env={cuda_component:{available:true,status:'restart_required',ready:true}};
-const $=id=>nodes[id]??={textContent:'',style:{},close(){modalOpen=false},showModal(){modalOpen=true}};
-const sbtn={disabled:false,toggleAttribute(){},setAttribute(){}};
-const setTimeout=fn=>{timers.set(++timerId,fn);return timerId};
-const clearTimeout=id=>{timers.delete(id);cleared.push(id)};
-const showToast=msg=>toasts.push(msg), setInfoModal=(...args)=>modals.push(args);
-const findRunningJob=()=>undefined, envNeedsPrepare=()=>false, envRuntimeBlocked=()=>false;
-const refreshStartBtn=()=>{sbtn.disabled=false};
-const renderEnv=value=>{latestEnvStatus=value}, reloadEnv=async()=>renderEnv(env);
-const getSimulateParam=()=>'', checkLicenseStatus=async()=>{}, loadActualOutputDirectory=async()=>{};
-const updateBackendLists=()=>{}, fetchModelStatus=async()=>{}, restoreActiveJobsAtStartup=()=>{};
-const document={documentElement:{classList:{add(){}}}};
-const navigator={userAgent:'Windows'};
-const window={
-  __TAURI_INTERNALS__:{invoke:async cmd=>{
-    calls.push(cmd);
-    if(cmd==='desktop_read_busy')return busy;
-    if(cmd==='desktop_backend_status')return statuses.shift()||[0,'','',''];
-    if(cmd==='restart_desktop_backend'){
-      assert.equal(desktopPort,0);
-      assert.equal(desktopToken,'');
-      assert.equal(startupPhase,'checking');
-      assert.equal(sbtn.disabled,true);
-    }
-  }},
-  fetch:async(url,options)=>{
-    if(url.endsWith('/api/models/status'))return {ok:true,json:async()=>({prepare:{
-      running:preparing,cuda_only:true,cuda_queued:true,failures:[],
-      models:{cuda_runtime:{ready:!preparing,status:'restart_required'}}
-    }})};
-    if(url.includes('/api/health')){
-      healthRequests.push([url,options.headers.get('x-tingmo-desktop')]);
-      return {ok:true,json:async()=>({ok:true,desktop:true,version:'3.10',startup:'complete',
-        environment:{cuda_component:{available:true,status:'enabled'}}})};
-    }
-    return {ok:true,json:async()=>({})};
-  }
-};
-const fetchWithTimeout=(url,options)=>fetch(url,options);
-"""
-    case = """
-(async()=>{
-  desktopPort=8766;
-  desktopToken='old-token';
-  setStartupPhase('ready');
-  backendPollTimer=setTimeout(()=>{});
-  const oldTimer=backendPollTimer;
-  const oldGeneration=backendPollGeneration;
-  pollPrepareUntilDone(null,'prepare',true);
-  const tick=[...timers.values()].at(-1);
-  await tick();
-  assert.equal(calls.length,0);
-  preparing=false;
-  await tick();
-  assert.deepEqual(modals,[]);
-  assert.deepEqual(calls,['desktop_read_busy']);
-  assert.equal(startupPhase,'ready');
-  assert.equal(desktopPort,8766);
-  assert.equal(latestEnvStatus.cuda_component.status,'restart_required');
-
-  let resolveIdle;
-  busy=new Promise(resolve=>{resolveIdle=resolve});
-  statuses.push([8766,'old-token','',''],[0,'','',''],[9130,'new-token','','']);
-  const restart=restartCudaIfIdle(true);
-  await assert.rejects(fetch('/api/jobs/old/resume',{method:'POST'}));
-  await assert.rejects(fetch('/api/jobs',{method:'POST'}));
-  resolveIdle(false);
-  await restart;
-  assert.ok(cleared.includes(oldTimer));
-  assert.ok(backendPollGeneration>oldGeneration);
-  assert.ok(calls.includes('restart_desktop_backend'));
-  assert.equal(startupPhase,'checking');
-  assert.deepEqual(healthRequests,[]);
-  await pollStartup();
-  assert.deepEqual(healthRequests,[]);
-  await pollStartup();
-  assert.deepEqual(healthRequests,[['http://127.0.0.1:9130/api/health?include_environment=true','new-token']]);
-  assert.equal(startupPhase,'ready');
-  assert.equal(sbtn.disabled,false);
-  assert.equal(latestEnvStatus.cuda_component.status,'enabled');
-  assert.equal(toasts.at(-1),'显卡加速已自动启用');
-  assert.equal(modalOpen,false);
-})().catch(error=>{console.error(error);process.exitCode=1});
-"""
-    source = "\n".join(_function_source(name) for name in (
-        "renderPrepareBanner", "pollPrepareUntilDone", "prepareFailureFromStatus",
-    ))
-    script = harness + bridge + startup + source + case
     result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr

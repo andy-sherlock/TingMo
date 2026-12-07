@@ -120,31 +120,6 @@ def _job_artifacts(job: Path, meta: dict, entries: list[Path]) -> set[Path]:
     return present
 
 
-def _job_delivery(job: Path) -> tuple[Path | None, str | None]:
-    record = _read_object(job / "delivered-output.json")
-    if not record:
-        return None, None
-    run_id = record.get("run_id")
-    if not isinstance(run_id, str) or not run_id:
-        raise ValueError("交付记录缺少任务运行编号")
-    return _absolute(record.get("folder")), run_id
-
-
-def undelivered_job_artifacts(job: Path, meta: dict, entries: list[Path],
-                             job_roots: tuple[Path, ...]) -> set[Path]:
-    """逐份核对外部成品副本，任务删除只读取副本，无需独占外部目录。"""
-    artifacts = _job_artifacts(job, meta, entries)
-    if not artifacts:
-        return set()
-    destination, run_id = _job_delivery(job)
-    if destination is None or run_id != meta.get("run_id"):
-        return artifacts
-    install = paths.installation_dir()
-    cache_roots = tuple(root.resolve().parent / name for root in job_roots for name in _CACHE_FOLDERS)
-    return {artifact for artifact in artifacts
-            if not _has_external_copies({artifact}, destination, cache_roots, install, require_private=False)}
-
-
 def _scan_jobs(folder: Path, cache_roots: tuple, install: Path | None, problems: dict):
     targets, protected, receipts = set(), set(), set()
     for job in folder.iterdir():
@@ -159,10 +134,14 @@ def _scan_jobs(folder: Path, cache_roots: tuple, install: Path | None, problems:
                 problems[job] = "无法确认是听墨任务目录"
                 continue
             meta = meta or {}
-            destination, run_id = _job_delivery(job)
-            if destination is not None:
+            record = _read_object(job / "delivered-output.json")
+            destination = None
+            if record:
+                if not isinstance(record.get("run_id"), str) or not record["run_id"]:
+                    raise ValueError("交付记录缺少任务运行编号")
+                destination = _absolute(record.get("folder"))
                 receipts.add(destination)
-                if run_id != meta.get("run_id"):
+                if record["run_id"] != meta.get("run_id"):
                     destination = None
             artifacts = _job_artifacts(job, meta, list(job.iterdir()))
             if artifacts and not _has_external_copies(artifacts, destination, cache_roots, install):
@@ -175,26 +154,15 @@ def _scan_jobs(folder: Path, cache_roots: tuple, install: Path | None, problems:
     return targets, protected, receipts
 
 
-def _has_external_copies(artifacts, destination, cache_roots, install, *, require_private=True) -> bool:
+def _has_external_copies(artifacts, destination, cache_roots, install) -> bool:
     if destination is None or any(destination.is_relative_to(folder) for folder in cache_roots):
         return False
     try:
         if not stat.S_ISDIR(_target_info(destination, install).st_mode):
             return False
-        if not require_private:
-            # 大小写别名或文件系统的短路径仍可能指向同一份缓存。
-            ancestors = {(info.st_dev, info.st_ino) for folder in (destination, *destination.parents)
-                         if (info := folder.lstat()).st_ino}
-            for folder in cache_roots:
-                try:
-                    info = folder.lstat()
-                except FileNotFoundError:
-                    continue
-                if (info.st_dev, info.st_ino) in ancestors:
-                    return False
     except (OSError, ValueError, RuntimeError):
         return False
-    file_allowed = paths.windows_path_is_private if require_private and sys.platform == "win32" else None
+    file_allowed = paths.windows_path_is_private if sys.platform == "win32" else None
     if file_allowed is not None and not file_allowed(destination):
         return False
     return all(has_matching_output(artifact, destination, direct=True, file_allowed=file_allowed)

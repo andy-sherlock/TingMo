@@ -42,8 +42,7 @@ _STUB = """
 function element(){const s=new Set();return{
   textContent:'',innerHTML:'',disabled:false,className:'',style:{},children:[],offsetWidth:80,
   classList:{add:c=>s.add(c),remove:c=>s.delete(c),contains:c=>s.has(c),toggle(){}},
-  appendChild(x){this.children.push(x);return x},scrollIntoView(){},
-  querySelector:selector=>['.job-card-meta','.job-card-wait'].includes(selector)?null:element(),querySelectorAll:()=>[],
+  appendChild(x){this.children.push(x);return x},scrollIntoView(){},querySelector:()=>element(),querySelectorAll:()=>[],
 }}
 const els={};
 const $=id=>(els[id]=els[id]||element());
@@ -340,7 +339,7 @@ def test_interrupted_export_round_continues_without_check():
         """
 function allButtons(el){const out=[];for(const c of el.children){out.push(c);out.push(...allButtons(c))}return out}
 renderInterruptedCard('J','accept');
-const b=allButtons(els['err-J']).find(x=>x.textContent==='继续保存成品');
+const b=allButtons(els['err-J']).find(x=>x.textContent==='一键继续');
 b.onclick().then(()=>console.log(JSON.stringify({gate:gateCalls,fetched})));
 """,
     ])
@@ -389,7 +388,7 @@ resumeInterruptedJob('J',element()).then(()=>console.log(JSON.stringify({fetched
     assert "apiKeys" not in data["fetched"][0]["body"], "设置未就绪时不带 Key，后台沿用任务自己的 Key"
 
 
-# ── 终审增量 P517：中断卡不显示运行时的「删除任务」按钮；× 先确认再删 ────
+# ── 终审增量 P517：中断卡不显示「停止任务」；× 先确认再删 ─────────────
 
 def test_interrupted_card_hides_the_stop_button():
     assert ".job-card-interrupted .job-card-stop{display:none}" in HTML
@@ -411,7 +410,7 @@ def test_interrupted_card_is_marked_and_connecting_to_a_live_job_unmarks_it():
         """,
     ])
     out = _run_node(js)
-    assert out == {"marked": True, "after": False}, "卡片重新在跑（继续 / 重新开始 / 重拖重跑），「删除任务」要回来"
+    assert out == {"marked": True, "after": False}, "卡片重新在跑（继续 / 重新开始 / 重拖重跑），「停止任务」要回来"
 
 
 def test_every_path_back_to_running_goes_through_connect_card():
@@ -430,7 +429,7 @@ def _close_js(setup, tail):
         const setInfoModal=(title,body,actions)=>{modal={title,body,actions}};
         const removeCard=(jid,opts)=>removed.push(jid);
         const showToast=()=>{};const refreshStartBtn=()=>{};
-        const dismissRestoredCard=jid=>path.push('restored');
+        const dismissRestoredCard=jid=>{path.push('restored');deleted.push(['/api/jobs/'+jid,'DELETE'])};
         const dismissTerminalCard=jid=>path.push('terminal');
         const requestCancelCard=jid=>path.push('cancel');
         """,
@@ -457,11 +456,11 @@ def _close_flow(setup):
 
 def test_closing_a_live_interrupted_card_asks_then_deletes():
     out = _close_flow("$('card-J1').classList.add('job-card-interrupted');")
-    assert out["before"] == {"deleted": 0, "title": "确定删除这个任务？"}
+    assert out["before"] == {"deleted": 0, "title": "关掉这张卡？"}
     assert out["deleted"] == [["/api/jobs/J1", "DELETE"]]
     assert out["removed"] == ["J1"]
     assert out["path"] == []
-    assert "当前进度，之后无法继续" in out["body"]
+    assert "不能再继续" in out["body"]
 
 
 def test_closing_a_restored_interrupted_card_also_asks_first():
@@ -469,12 +468,12 @@ def test_closing_a_restored_interrupted_card_also_asks_first():
         "$('card-J1').classList.add('job-card-interrupted');"
         "activeJobs.J1={filename:'clip.mp4',restoredStatus:'interrupted'};"
     )
-    assert out["before"] == {"deleted": 0, "title": "确定删除这个任务？"}, "刷新后的中断卡不能一点就删"
+    assert out["before"] == {"deleted": 0, "title": "关掉这张卡？"}, "刷新后的中断卡不能一点就删"
     assert out["deleted"] == [["/api/jobs/J1", "DELETE"]]
     assert out["path"] == []
 
 
-def test_deleting_a_running_card_still_requires_confirmation():
+def test_closing_a_running_card_is_unchanged():
     out = _close_flow("activeJobs.J1={filename:'clip.mp4'};")
-    assert out["before"]["title"] == "确定删除这个任务？"
+    assert out["before"]["title"] == "取消这个任务？"
     assert out["path"] == ["cancel"]

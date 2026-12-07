@@ -1165,7 +1165,7 @@ def _whisper_words_to_dicts(seg):
 
 
 def _whisper_output_to_segments(whisper_output, results, info, n_total,
-                                progress_callback, *, streamed=False):
+                                progress_callback):
     """把 Whisper 段迭代为 Segment 追加进 results（原地），返回累计段数。"""
     for seg in whisper_output:
         text = seg.text.strip()
@@ -1191,7 +1191,7 @@ def _whisper_output_to_segments(whisper_output, results, info, n_total,
             except Exception:
                 pass
         _audio_duration = getattr(info, "duration", 0) or 0
-        if not streamed and n_total % 50 == 0 and _audio_duration > 0 and seg.end > 0:
+        if n_total % 50 == 0 and _audio_duration > 0 and seg.end > 0:
             pct = min(99, round(seg.end / _audio_duration * 100))
             _log.info("Whisper 进度: %d%% (音频 %ds/%ds, 已识别 %d 段)",
                       pct, int(seg.end), int(_audio_duration), n_total)
@@ -1990,31 +1990,15 @@ def _run_full_whisper(audio_path, model_size, decision, vad_threshold,
     _log.info("加载 Whisper %s 模型…", model_size)
     if progress_callback:
         progress_callback(-1)
-    streamed = False
-
-    def report_whisper_progress(update):
-        nonlocal streamed
-        streamed = True
-        count = update["completed_segments"]
-        processed = update["processed_duration"]
-        duration = update["audio_duration"]
-        if count and count % 50 == 0 and duration > 0:
-            pct = min(99, round(processed / duration * 100))
-            _log.info("Whisper 进度: %d%% (音频 %ds/%ds, 已识别 %d 段)",
-                      pct, int(processed), int(duration), count)
-        progress_callback(update)
-
     whisper_output, info = transcribe_whisper(
         audio_path,
         model_size=model_size,
         language=decision.language,
         vad_threshold=vad_threshold,
         **({"precise": True} if precise else {}),
-        **({"progress_callback": report_whisper_progress} if progress_callback else {}),
     )
     n_total = _whisper_output_to_segments(
-        whisper_output, results, info, n_total, None if streamed else progress_callback,
-        **({"streamed": True} if streamed else {}))
+        whisper_output, results, info, n_total, progress_callback)
 
     release_whisper_model()
     _log.info("Whisper 模型已释放")

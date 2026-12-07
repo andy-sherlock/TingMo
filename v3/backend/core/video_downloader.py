@@ -4,16 +4,13 @@ P249: Auto-detect system proxy so yt-dlp works through Clash/V2Ray/soft-router
 without requiring the user to configure anything.
 """
 import hashlib
-import ipaddress
 import logging
 import os
 import platform
 import re
-import socket
 import stat
 import subprocess
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from .safe_archive import read_json_archive, write_json_archive
 
@@ -21,29 +18,6 @@ _log = logging.getLogger(__name__)
 _PICTURE_RECEIPT = "download-picture.json"
 _VIDEO_CONTAINERS = {".mp4", ".webm", ".m4v", ".mov", ".mkv", ".flv", ".ts", ".m2ts",
                      ".avi", ".mpg", ".mpeg", ".3gp", ".3g2", ".f4v", ".ogv"}
-
-
-def verify_safe_url(url: str) -> bool:
-    """仅接受能解析到公网的 HTTP(S) 地址，任何解析失败都拒绝。"""
-    if not isinstance(url, str):
-        return False
-    try:
-        parsed = urlsplit(url)
-        host, port = parsed.hostname, parsed.port
-        if parsed.scheme not in {"http", "https"} or not host:
-            return False
-        try:
-            addresses = [ipaddress.ip_address(host)]
-        except ValueError:
-            resolved = socket.getaddrinfo(host, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
-            addresses = [ipaddress.ip_address(result[4][0]) for result in resolved]
-    except (OSError, ValueError):
-        return False
-    addresses = [getattr(address, "ipv4_mapped", None) or address for address in addresses]
-    return bool(addresses) and all(
-        address.is_global and not address.is_multicast and not address.is_reserved
-        for address in addresses
-    )
 
 
 def is_ytdlp_available() -> bool:
@@ -148,10 +122,10 @@ def _make_progress_hook(callback=None, kind=None):
     return _hook
 
 
-# 分轨和补下载使用同一组格式。只选择能通过受检 HTTP 请求读取的流。
-_HTTP_FORMAT = "[protocol~='^(https?|http_dash_segments(_generator)?|m3u8(_native)?|f4m|ism)$']"
-_VIDEO_FORMAT = f"bestvideo[ext=mp4]{_HTTP_FORMAT}/bestvideo{_HTTP_FORMAT}/best{_HTTP_FORMAT}"
-_AUDIO_FORMAT = f"bestaudio[ext=m4a]{_HTTP_FORMAT}/bestaudio{_HTTP_FORMAT}"
+# P198 起 YouTube 输入就是「视频 + 音频」两项资产，两个格式串是同一份事实，
+# 整段下载和只补音频都必须用它们，不许各写一份。
+_VIDEO_FORMAT = "bestvideo[ext=mp4]/bestvideo/best"
+_AUDIO_FORMAT = "bestaudio[ext=m4a]/bestaudio"
 _DOWNLOAD_URL = re.compile(r"(?i)(?:\b[a-z][a-z0-9+.-]*:)?//[^\s<>'\"]+")
 
 
@@ -170,60 +144,6 @@ class _DownloaderLogger:
 
     def error(self, message):
         _log.error("%s", redact_download_urls(message))
-
-
-def _guard_download_requests(ydl):
-    """只装载能逐跳验证目标的 HTTP 请求处理器，保留常用系统代理。"""
-    from yt_dlp.networking._urllib import RedirectHandler, UrllibRH
-    from yt_dlp.networking.exceptions import RequestError
-
-    def check(url):
-        if not verify_safe_url(url):
-            raise RequestError("链接地址无法验证，或解析到了非公网地址。")
-
-    class PublicRedirect(RedirectHandler):
-        handler_order = RedirectHandler.handler_order - 1
-
-        def redirect_request(self, req, fp, code, msg, headers, newurl):
-            try:
-                check(newurl)
-            except RequestError:
-                fp.close()
-                raise
-            return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-    class PublicUrllibRH(UrllibRH):
-        _SUPPORTED_URL_SCHEMES = ("http", "https")
-
-        def _create_instance(self, *args, **kwargs):
-            opener = super()._create_instance(*args, **kwargs)
-            opener.add_handler(PublicRedirect())
-            return opener
-
-        def _send(self, request):
-            check(request.url)
-            return super()._send(request)
-
-    handlers = [PublicUrllibRH]
-    try:
-        from yt_dlp.networking._requests import RequestsRH
-    except ImportError:
-        pass
-    else:
-        class PublicRequestsRH(RequestsRH):
-            def _create_instance(self, *args, **kwargs):
-                session = super()._create_instance(*args, **kwargs)
-                send = session.send
-
-                def guarded_send(request, **options):
-                    check(request.url)
-                    return send(request, **options)
-
-                session.send = guarded_send
-                return session
-
-        handlers.append(PublicRequestsRH)
-    ydl._request_director = ydl.build_request_director(handlers)
 
 
 def _download_stream(url, output_dir, fmt, suffix, progress_callback, proxy=None,
@@ -255,20 +175,14 @@ def _download_stream(url, output_dir, fmt, suffix, progress_callback, proxy=None
         "socket_timeout": 30,
         "continuedl": not force_fresh,
         "js_runtimes": {"node": {}},
-        "external_downloader": "native",
-        # 原生下载才有逐跳校验。外部 FFmpeg 回退只允许读取本地输入。
-        "external_downloader_args": {"ffmpeg_i": ["-protocol_whitelist", "file,pipe"]},
     }
     if proxy:
         ydl_opts["proxy"] = proxy
 
     try:
-        if not verify_safe_url(url):
-            raise ValueError("链接地址无法验证，或解析到了非公网地址。")
         if suffix == "audio" and progress_callback:
             progress_callback({"download_kind": suffix, "download_percent": None})
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            _guard_download_requests(ydl)
             info = ydl.extract_info(url, download=True)
             path = ydl.prepare_filename(info)
             if not path or not Path(path).is_file() or Path(path).stat().st_size == 0:

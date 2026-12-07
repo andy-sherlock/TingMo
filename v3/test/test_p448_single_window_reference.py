@@ -135,4 +135,4 @@ def test_rejected_full_reference_does_not_write_partial_refinement(tmp_path):
     assert len(backend.requests) == 1
     assert not path.exists()
     assert groups[0].text == "source 0"
-    assert "拒绝" in worker._terminal_error_fields(rejected.value)["message"]
+    assert "拒绝" in worker._terminal_error_message(rejected.value)

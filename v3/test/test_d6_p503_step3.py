@@ -189,7 +189,7 @@ loadConfig().catch(()=>console.log(JSON.stringify(State.settings)));
 # 「换一个 AI 平台」是布置作业，去掉；写「切换翻译引擎」的 8 条新任务走不到，删，
 # 旧任务存的这些原因落到兜底句。
 
-PARTIAL_FALLBACK = "请检查翻译密钥、账户余额和网络后重试"
+PARTIAL_FALLBACK = "请检查 Key、余额和网络后重试"
 
 
 def test_partial_unknown_reason_points_to_key_balance_network():
@@ -209,7 +209,7 @@ def test_partial_reason_has_no_engine_or_platform_switch_advice():
     assert _run_node(js) == [PARTIAL_FALLBACK] * len(kinds), \
         "升级前旧任务存的这些原因要落到兜底句"
     js = source + "\nconsole.log(JSON.stringify([partialReason('auth'),partialReason('insufficient_balance')]));"
-    assert _run_node(js) == ["平台未接受这把密钥，请检查后再试", "账户余额不足，请充值后重试"]
+    assert _run_node(js) == ["API Key 无效，请检查或更换 Key 后重试", "账户余额不足，请充值后重试"]
 
 
 # ── Z4：任务出错卡片的超时 / 限流提示不再叫用户「切换翻译引擎」 ──────────

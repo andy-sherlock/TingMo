@@ -115,7 +115,7 @@ def save_config(config: dict):
             data["savePath"] = old_value
         new_value = data.get("savePath", "")
         if new_value is not None and not isinstance(new_value, str):
-            raise ValueError("请输入成品文件夹的完整路径。")
+            raise ValueError("请输入成品目录的绝对路径。")
         if old_value == runtime_paths.LEGACY_OUTPUT:
             old_value = ""
         if new_value is None or not new_value.strip() or new_value == runtime_paths.LEGACY_OUTPUT:
@@ -209,7 +209,7 @@ def _check_default_output(root: Path) -> None:
 
 def validate_output_choice(value) -> str:
     if not isinstance(value, str):
-        raise ValueError("请输入成品文件夹的完整路径。")
+        raise ValueError("请输入成品目录的绝对路径。")
     root = runtime_paths.data_root()
     if not value.strip():
         _check_default_output(root)
@@ -235,7 +235,7 @@ def validate_output_choice(value) -> str:
     return str(folder)
 
 
-def data_directory_status(root: Path | None = None, *, include_cuda: bool = True) -> dict:
+def data_directory_status(root: Path | None = None) -> dict:
     """列出实际生效的目录，并在下载前检查写权限。"""
     paths = runtime_paths
     root = paths.data_root() if root is None else root
@@ -247,9 +247,9 @@ def data_directory_status(root: Path | None = None, *, include_cuda: bool = True
     folders = {"models": root / "models", "jobs": root / "jobs", "output": output}
     locations = paths._data_locations()
     warning = locations.get("default_warning", "") if locations.get("root") else paths.default_data_location()[1]
-    labels = {"models": "模型与组件", "jobs": "任务文件", "output": "成品"}
+    labels = {"models": "模型与组件", "jobs": "任务缓存", "output": "成品"}
     from .model_registry import windows_nvidia_available
-    if include_cuda and windows_nvidia_available():
+    if windows_nvidia_available():
         folders["cuda"] = root / "cuda-runtime"
         labels["cuda"] = "显卡组件"
     errors = []
@@ -265,7 +265,7 @@ def data_directory_status(root: Path | None = None, *, include_cuda: bool = True
                 paths.check_writable_directory(folder)
         except (OSError, ValueError, RuntimeError):
             _log.debug("目录检查失败：%s %s", key, folder, exc_info=True)
-            errors.append(f"{labels[key]}无法保存到这个文件夹，请更改位置。")
+            errors.append(f"{labels[key]}目录无法写入或与其他目录冲突，请更改位置。")
     previous = [str(path) for path in paths.previous_data_roots() if path != root
                 and any((path / name).is_dir() for name in ("models", "jobs", "cuda-runtime"))]
     return {"root": str(root), **{k: str(v) for k, v in folders.items()},
@@ -292,7 +292,7 @@ def set_data_directory(value: str) -> dict:
         target.parent.mkdir(parents=True, exist_ok=True)
         if not write_json_archive(target, {"root": str(root), "previous": list(map(str, previous)),
                                           "default_outputs": history}, chmod=0o600, indent=2):
-            raise OSError("无法记住新的保存位置，请重试。")
+            raise OSError("无法保存数据目录设置。")
         if root != old_root:
             user_log.info("已更改模型与组件、任务缓存的数据目录：%s", root)
         return {**status, "warning": ""}

@@ -9,13 +9,13 @@ import json
 from test.test_d1b_frontend import _function_source, _run_node
 
 
-# ── P520：卡片重新在跑后，删除任务仍须先确认 ──────────────────────────
+# ── P520：卡片重新在跑后，停止 / × 一律先确认 ──────────────────────────
 
 def _connect_then_close(setup):
     js = "\n".join([
         """
         function element(){const s=new Set();return{textContent:'',style:{},classList:{add:c=>s.add(c),remove:c=>s.delete(c),contains:c=>s.has(c)},
-          querySelector:selector=>selector==='.job-card-name'?{textContent:'clip.mp4'}:null,querySelectorAll:()=>[]}}
+          querySelector:()=>({textContent:'clip.mp4'}),querySelectorAll:()=>[]}}
         const els={};const $=id=>(els[id]=els[id]||element());
         const activeJobs={};let modal=null;let path=[];
         const location={protocol:'http:',host:'x'};class WebSocket{};
@@ -35,23 +35,23 @@ def _connect_then_close(setup):
     return _run_node(js)
 
 
-def test_restored_card_that_resumed_asks_before_deleting():
-    # 刷新 → 中断卡「一键继续」→ 在跑 → 点删除
+def test_restored_card_that_resumed_asks_before_stopping():
+    # 刷新 → 中断卡「一键继续」→ 在跑 → 点停止
     out = _connect_then_close("""
         activeJobs.J1={filename:'clip.mp4'};
         markRestoredCard('J1','interrupted');
         connectCard('J1');
     """)
-    assert out == {"title": "确定删除这个任务？", "path": []}
+    assert out == {"title": "取消这个任务？", "path": []}
 
 
-def test_live_partial_card_that_retried_asks_before_deleting():
+def test_live_partial_card_that_retried_asks_before_stopping():
     # 没刷新过的部分完成卡也挂着 restoredStatus='partial'（handlePartialState），点重试后在跑
     out = _connect_then_close("""
         activeJobs.J1={filename:'clip.mp4',restoredStatus:'partial'};
         connectCard('J1');
     """)
-    assert out == {"title": "确定删除这个任务？", "path": []}
+    assert out == {"title": "取消这个任务？", "path": []}
 
 
 def test_finished_restored_card_still_closes_without_asking():

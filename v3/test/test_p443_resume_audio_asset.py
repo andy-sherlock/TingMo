@@ -66,7 +66,7 @@ def refill_fails(monkeypatch):
 @pytest.fixture
 def progress(monkeypatch):
     emitted = []
-    monkeypatch.setattr(worker, "stderr_progress", lambda *args, **kwargs: emitted.append(args))
+    monkeypatch.setattr(worker, "stderr_progress", lambda *args: emitted.append(args))
     return emitted
 
 

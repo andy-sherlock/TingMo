@@ -312,10 +312,8 @@ def test_no_backend_code_looks_for_input_files():
 
 # ── A16-3 / Z1：链接任务下载完写地址；继续不重下、不改名 ─────────────────
 
-def test_link_download_reports_its_address_and_the_record_keeps_it(jobs, monkeypatch):
-    url = "https://example.com/watch?v=1"
-    monkeypatch.setattr(main, "_verify_safe_url", lambda candidate: candidate == url)
-    res = _client().post("/api/jobs", json={"url": url, "config": json.dumps({"model": "large-v2"})})
+def test_link_download_reports_its_address_and_the_record_keeps_it(jobs, tmp_path):
+    res = _client().post("/api/jobs", json={"url": "https://example.com/watch?v=1", "config": json.dumps({"model": "large-v2"})})
     job_id = res.json()["id"]
     downloaded = main.JOBS_DIR / job_id / "Real Title_video.mp4"
     downloaded.write_bytes(b"v")

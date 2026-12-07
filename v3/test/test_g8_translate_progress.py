@@ -186,12 +186,12 @@ def test_a14_frontend_shows_message_when_present():
 
 
 def test_a14_frontend_falls_back_when_no_message():
-    """A14：点「重试」那一瞬间传的对象没有 message，必须仍显示「正在重试未翻译的句子」。"""
+    """A14：点「重试」那一瞬间传的对象没有 message，必须仍显示「正在重试」。"""
     out = _run_retry_render({
         "retry_initial_failed_count": 40, "retry_processed_count": 0,
         "retry_new_success_count": 0, "retry_status": "running",
     })
-    assert out["step"] == "正在重试未翻译的句子", out
+    assert out["step"] == "正在重试", out
 
 
 def test_a14_frontend_does_not_print_a_second_number_set():

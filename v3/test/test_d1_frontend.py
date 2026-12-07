@@ -29,7 +29,7 @@ def _ai_unused(notes):
 def test_ai_unused_texts():
     assert _ai_unused(None) == ""
     assert _ai_unused([]) == ""
-    assert _ai_unused([{"step": "breaks_and_refine", "reason": "platform_unsupported"}]) == "这次字幕由听墨分句，平台只负责翻译"
+    assert _ai_unused([{"step": "breaks_and_refine", "reason": "platform_unsupported"}]) == "本次未使用 AI 断句和润色"
     assert _ai_unused([{"step": "refine", "reason": "format"}]) == "本次未使用 AI 润色（AI 回复格式有误）"
     assert _ai_unused([{"step": "breaks", "reason": "validation"}]) == "本次未使用 AI 断句（识别结果校验未通过）"
     assert _ai_unused([
@@ -42,7 +42,6 @@ def _summary_lines(summary):
 const target={{textContent:'',classList:{{add(){{}}}}}};
 globalThis.$=(id)=>id==='quality-j'?target:null;
 {_fn('aiUnusedText')}
-{_fn('hasNameWarning')}
 {_fn('renderTranslationSummary')}
 renderTranslationSummary('j',{{translation_summary:{json.dumps(summary)}}});
 console.log(JSON.stringify(target.textContent.split(' · ')));
@@ -76,10 +75,10 @@ def _reason(kind):
 
 
 def test_gate_reason_texts():
-    assert _reason("connection") == "暂时连不上翻译平台，请检查网络后重试"
-    assert _reason("auth") == "平台未接受这把密钥，请检查后再试"
+    assert _reason("connection") == "连不上，可能没开代理"
+    assert _reason("auth") == "Key 不对或已过期"
     assert _reason("insufficient_balance") == "余额不足，请先充值"
-    assert _reason("no_key") == "请先填写翻译密钥"
+    assert _reason("no_key") == "请先填写 API Key"
     assert _reason("anything-else") == "检测失败，请稍后重新检测"
 
 
@@ -90,7 +89,7 @@ def _model_hint(platform, error):
 
 
 def test_model_fetch_hints():
-    assert "平台未接受这把密钥" in _model_hint("deepseek", "http_401")
+    assert "Key 不对" in _model_hint("deepseek", "http_401")
     assert "权限" in _model_hint("gpt", "http_403")
     assert "手动" in _model_hint("deepseek", "fetch_failed")
     assert "手动" in _model_hint("custom", "")
@@ -107,7 +106,7 @@ def test_stale_model_reply_does_not_leave_loading_hint():
 # ── C9 / C2：静态文字与动画写法 ─────────────────────────────
 
 def test_balance_reminder_text_is_present():
-    assert "使用前请确认平台账户余额充足" in HTML
+    assert "使用前请确认账户余额充足" in HTML
 
 
 def test_spinner_is_css_animated_not_scripted():
