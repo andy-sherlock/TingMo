@@ -309,7 +309,7 @@ def test_tauri_b1_shutdown_uses_unix_process_group_and_is_idempotent():
     assert "libc::SIGTERM" in source
     assert "libc::SIGKILL" in source
     assert "libc::kill" in source
-    assert "guard.take()" in source
+    assert "if let Some(mut backend) = process.child.take()" in source
     assert "child.try_wait()" in source
     assert "Duration::from_millis(100)" in source
     assert "sleep(Duration::from_secs(5))" not in source
@@ -326,10 +326,12 @@ def test_tauri_b1_cleanup_hooks_cover_window_and_process_exit_paths():
     source = (root / "src-tauri" / "src" / "main.rs").read_text(encoding="utf-8")
     cargo_toml = (root / "src-tauri" / "Cargo.toml").read_text(encoding="utf-8")
 
-    assert "CloseRequested" in source
-    assert "RunEvent::Exit" in source or "RunEvent::ExitRequested" in source
-    assert "ctrlc::set_handler" in source
-    assert "kill_backend" in source
+    main = source.split("fn main() {", 1)[1].split("#[cfg(test)]", 1)[0]
+    assert "prevent_close()" not in main and "prevent_exit()" not in main
+    exit_handler = main.partition("tauri::RunEvent::Exit => {")[2].partition("}")[0]
+    assert "kill_backend(&handle.state::<BackendState>())" in exit_handler
+    signal_handler = main.partition("ctrlc::set_handler(move || {")[2].partition("\n    })")[0]
+    assert "kill_backend(&signal_state)" in signal_handler
     assert "ctrlc" in cargo_toml
 
 
@@ -338,7 +340,7 @@ def test_tauri_b1_startup_failure_and_health_timeout_are_wired():
     source = (root / "src-tauri" / "src" / "main.rs").read_text(encoding="utf-8")
 
     html = (root / "frontend" / "index.html").read_text(encoding="utf-8")
-    assert "SERVICE_START_LIMIT=90000" in html
+    assert "SERVICE_START_LIMIT=20000" in html
     assert "fetchWithTimeout('/api/health" in html
     assert "desktop-startup-error.html" in source
     assert "restart_desktop_backend" in source and "restart_desktop_backend" in html

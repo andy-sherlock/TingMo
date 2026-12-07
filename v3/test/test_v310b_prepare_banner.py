@@ -1,4 +1,5 @@
 """用 Node 执行首页的准备流程，网络和时间由测试控制。"""
+import json
 import re
 
 from test.test_d1b_frontend import HTML, _function_source, _run_node
@@ -132,6 +133,40 @@ console.log(JSON.stringify(screen()));
     assert 'class="progress-fill" style="width:19%"' in state["html"]
 
 
+def test_prepare_progress_and_repair_choices_show_current_component_names():
+    from backend import model_registry
+
+    expected_names = {
+        "qwen_asr": "识别增强组件",
+        "sensevoice": "声音分类组件",
+    }
+    candidates = []
+    for key in expected_names:
+        entry = model_registry.get_entry(key)
+        candidates.append({
+            "model_key": key,
+            "display_name": entry["display_name"],
+            "download_size_bytes": entry["size_bytes"],
+        })
+
+    rendered = _run_page(f"const candidates={json.dumps(candidates)};" + """
+const progress=candidates.map(({display_name},index)=>{
+  renderPrepareBanner({running:true,current_item:display_name,item_index:index+1,total:candidates.length});
+  return screen().html;
+});
+showRepairCandidates(candidates);
+const choices=modals[0][2].slice(0,-1).map(({label})=>label);
+console.log(JSON.stringify({progress,choices}));
+""", extra_functions=("showRepairCandidates",))
+    visible_text = " ".join(rendered["progress"] + rendered["choices"])
+    assert not re.search(r"辅助识别|分辨说话声", visible_text), visible_text
+    for name, progress, choice in zip(
+        expected_names.values(), rendered["progress"], rendered["choices"], strict=True
+    ):
+        assert name in progress
+        assert choice.startswith(f"{name}（")
+
+
 def test_cuda_progress_distinguishes_extract_percentage_from_an_indeterminate_probe():
     result = _run_page("""
 const p={running:true,cuda_only:true,cuda_queued:true,cuda_reused_wheel:true,current_item:'显卡组件'};
@@ -193,7 +228,7 @@ def test_cuda_banner_uses_its_own_install_action_and_can_open_logs():
   console.log(JSON.stringify({before,calls,modals}));
 })();
 """)
-    assert "仍可生成字幕。辅助识别暂用处理器，速度可能较慢。语音识别会单独检查能否用显卡。" in result["before"]["html"]
+    assert "仍可生成字幕。识别增强暂用处理器，速度可能较慢。语音识别会单独检查能否用显卡。" in result["before"]["html"]
     assert "打开日志文件夹" in result["before"]["html"]
     assert result["calls"] == [
         {"url": "/api/logs/open", "body": None, "method": "POST",

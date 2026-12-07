@@ -328,7 +328,7 @@ class TestFrontendModelList(unittest.TestCase):
     def test_restored_done_card_close_button_is_visible(self):
         """P315: 恢复出的 done 卡片也必须能显示叉号，否则用户无法关闭缓存卡片。"""
         self.assertIn("job-card-restored", self.html)
-        self.assertIn(".job-card-done.job-card-restored .job-card-close{display:flex}", self.html)
+        self.assertIn(".job-card-done:is(.job-card-restored,.job-card-name-warning) .job-card-stop{display:block}", self.html)
 
     def test_env_hint_uses_current_three_model_size_range(self):
         """V3.09 已删除 tiny/base/small/medium，环境提示不能再写 150MB。"""
@@ -397,16 +397,16 @@ class TestFrontendModelList(unittest.TestCase):
         self.assertIn("installed_pkg", self.html)
         self.assertIn("model_ready", self.html)
         self.assertIn("语音识别模型未下载", self.html)
-        self.assertIn("辅助识别组件未安装", self.html)
-        self.assertIn("辅助识别模型未下载", self.html)
+        self.assertIn("识别增强组件未安装", self.html)
+        self.assertIn("识别增强模型未下载", self.html)
         self.assertIn("校准字幕时间的组件未安装", self.html)
         self.assertIn("校准字幕时间的模型未下载", self.html)
-        self.assertIn("分辨说话声的组件未安装", self.html)
-        self.assertIn("分辨说话声的模型未下载", self.html)
+        self.assertIn("声音分类组件未安装", self.html)
+        self.assertIn("声音分类模型未下载", self.html)
 
     def test_p323_component_names_consistent_between_ok_and_missing(self):
         """B4: 同一组件就绪态和缺失态必须用同一个名字，不能就绪叫「字幕处理」缺失叫「语音识别」。"""
-        self.assertIn("辅助识别已就绪", self.html)
+        self.assertIn("识别增强已就绪", self.html)
         self.assertIn("校准字幕时间的组件已就绪", self.html)
         self.assertNotIn("字幕处理组件未安装", self.html)
         self.assertNotIn("字幕处理模型未下载", self.html)
@@ -1041,7 +1041,7 @@ class TestC3ReviewFixBatch(unittest.TestCase):
         self.assertNotIn("正在检测运行环境", self.html)
         for token in ['id="envBanner"', 'id="envPill"', "env-status-line",
                       "还缺少生成字幕所需的组件",
-                      "语音识别", "辅助识别", "分辨说话声", "视频处理",
+                      "语音识别", "识别增强", "声音分类", "视频处理",
                       "renderEnvStatusLine", "renderEnvBanner"]:
             self.assertIn(token, self.html, f"检测三层表达缺少 {token}")
         self.assertNotIn('id="envBar"', self.html,

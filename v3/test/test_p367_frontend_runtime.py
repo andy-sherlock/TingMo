@@ -384,7 +384,7 @@ def test_partial_card_and_modal_use_terminal_counts_and_clear_actions():
         _function_source("enqueuePartialPrompt"),
         _function_source("openInfoModal"),
         _function_source("showNextPartialPrompt"),
-        "renderPartialCard('j',activeJobs.j.partialState);enqueuePartialPrompt('j',activeJobs.j.partialState);console.log(JSON.stringify({card:els['err-j'].children.map(x=>x.textContent),modal:els.infoModalActions.children.map(x=>x.textContent),pct:els['pct-j'].textContent,width:els['fill-j'].style.width,stop:els['stop-j'].style.display}));",
+        "renderPartialCard('j',activeJobs.j.partialState);enqueuePartialPrompt('j',activeJobs.j.partialState);console.log(JSON.stringify({card:els['err-j'].children.map(x=>x.textContent),modal:els.infoModalActions.children.map(x=>x.textContent),pct:els['pct-j'].textContent,width:els['fill-j'].style.width,stop:els['stop-j'].textContent}));",
     ])
 
     assert _run_node(js) == {
@@ -392,7 +392,7 @@ def test_partial_card_and_modal_use_terminal_counts_and_clear_actions():
         "modal": ["重试未翻译的句子", "保留未翻译字幕并生成文件"],
         "pct": "—",
         "width": "0%",
-        "stop": "none",
+        "stop": "关闭卡片",
     }
 
 
@@ -565,6 +565,7 @@ def test_one_click_resume_calls_same_job_endpoint_and_reconnects():
     js = "\n".join([
         "const State={settings:{apiKeys:[]},configReady:true};async function startGate(){return {}}let _configSaveInFlight=false;let _configSavePromise=Promise.resolve(true);",
         "const activeJobs={j:{config:{old:true},ws:null}};const events=[];const fetch=async(url,options)=>{events.push([url,options.method]);return{ok:true,json:async()=>({status:'running',config:{fresh:true}})}};",
+        "let settingsLocked=false;const lockUI=()=>events.push(['lock']);",
         "const showToast=m=>events.push(['toast',m]);const connectCard=jid=>events.push(['connect',jid]);const saveActiveJobs=()=>events.push(['save']);const setScene=s=>events.push(['scene',s]);const showVideoBox=()=>{};const $=id=>({textContent:'',style:{},classList:{contains(){return false},add(){},remove(){}}});",
         _function_source("resumeInterruptedJob"),
         "(async()=>{const button={disabled:false};const ok=await resumeInterruptedJob('j',button);console.log(JSON.stringify({ok,disabled:button.disabled,config:activeJobs.j.config,events}))})()",
@@ -577,6 +578,7 @@ def test_one_click_resume_calls_same_job_endpoint_and_reconnects():
         "events": [
             ["/api/jobs/j/resume", "POST"],
             ["save"],
+            ["lock"],
             ["scene", "processing"],
             ["connect", "j"],
         ],
@@ -647,7 +649,7 @@ def test_retry_finished_card_shows_remaining_sentences_and_direct_actions():
     assert _run_node(js) == {
         "step": "还剩 2 句没翻译",
         "texts": [
-            "这次重试已结束。请检查翻译密钥、账户余额和网络后重试。",
+            "这次重试已结束。请检查 API Key、账户余额和网络后重试。",
             "重试未翻译的句子",
             "保留未翻译字幕并生成文件",
         ],
@@ -662,10 +664,10 @@ def test_failure_reason_copy_is_actionable():
 
     assert _run_node(js) == [
         # D-6 Z3：这几条新任务走不到（软件已自动轮换用户的 Key），旧任务落到兜底句
-        "请检查翻译密钥、账户余额和网络后重试",
-        "请检查翻译密钥、账户余额和网络后重试",
-        "请检查翻译密钥、账户余额和网络后重试",
-        "请检查翻译密钥、账户余额和网络后重试",
+        "请检查 API Key、账户余额和网络后重试",
+        "请检查 API Key、账户余额和网络后重试",
+        "请检查 API Key、账户余额和网络后重试",
+        "请检查 API Key、账户余额和网络后重试",
     ]
 
 

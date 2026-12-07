@@ -4,11 +4,13 @@ from pathlib import Path
 import re
 import subprocess
 
+from test.test_d1b_frontend import _function_source
+
 
 HTML = (Path(__file__).resolve().parents[1] / "frontend/index.html").read_text(encoding="utf-8")
 
 
-def run_lifecycle(scenario):
+def run_lifecycle(scenario, page_source=""):
     assert "// ============ Desktop Lifecycle ============" in HTML
     source = HTML.split("// ============ Desktop Lifecycle ============", 1)[1].split(
         "// ============ End Desktop Lifecycle ============", 1
@@ -36,8 +38,12 @@ const desktopInvoke=async (command,args)=>{
 const setTimeout=callback=>{timers.push(callback);return timers.length;};
 const clearTimeout=()=>{};
 """
+    script = "\n".join((
+        harness, page_source, source, "(async()=>{", scenario,
+        "})().catch(e=>{console.error(e);process.exitCode=1})",
+    ))
     result = subprocess.run(
-        ["node", "-e", harness + source + "\n(async()=>{" + scenario + "})().catch(e=>{console.error(e);process.exitCode=1})"],
+        ["node", "-e", script],
         capture_output=True, text=True, timeout=15,
     )
     assert result.returncode == 0, result.stderr
@@ -67,36 +73,43 @@ def test_update_pill_only_offers_install_when_download_is_verified():
     """)
 
 
-def test_close_requires_consent_when_status_is_unknown():
+def test_clicking_the_window_close_button_while_work_is_running_opens_no_dialog():
+    processing_page = """
+const activeJobs={job:{lastState:{status:'running'}}};
+const document={querySelector:()=>({classList:{contains:name=>name==='scene-processing'}})};
+""" + "\n".join(
+        _function_source(name) for name in ("currentScene", "findRunningJob")
+    )
     run_lifecycle("""
-      replies.push(null);
-      await requestDesktopFinish('exit');
-      assert.equal($('desktopLifecycle').open,true);
-      assert.equal($('desktopWaitUpdate').hidden,true);
-      assert.equal($('desktopFinishNow').textContent,'仍然退出');
-      assert.equal($('desktopFinishCancel').textContent,'取消');
-      assert.equal(calls.some(c=>c[0]==='desktop_finish'),false);
-    """)
+      startupPhase='ready';
+      assert.equal(currentScene(),'scene-processing');
+      const busy=Boolean(findRunningJob());
+      assert.equal(busy,true);
+      replies.push({busy});
 
-
-def test_idle_close_never_opens_the_dialog():
-    run_lifecycle("""
-      replies.push({busy:false});
-      const closing=requestDesktopFinish('exit');
+      const listeners={};
+      window.addEventListener=(name,listener)=>{listeners[name]=listener};
+      mountDesktopLifecycle();
+      await new Promise(setImmediate);
+      calls.length=0;
+      // 模拟网页收到旧版桌面壳发来的关窗事件。
+      intent=1;
+      await listeners['tingmo-desktop-intent']();
+      assert.equal(dialogOpens,0,'任务运行中点窗口关闭不应弹确认或后台关闭提示');
       assert.equal($('desktopLifecycle').open,false);
-      await closing;
-      assert.deepEqual(calls.at(-1),['desktop_finish',{update:false,force:false}]);
-      assert.equal(dialogOpens,0);
-    """)
+      const prompts=[$('desktopLifecycleTitle').textContent,$('desktopLifecycleText').textContent,...toasts];
+      assert.doesNotMatch(prompts.join(' '),/还有任务在排队|正在关闭后台/);
+      assert.deepEqual(calls,[['desktop_take_intent',undefined]]);
+    """, page_source=processing_page)
 
 
 def test_idle_update_runs_without_confirmation():
     run_lifecycle("""
       replies.push({busy:false});
-      const updating=requestDesktopFinish('update');
+      const updating=requestDesktopFinish();
       assert.equal($('desktopLifecycle').open,false);
       await updating;
-      assert.deepEqual(calls.at(-1),['desktop_finish',{update:true,force:false}]);
+      assert.deepEqual(calls.at(-1),['desktop_finish',{force:false}]);
       assert.equal(dialogOpens,0);
     """)
 
@@ -105,45 +118,33 @@ def test_native_recheck_can_still_open_confirmation_when_work_has_started():
     run_lifecycle("""
       replies.push({busy:false});
       allowFinish=false;
-      await requestDesktopFinish('update');
-      assert.deepEqual(calls.at(-1),['desktop_finish',{update:true,force:false}]);
+      await requestDesktopFinish();
+      assert.deepEqual(calls.at(-1),['desktop_finish',{force:false}]);
       assert.equal($('desktopLifecycle').open,true);
       assert.equal(dialogOpens,1);
       assert.equal($('desktopWaitUpdate').hidden,false);
     """)
 
 
-def test_native_close_keeps_the_action_in_an_open_update_confirmation():
+def test_a_stale_close_intent_does_not_change_an_open_update_confirmation():
     run_lifecycle("""
       mountDesktopLifecycle();
       replies.push({busy:true},{busy:true});
-      await requestDesktopFinish('update');
+      await requestDesktopFinish();
       assert.equal($('desktopLifecycle').open,true);
-      await requestDesktopFinish('exit');
+      intent=1;
+      await drainDesktopIntent();
+      assert.equal($('desktopLifecycleTitle').textContent,'安装听墨更新');
       await $('desktopFinishNow').onclick();
-      assert.deepEqual(calls.at(-1),['desktop_finish',{update:true,force:true}]);
+      assert.deepEqual(calls.at(-1),['desktop_finish',{force:true}]);
     """)
 
 
-def test_native_close_is_allowed_while_waiting_to_update():
-    run_lifecycle("""
-      replies.push({busy:true},{busy:true},{busy:false});
-      await requestDesktopFinish('update');
-      await waitForDesktopUpdate();
-      assert.equal(desktopAction,null);
-      assert.equal($('desktopLifecycle').open,false);
-      assert.equal($('desktopUpdateWaiting').hidden,false);
-      await requestDesktopFinish('exit');
-      assert.deepEqual(calls.at(-1),['desktop_finish',{update:false,force:false}]);
-      assert.equal(dialogOpens,1);
-    """)
-
-
-def test_pending_update_poll_does_not_change_exit_confirmation():
+def test_a_stale_close_intent_does_not_submit_or_interrupt_a_waiting_update():
     run_lifecycle("""
       mountDesktopLifecycle();
       replies.push({busy:true},{busy:true});
-      await requestDesktopFinish('update');
+      await requestDesktopFinish();
       await waitForDesktopUpdate();
       assert.equal($('desktopUpdateWaiting').hidden,false);
 
@@ -151,24 +152,16 @@ def test_pending_update_poll_does_not_change_exit_confirmation():
       replies.push({busy:new Promise(resolve=>{completePoll=resolve})});
       const pendingPoll=timers.at(-1)();
 
-      let completeExit;
-      allowFinish=new Promise(resolve=>{completeExit=resolve});
-      replies.push({busy:false});
-      const exiting=requestDesktopFinish('exit');
-      await new Promise(setImmediate);
-      assert.deepEqual(calls.at(-1),['desktop_finish',{update:false,force:false}]);
+      intent=1;
+      await drainDesktopIntent();
+      assert.equal($('desktopLifecycle').open,false);
+      assert.equal($('desktopUpdateWaiting').hidden,false);
+      assert.equal(calls.some(c=>c[0]==='desktop_finish'),false);
 
       completePoll(false);
       await pendingPoll;
-      completeExit(false);
-      await exiting;
-
-      assert.equal($('desktopLifecycle').open,true);
-      assert.equal($('desktopLifecycleTitle').textContent,'退出听墨');
-      assert.equal($('desktopWaitUpdate').hidden,true);
-      allowFinish=true;
-      await $('desktopFinishNow').onclick();
-      assert.deepEqual(calls.at(-1),['desktop_finish',{update:false,force:true}]);
+      assert.equal($('desktopLifecycle').open,false);
+      assert.deepEqual(calls.at(-1),['desktop_finish',{force:false}]);
     """)
 
 
@@ -176,7 +169,7 @@ def test_wait_cancels_without_shutting_down_or_touching_tasks():
     run_lifecycle("""
       replies.push({busy:true},{busy:true});
       renderDesktopUpdate({phase:'ready'});
-      await requestDesktopFinish('update');
+      await requestDesktopFinish();
       await waitForDesktopUpdate();
       assert.equal($('desktopLifecycle').open,false);
       assert.equal($('desktopUpdateBtn').hidden,true);
@@ -193,13 +186,13 @@ def test_wait_cancels_without_shutting_down_or_touching_tasks():
 def test_wait_checks_again_after_save_and_native_recheck_can_hold_it():
     run_lifecycle("""
       replies.push({busy:true},{busy:true},null,{busy:false},{busy:false});
-      await requestDesktopFinish('update');
+      await requestDesktopFinish();
       await waitForDesktopUpdate();
       await timers.at(-1)();
       assert.equal(calls.some(c=>c[0]==='desktop_finish'),false);
       allowFinish=false;
       await timers.at(-1)();
-      assert.deepEqual(calls.at(-1),['desktop_finish',{update:true,force:false}]);
+      assert.deepEqual(calls.at(-1),['desktop_finish',{force:false}]);
       assert.equal($('desktopUpdateWaiting').hidden,false);
       allowFinish=true;
       await timers.at(-1)();
@@ -212,7 +205,7 @@ def test_waiting_update_cannot_be_cancelled_after_submission_and_resumes_if_held
     run_lifecycle("""
       replies.push({busy:true},{busy:true},{busy:false});
       renderDesktopUpdate({phase:'ready'});
-      await requestDesktopFinish('update');
+      await requestDesktopFinish();
       await waitForDesktopUpdate();
       assert.equal($('desktopUpdateWaiting').hidden,false);
 
@@ -220,7 +213,7 @@ def test_waiting_update_cannot_be_cancelled_after_submission_and_resumes_if_held
       allowFinish=new Promise(resolve=>{completeFinish=resolve});
       const updating=timers.at(-1)();
       await new Promise(setImmediate);
-      assert.deepEqual(calls.at(-1),['desktop_finish',{update:true,force:false}]);
+      assert.deepEqual(calls.at(-1),['desktop_finish',{force:false}]);
       assert.equal($('desktopUpdateWaiting').hidden,true);
       cancelDesktopWait();
       assert.equal(desktopWaitActive,true);
@@ -237,7 +230,7 @@ def test_waiting_update_cannot_be_cancelled_after_submission_and_resumes_if_held
 def test_busy_update_offers_wait_finish_or_cancel():
     run_lifecycle("""
       replies.push({busy:true});
-      const checking=requestDesktopFinish('update');
+      const checking=requestDesktopFinish();
       assert.equal($('desktopLifecycle').open,false);
       await checking;
       assert.equal($('desktopLifecycle').open,true);
@@ -248,11 +241,11 @@ def test_busy_update_offers_wait_finish_or_cancel():
       assert.equal($('desktopFinishCancel').textContent,'取消');
       assert.equal($('desktopFinishRetry').hidden,true);
       assert.equal(calls.some(c=>c[0]==='desktop_finish'),false);
-      const updating=finishDesktop('update',true);
+      const updating=finishDesktop(true);
       assert.equal($('desktopLifecycleText').textContent,'正在复核安装包并关闭后台…');
       assert.equal($('desktopFinishCancel').disabled,true);
       await updating;
-      assert.deepEqual(calls.at(-1),['desktop_finish',{update:true,force:true}]);
+      assert.deepEqual(calls.at(-1),['desktop_finish',{force:true}]);
     """)
 
 
@@ -260,7 +253,7 @@ def test_install_error_can_be_retried_and_blocks_no_new_work():
     run_lifecycle("""
       replies.push({busy:false});
       allowFinish='安装包校验失败';
-      await requestDesktopFinish('update');
+      await requestDesktopFinish();
       assert.equal(desktopClosing,false);
       assert.equal($('desktopUpdateBtn').hidden,true);
       assert.equal($('desktopFinishRetry').hidden,false);
@@ -277,7 +270,7 @@ def test_install_error_can_be_retried_and_blocks_no_new_work():
       assert.deepEqual(calls.slice(-3),[
         ['desktop_update_status',{retry:true}],
         ['desktop_read_busy',undefined],
-        ['desktop_finish',{update:true,force:false}],
+        ['desktop_finish',{force:false}],
       ]);
     """)
 
@@ -286,7 +279,7 @@ def test_closing_update_error_during_retry_cancels_the_pending_request():
     run_lifecycle("""
       replies.push({busy:false});
       allowFinish='安装包校验失败';
-      await requestDesktopFinish('update');
+      await requestDesktopFinish();
       assert.equal($('desktopLifecycle').open,true);
 
       let completeBusy;

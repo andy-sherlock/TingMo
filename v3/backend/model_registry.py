@@ -31,7 +31,7 @@ MODEL_KEYS = ("whisper", "qwen_asr", "qwen_fa", "sensevoice")
 _STATIC_ENTRIES = {
     "qwen_asr": {
         "model_key": "qwen_asr",
-        "display_name": "辅助识别组件",
+        "display_name": "识别增强组件",
         "repo": "Qwen/Qwen3-ASR-1.7B",
         "size_bytes": int(4.38 * 1024 ** 3),
         "probe_file": "config.json",
@@ -45,7 +45,7 @@ _STATIC_ENTRIES = {
     },
     "sensevoice": {
         "model_key": "sensevoice",
-        "display_name": "分辨说话声的组件",
+        "display_name": "声音分类组件",
         "repo": "iic/SenseVoiceSmall",
         "size_bytes": int(0.88 * 1024 ** 3),
         "probe_file": "model.pt",

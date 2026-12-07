@@ -566,6 +566,7 @@ def test_stale_retry_card_rechecks_backend_before_requiring_account():
         "const box={style:{},classList:{add(){},remove(){},contains(){return false}}};const $=()=>box;const document={getElementById:()=>null};const activeJobs={};let gates=0,calls=[],connected=[],toast=null;",
         "const State={};const startGate=async()=>{gates++;return null};const showToast=text=>{toast=text};",
         "const saveActiveJobs=()=>{};const showVideoBox=()=>{};const setScene=()=>{};const connectCard=jid=>connected.push(jid);",
+        "const lockUI=()=>{};let settingsLocked=false;",
         "const fetch=async(url,opts)=>{calls.push({url,method:opts?.method||'GET'});return {ok:true,json:async()=>opts?.method==='POST'?{status:'running',config:{}}:{state:{status:'interrupted',actions:{resume_action:'save'}}}}};",
         _function_source("resumeInterruptedJob"),
         "resumeInterruptedJob('J',null,{recheck:true}).then(ok=>console.log(JSON.stringify({ok,gates,calls,connected,toast})));",

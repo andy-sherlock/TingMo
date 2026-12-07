@@ -16,8 +16,6 @@ use std::{
 
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
@@ -29,7 +27,6 @@ mod update;
 
 const STARTUP_LOG_LIMIT: u64 = 4 * 1024 * 1024;
 const LOOPBACK: Ipv4Addr = Ipv4Addr::LOCALHOST;
-const INTENT_CLOSE: u8 = 1;
 const INTENT_UPDATE: u8 = 2;
 #[cfg(windows)]
 const UPDATE_SUCCEEDED: u8 = 4;
@@ -311,13 +308,19 @@ fn desktop_token() -> io::Result<String> {
 
 #[derive(Default)]
 struct BackendProcess {
-    child: Option<Child>,
+    child: Option<BackendChild>,
     readers: Vec<thread::JoinHandle<()>>,
     failure: Option<String>,
     port: u16,
     token: String,
     restart: bool,
     stopping: bool,
+}
+
+struct BackendChild {
+    child: Child,
+    #[cfg(windows)]
+    job: windows_backend::JobObject,
 }
 
 impl BackendProcess {
@@ -350,7 +353,6 @@ struct BackendState {
 struct DesktopLifecycle {
     intents: AtomicU8,
     finishing: AtomicBool,
-    allow_exit: AtomicBool,
 }
 
 fn notify_desktop(window: &tauri::WebviewWindow, flags: u8) {
@@ -450,25 +452,20 @@ async fn desktop_read_busy(app: tauri::AppHandle) -> Option<bool> {
 }
 
 #[tauri::command]
-async fn desktop_finish(app: tauri::AppHandle, update: bool, force: bool) -> Result<bool, String> {
+async fn desktop_finish(app: tauri::AppHandle, force: bool) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let lifecycle = app.state::<DesktopLifecycle>();
         if lifecycle.finishing.swap(true, Ordering::AcqRel) {
             return Ok(false);
         }
         let result = (|| {
-            let package = update
-                .then(|| app.state::<update::Updates>().checked_package())
-                .transpose()?;
+            let package = app.state::<update::Updates>().checked_package()?;
             let backend = app.state::<BackendState>();
             if !force && desktop_backend_busy(&backend) != Some(false) {
                 return Ok(false);
             }
-            if let Some(package) = package {
-                package.launch()?;
-            }
+            package.launch()?;
             kill_backend(&backend);
-            lifecycle.allow_exit.store(true, Ordering::Release);
             app.exit(0);
             Ok(true)
         })();
@@ -478,7 +475,7 @@ async fn desktop_finish(app: tauri::AppHandle, update: bool, force: bool) -> Res
         result
     })
     .await
-    .map_err(|_| "听墨暂时无法关闭。".to_string())?
+    .map_err(|_| "暂时无法安装更新。".to_string())?
 }
 
 #[tauri::command]
@@ -498,36 +495,24 @@ async fn restart_desktop_backend(state: tauri::State<'_, BackendState>) -> Resul
 }
 
 #[tauri::command]
-async fn desktop_pick_video(folder: bool) -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || pick_path(folder))
+async fn desktop_pick_video(
+    _window: tauri::WebviewWindow,
+    folder: bool,
+) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    let picker = {
+        let owner = _window.hwnd().map_err(|err| err.to_string())?.0 as usize;
+        move || windows_picker::pick_path(folder, owner as *mut std::ffi::c_void)
+    };
+    #[cfg(not(windows))]
+    let picker = move || pick_path(folder);
+    tauri::async_runtime::spawn_blocking(picker)
         .await
         .map_err(|err| err.to_string())?
 }
 
+#[cfg(not(windows))]
 fn pick_path(folder: bool) -> Result<Option<String>, String> {
-    #[cfg(windows)]
-    let output = {
-        let powershell = windows_system32().join("WindowsPowerShell/v1.0/powershell.exe");
-        let dialog = if folder {
-            "FolderBrowserDialog"
-        } else {
-            "OpenFileDialog"
-        };
-        let property = if folder { "SelectedPath" } else { "FileName" };
-        let script = format!(
-            "$ErrorActionPreference = 'Stop';
-             Add-Type -AssemblyName System.Windows.Forms;
-             [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);
-             $d = New-Object System.Windows.Forms.{dialog};
-             $owner = New-Object System.Windows.Forms.Form; $owner.TopMost = $true;
-             try {{ if ($d.ShowDialog($owner) -eq 'OK') {{ [Console]::Write($d.{property}) }} }}
-             finally {{ $d.Dispose(); $owner.Dispose() }}"
-        );
-        Command::new(powershell)
-            .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", &script])
-            .creation_flags(0x08000000)
-            .output()
-    };
     #[cfg(target_os = "macos")]
     let output = {
         let choice = if folder {
@@ -542,7 +527,7 @@ fn pick_path(folder: bool) -> Result<Option<String>, String> {
             .args(["-e", &script])
             .output()
     };
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(target_os = "macos"))]
     let output = {
         let mut command = Command::new("zenity");
         command.arg("--file-selection");
@@ -553,16 +538,191 @@ fn pick_path(folder: bool) -> Result<Option<String>, String> {
     };
     let output = output.map_err(|_| "无法打开系统选择窗口".to_string())?;
     if !output.status.success() {
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(not(target_os = "macos"))]
         if output.status.code() == Some(1) {
             return Ok(None);
         }
         return Err("无法打开系统选择窗口".into());
     }
     let path = String::from_utf8(output.stdout).map_err(|_| "无法读取所选路径".to_string())?;
-    #[cfg(not(windows))]
     let path = path.strip_suffix('\n').unwrap_or(&path).to_owned();
     Ok((!path.is_empty()).then_some(path))
+}
+
+#[cfg(windows)]
+mod windows_picker {
+    use std::{
+        ffi::c_void,
+        ptr::{null, null_mut, NonNull},
+        slice,
+    };
+
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
+    const CLSCTX_INPROC_SERVER: u32 = 0x1;
+    const FOS_NOCHANGEDIR: u32 = 0x8;
+    const FOS_PICKFOLDERS: u32 = 0x20;
+    const FOS_FORCEFILESYSTEM: u32 = 0x40;
+    const SIGDN_FILESYSPATH: u32 = 0x8005_8000;
+    const HRESULT_CANCELLED: i32 = 0x8007_04c7u32 as i32;
+
+    #[repr(C)]
+    struct Guid(u32, u16, u16, [u8; 8]);
+
+    const CLSID_FILE_OPEN_DIALOG: Guid = Guid(
+        0xdc1c5a9c,
+        0xe88a,
+        0x4dde,
+        [0xa5, 0xa1, 0x60, 0xf8, 0x2a, 0x20, 0xae, 0xf7],
+    );
+    const IID_IFILE_OPEN_DIALOG: Guid = Guid(
+        0xd57c7288,
+        0xd4ad,
+        0x4768,
+        [0xbe, 0x02, 0x9d, 0x96, 0x95, 0x32, 0xd9, 0x60],
+    );
+
+    #[repr(C)]
+    struct UnknownVtable {
+        _query_interface: usize,
+        _add_ref: usize,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+    }
+
+    // IFileOpenDialog 继承 IFileDialog。只声明会调用的方法，保留其余方法的槽位。
+    #[repr(C)]
+    struct FileDialogVtable {
+        _unknown: UnknownVtable,
+        show: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32,
+        _set_file_types_through_unadvise: [usize; 5],
+        set_options: unsafe extern "system" fn(*mut c_void, u32) -> i32,
+        get_options: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32,
+        _set_default_folder_through_set_file_name_label: [usize; 9],
+        get_result: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32,
+    }
+
+    #[repr(C)]
+    struct ShellItemVtable {
+        _unknown: UnknownVtable,
+        _bind_to_handler: usize,
+        _get_parent: usize,
+        get_display_name: unsafe extern "system" fn(*mut c_void, u32, *mut *mut u16) -> i32,
+    }
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(reserved: *const c_void, flags: u32) -> i32;
+        fn CoUninitialize();
+        fn CoCreateInstance(
+            class: *const Guid,
+            outer: *mut c_void,
+            context: u32,
+            interface: *const Guid,
+            result: *mut *mut c_void,
+        ) -> i32;
+        fn CoTaskMemFree(memory: *mut c_void);
+    }
+
+    struct ComApartment;
+
+    impl Drop for ComApartment {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    struct ComPointer(NonNull<c_void>);
+
+    impl ComPointer {
+        // COM 接口指针的第一个地址指向方法表。调用方必须使用该接口对应的方法表类型。
+        unsafe fn vtable<T>(&self) -> &T {
+            unsafe { &**self.0.as_ptr().cast::<*const T>() }
+        }
+    }
+
+    impl Drop for ComPointer {
+        fn drop(&mut self) {
+            unsafe { (self.vtable::<UnknownVtable>().release)(self.0.as_ptr()) };
+        }
+    }
+
+    fn check_hresult(result: i32, message: &str) -> Result<(), String> {
+        if result < 0 {
+            return Err(format!("{message}（{result:#010x}）"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn pick_path(folder: bool, owner: *mut c_void) -> Result<Option<String>, String> {
+        const OPEN_ERROR: &str = "无法打开系统选择窗口";
+        const PATH_ERROR: &str = "无法读取所选路径";
+        check_hresult(
+            unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) },
+            OPEN_ERROR,
+        )?;
+        let _apartment = ComApartment;
+
+        let mut dialog = null_mut();
+        check_hresult(
+            unsafe {
+                CoCreateInstance(
+                    &CLSID_FILE_OPEN_DIALOG,
+                    null_mut(),
+                    CLSCTX_INPROC_SERVER,
+                    &IID_IFILE_OPEN_DIALOG,
+                    &mut dialog,
+                )
+            },
+            OPEN_ERROR,
+        )?;
+        let dialog = ComPointer(NonNull::new(dialog).ok_or(OPEN_ERROR)?);
+        let methods = unsafe { dialog.vtable::<FileDialogVtable>() };
+        let raw_dialog = dialog.0.as_ptr();
+        let mut options = 0;
+        check_hresult(
+            unsafe { (methods.get_options)(raw_dialog, &mut options) },
+            OPEN_ERROR,
+        )?;
+        options |= FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR;
+        if folder {
+            options |= FOS_PICKFOLDERS;
+        }
+        check_hresult(
+            unsafe { (methods.set_options)(raw_dialog, options) },
+            OPEN_ERROR,
+        )?;
+        let shown = unsafe { (methods.show)(raw_dialog, owner) };
+        if shown == HRESULT_CANCELLED {
+            return Ok(None);
+        }
+        check_hresult(shown, OPEN_ERROR)?;
+
+        let mut item = null_mut();
+        check_hresult(
+            unsafe { (methods.get_result)(raw_dialog, &mut item) },
+            PATH_ERROR,
+        )?;
+        let item = ComPointer(NonNull::new(item).ok_or(PATH_ERROR)?);
+        let methods = unsafe { item.vtable::<ShellItemVtable>() };
+        let mut path = null_mut();
+        check_hresult(
+            unsafe { (methods.get_display_name)(item.0.as_ptr(), SIGDN_FILESYSPATH, &mut path) },
+            PATH_ERROR,
+        )?;
+        if path.is_null() {
+            return Err(PATH_ERROR.into());
+        }
+        // GetDisplayName 返回系统分配的零结尾 UTF-16 路径，转完即还给系统。
+        let mut length = 0;
+        unsafe {
+            while *path.add(length) != 0 {
+                length += 1;
+            }
+            let result = String::from_utf16(slice::from_raw_parts(path, length));
+            CoTaskMemFree(path.cast());
+            result.map(Some).map_err(|_| PATH_ERROR.into())
+        }
+    }
 }
 
 fn prepare_backend(log: &StartupLog) -> io::Result<(u16, String)> {
@@ -579,7 +739,7 @@ fn project_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn spawn_backend(resource_dir: Option<&Path>, port: u16, token: &str) -> std::io::Result<Child> {
+fn spawn_backend(resource_dir: Option<&Path>, port: u16, token: &str) -> io::Result<BackendChild> {
     let name = if cfg!(windows) {
         "tingmo-backend.exe"
     } else {
@@ -627,8 +787,10 @@ fn spawn_backend(resource_dir: Option<&Path>, port: u16, token: &str) -> std::io
         command.process_group(0);
     }
     #[cfg(windows)]
-    command.creation_flags(0x08000000);
-    command.spawn().map_err(|err| {
+    let result = windows_backend::spawn(&mut command);
+    #[cfg(not(windows))]
+    let result = command.spawn().map(|child| BackendChild { child });
+    result.map_err(|err| {
         io::Error::new(
             err.kind(),
             format!("{}: {err}", command.get_program().to_string_lossy()),
@@ -637,10 +799,16 @@ fn spawn_backend(resource_dir: Option<&Path>, port: u16, token: &str) -> std::io
 }
 
 fn stop_child(process: &mut BackendProcess, log: &StartupLog) {
-    let guard = &mut process.child;
-    if let Some(mut child) = guard.take() {
-        terminate_backend(&mut child);
-        match child.wait() {
+    if let Some(mut backend) = process.child.take() {
+        #[cfg(windows)]
+        if let Err(err) = backend.job.terminate() {
+            log.event(&format!("结束后台进程组失败，关闭进程组句柄：{err}"));
+            drop(backend.job); // 最后一个句柄关闭时，Windows 也会终止作业中的全部进程。
+            let _ = backend.child.kill();
+        }
+        #[cfg(not(windows))]
+        terminate_backend(&mut backend.child);
+        match backend.child.wait() {
             Ok(status) => log.event(&format!("后台停止：{status}")),
             Err(err) => log.event(&format!("等待后台停止失败：{err}")),
         }
@@ -678,20 +846,208 @@ fn terminate_backend(child: &mut Child) {
     }
 }
 
-#[cfg(windows)]
-fn terminate_backend(child: &mut Child) {
-    let status = Command::new(windows_system32().join("taskkill.exe"))
-        .args(["/PID", &child.id().to_string(), "/T", "/F"])
-        .creation_flags(0x08000000)
-        .status();
-    if !status.is_ok_and(|result| result.success()) {
-        let _ = child.kill();
-    }
-}
-
 #[cfg(not(any(unix, windows)))]
 fn terminate_backend(child: &mut Child) {
     let _ = child.kill();
+}
+
+#[cfg(windows)]
+mod windows_backend {
+    use super::{io, thread, BackendChild, Child, Command, Duration};
+    use std::{
+        ffi::c_void,
+        mem::size_of,
+        os::windows::{
+            io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle},
+            process::CommandExt,
+        },
+        ptr::{null, null_mut},
+    };
+
+    const CREATE_SUSPENDED: u32 = 0x0000_0004;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+    const JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION: i32 = 1;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
+    const TH32CS_SNAPTHREAD: u32 = 0x0000_0004;
+    const THREAD_SUSPEND_RESUME: u32 = 0x0000_0002;
+    const INVALID_HANDLE_VALUE: RawHandle = -1_isize as RawHandle;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct BasicLimits {
+        _process_time_limit: i64,
+        _job_time_limit: i64,
+        limit_flags: u32,
+        _min_working_set_size: usize,
+        _max_working_set_size: usize,
+        _active_process_limit: u32,
+        _affinity: usize,
+        _priority_class: u32,
+        _scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct ExtendedLimits {
+        basic: BasicLimits,
+        _io_counters: [u64; 6],
+        _process_memory_limit: usize,
+        _job_memory_limit: usize,
+        _peak_process_memory_used: usize,
+        _peak_job_memory_used: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct BasicAccounting {
+        _times: [i64; 4],
+        _total_page_fault_count: u32,
+        _total_processes: u32,
+        active_processes: u32,
+        _total_terminated_processes: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct ThreadEntry {
+        size: u32,
+        _usage: u32,
+        thread_id: u32,
+        owner_process_id: u32,
+        _base_priority: i32,
+        _delta_priority: i32,
+        _flags: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> RawHandle;
+        fn SetInformationJobObject(
+            job: RawHandle,
+            class: i32,
+            info: *const c_void,
+            size: u32,
+        ) -> i32;
+        fn QueryInformationJobObject(
+            job: RawHandle,
+            class: i32,
+            info: *mut c_void,
+            size: u32,
+            written: *mut u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(job: RawHandle, process: RawHandle) -> i32;
+        fn TerminateJobObject(job: RawHandle, exit_code: u32) -> i32;
+        fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> RawHandle;
+        fn Thread32First(snapshot: RawHandle, entry: *mut ThreadEntry) -> i32;
+        fn Thread32Next(snapshot: RawHandle, entry: *mut ThreadEntry) -> i32;
+        fn OpenThread(access: u32, inherit: i32, thread_id: u32) -> RawHandle;
+        fn ResumeThread(thread: RawHandle) -> u32;
+    }
+
+    fn check_call(result: i32) -> io::Result<()> {
+        if result == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub(super) struct JobObject(OwnedHandle);
+
+    impl JobObject {
+        fn new() -> io::Result<Self> {
+            // 无名称、不可继承：只有听墨持有控制句柄。
+            let handle = unsafe { CreateJobObjectW(null(), null()) };
+            if handle.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let job = Self(unsafe { OwnedHandle::from_raw_handle(handle) });
+            let mut limits = ExtendedLimits::default();
+            limits.basic.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            check_call(unsafe {
+                SetInformationJobObject(
+                    handle,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                    (&limits as *const ExtendedLimits).cast(),
+                    size_of::<ExtendedLimits>() as u32,
+                )
+            })?;
+            Ok(job)
+        }
+
+        pub(super) fn active_processes(&self) -> io::Result<u32> {
+            let mut accounting = BasicAccounting::default();
+            check_call(unsafe {
+                QueryInformationJobObject(
+                    self.0.as_raw_handle(),
+                    JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
+                    (&mut accounting as *mut BasicAccounting).cast(),
+                    size_of::<BasicAccounting>() as u32,
+                    null_mut(),
+                )
+            })?;
+            Ok(accounting.active_processes)
+        }
+
+        pub(super) fn terminate(&self) -> io::Result<()> {
+            check_call(unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) })?;
+            // 等所有后代退出，再释放桌面实例锁，避免重开时旧后台仍占用文件。
+            while self.active_processes()? != 0 {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Ok(())
+        }
+    }
+
+    fn resume_initial_thread(child: &Child) -> io::Result<()> {
+        // Command 没有稳定接口可取初始线程句柄。挂起进程此时只有初始线程。
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+        let entry_size = size_of::<ThreadEntry>() as u32;
+        let mut entry = ThreadEntry {
+            size: entry_size,
+            ..ThreadEntry::default()
+        };
+        check_call(unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) })?;
+        while entry.owner_process_id != child.id() {
+            entry.size = entry_size;
+            check_call(unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) })?;
+        }
+        let handle = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.thread_id) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+        match unsafe { ResumeThread(handle.as_raw_handle()) } {
+            1 => Ok(()),
+            u32::MAX => Err(io::Error::last_os_error()),
+            count => Err(io::Error::other(format!(
+                "后台初始线程挂起计数异常：{count}"
+            ))),
+        }
+    }
+
+    pub(super) fn spawn(command: &mut Command) -> io::Result<BackendChild> {
+        let job = JobObject::new()?;
+        let mut child = command
+            .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
+            .spawn()?;
+        // 先加入作业再放行，防止后台在被纳管前就启动 Python 或 FFmpeg。
+        let started = check_call(unsafe {
+            AssignProcessToJobObject(job.0.as_raw_handle(), child.as_raw_handle())
+        })
+        .and_then(|()| resume_initial_thread(&child));
+        if let Err(error) = started {
+            drop(job);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        Ok(BackendChild { child, job })
+    }
 }
 
 fn launch_backend(state: BackendState, resources: Option<PathBuf>) {
@@ -718,19 +1074,19 @@ fn launch_backend(state: BackendState, resources: Option<PathBuf>) {
                         Ok((child, port, token))
                     });
                     match child {
-                        Ok((mut child, port, token)) => {
+                        Ok((mut backend, port, token)) => {
                             process.port = port;
                             process.token = token;
                             state
                                 .log
-                                .event(&format!("后台进程已创建，PID {}", child.id()));
-                            if let Some(stdout) = child.stdout.take() {
+                                .event(&format!("后台进程已创建，PID {}", backend.child.id()));
+                            if let Some(stdout) = backend.child.stdout.take() {
                                 process.readers.push(state.log.capture(stdout));
                             }
-                            if let Some(stderr) = child.stderr.take() {
+                            if let Some(stderr) = backend.child.stderr.take() {
                                 process.readers.push(state.log.capture(stderr));
                             }
-                            process.child = Some(child);
+                            process.child = Some(backend);
                         }
                         Err(err) => {
                             let reason = format!("无法启动后台进程：{err}");
@@ -739,8 +1095,8 @@ fn launch_backend(state: BackendState, resources: Option<PathBuf>) {
                         }
                     }
                 }
-                if let Some(child) = process.child.as_mut() {
-                    let failure = match child.try_wait() {
+                if let Some(backend) = process.child.as_mut() {
+                    let failure = match backend.child.try_wait() {
                         Ok(Some(status)) => Some(format!("后台已退出：{status}")),
                         Ok(None) => None,
                         Err(err) => Some(format!("读取后台进程状态失败：{err}")),
@@ -885,36 +1241,10 @@ fn main() {
             launch_backend(state, app.path().resource_dir().ok());
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if !window
-                    .state::<DesktopLifecycle>()
-                    .allow_exit
-                    .load(Ordering::Acquire)
-                {
-                    api.prevent_close();
-                    if let Some(webview) = window.get_webview_window("main") {
-                        notify_desktop(&webview, INTENT_CLOSE);
-                    }
-                }
-            }
-        })
         .build(desktop_context())
         .expect("听墨桌面窗口初始化失败");
 
     app.run(move |handle, event| match event {
-        tauri::RunEvent::ExitRequested { api, .. } => {
-            if !handle
-                .state::<DesktopLifecycle>()
-                .allow_exit
-                .load(Ordering::Acquire)
-            {
-                api.prevent_exit();
-                if let Some(window) = handle.get_webview_window("main") {
-                    notify_desktop(&window, INTENT_CLOSE);
-                }
-            }
-        }
         tauri::RunEvent::Exit => {
             kill_backend(&handle.state::<BackendState>());
             // Tauri 在退出事件后直接结束进程，不能只靠析构。
@@ -933,6 +1263,94 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_picker_and_close_are_native() {
+        let source = include_str!("main.rs");
+        let picker = source
+            .split("async fn desktop_pick_video")
+            .nth(1)
+            .unwrap()
+            .split("fn prepare_backend")
+            .next()
+            .unwrap();
+        assert!(
+            !picker.contains("powershell.exe"),
+            "选片仍启动了 PowerShell"
+        );
+        assert!(picker.contains("windows_picker::pick_path(folder, owner"));
+        assert!(picker.contains("IID_IFILE_OPEN_DIALOG") && picker.contains("FOS_PICKFOLDERS"));
+        assert!(picker.contains("String::from_utf16") && picker.contains("HRESULT_CANCELLED"));
+        let event_loop = source
+            .split("    let app = tauri::Builder::default()")
+            .nth(1)
+            .unwrap()
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        assert!(
+            !event_loop.contains("INTENT_CLOSE"),
+            "普通关窗仍交给网页确认"
+        );
+        assert!(!event_loop.contains("prevent_close") && !event_loop.contains("prevent_exit"));
+        assert!(event_loop.contains("tauri::RunEvent::Exit =>"));
+        assert!(event_loop.contains("kill_backend(&handle.state::<BackendState>())"));
+    }
+
+    #[cfg(windows)]
+    const WINDOWS_BACKEND_TEST_ROLE: &str = "TINGMO_TEST_WINDOWS_BACKEND_ROLE";
+
+    #[cfg(windows)]
+    fn backend_fixture_command(role: &str) -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "tests::windows_backend_process_fixture"]);
+        command.env(WINDOWS_BACKEND_TEST_ROLE, role);
+        command
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_backend_process_fixture() {
+        match std::env::var(WINDOWS_BACKEND_TEST_ROLE).as_deref() {
+            Ok("root") => assert!(backend_fixture_command("middle")
+                .status()
+                .unwrap()
+                .success()),
+            Ok("middle") => {
+                // 与父进程独立退出的 FFmpeg 一样，后代会继续运行。
+                let _leaf = backend_fixture_command("leaf").spawn().unwrap();
+            }
+            Ok("leaf") => thread::sleep(Duration::from_secs(60)),
+            _ => {}
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_backend_shutdown_reaps_grandchild_after_root_exit() {
+        let mut command = backend_fixture_command("root");
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut backend = windows_backend::spawn(&mut command).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = backend.child.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            assert!(Instant::now() < deadline, "测试后台未能正常退出");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            backend.job.active_processes().unwrap(),
+            1,
+            "孙进程应仍在作业中"
+        );
+        backend.job.terminate().unwrap();
+        assert_eq!(backend.job.active_processes().unwrap(), 0);
+    }
 
     #[test]
     fn restart_immediately_forgets_the_previous_backend_session() {

@@ -389,10 +389,13 @@ resumeInterruptedJob('J',element()).then(()=>console.log(JSON.stringify({fetched
     assert "apiKeys" not in data["fetched"][0]["body"], "设置未就绪时不带 Key，后台沿用任务自己的 Key"
 
 
-# ── 终审增量 P517：中断卡不显示运行时的「删除任务」按钮；× 先确认再删 ────
+# ── 中断卡沿用右下角删除入口，恢复时退出中断状态 ────
 
-def test_interrupted_card_hides_the_stop_button():
-    assert ".job-card-interrupted .job-card-stop{display:none}" in HTML
+def test_interrupted_card_uses_the_bottom_delete_button():
+    result = _run_node(_STUB + _function_source("renderInterruptedCard").replace(
+        "function renderInterruptedCard", "function realRender",
+    ) + "realRender('J');console.log(JSON.stringify($('stop-J').textContent));")
+    assert result == "删除任务"
 
 
 def test_interrupted_card_is_marked_and_connecting_to_a_live_job_unmarks_it():

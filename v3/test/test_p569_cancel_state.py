@@ -293,7 +293,7 @@ def test_continue_exception_after_cancel_hands_top_to_remaining_task():
 
 
 @pytest.mark.parametrize("status", ["interrupted", "cancelled"])
-def test_terminal_notification_before_delete_keeps_solo_resume_unlocked(status):
+def test_terminal_notification_before_delete_still_locks_the_resumed_job(status):
     result = run_page_functions(r"""
 (async()=>{
   addJobCard('current','当前视频.mp4');ids=['current','old'];nodes['card-old']=restoredInterrupted('card-old');
@@ -307,8 +307,8 @@ def test_terminal_notification_before_delete_keeps_solo_resume_unlocked(status):
     top:nodes.vbSub.videoChoice.jobId,buttonDisabled:sbtn.disabled}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """.replace("STATUS", json.dumps(status)))
-    assert result == {"scene": "processing", "locked": False, "remaining": ["old"],
-                      "top": "old", "buttonDisabled": False}
+    assert result == {"scene": "processing", "locked": True, "remaining": ["old"],
+                      "top": "old", "buttonDisabled": True}
 
 
 @pytest.mark.parametrize("status", ["done", "partial"])
@@ -498,7 +498,7 @@ def test_terminal_top_stays_visible_and_unlocks_after_last_other_task_is_cancell
                       "top": "terminal", "name": "已停止.mp4", "terminalCard": True}
 
 
-def test_continue_after_interrupted_notification_and_failed_cancel_keeps_native_unlock():
+def test_continue_after_interrupted_notification_and_failed_cancel_locks_the_resumed_job():
     result = run_page_functions(r"""
 (async()=>{
   addJobCard('current','当前视频.mp4');ids=['current','old'];nodes['card-old']=restoredInterrupted('card-old');
@@ -514,11 +514,11 @@ def test_continue_after_interrupted_notification_and_failed_cancel_keeps_native_
     top:nodes.vbSub.videoChoice.jobId,buttonDisabled:sbtn.disabled}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
-    assert result == {"scene": "processing", "locked": False, "remaining": ["old"],
-                      "top": "old", "buttonDisabled": False}
+    assert result == {"scene": "processing", "locked": True, "remaining": ["old"],
+                      "top": "old", "buttonDisabled": True}
 
 
-def test_continue_old_card_after_completed_cancel_keeps_native_unlock():
+def test_continue_old_card_after_completed_cancel_locks_the_resumed_job():
     result = run_page_functions(r"""
 (async()=>{
   reconnectJobs();await new Promise(resolve=>setImmediate(resolve));
@@ -531,11 +531,11 @@ def test_continue_old_card_after_completed_cancel_keeps_native_unlock():
     remaining:Object.keys(activeJobs),buttonDisabled:sbtn.disabled}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
-    assert result == {"scene": "processing", "locked": False, "top": "old",
-                      "remaining": ["old"], "buttonDisabled": False}
+    assert result == {"scene": "processing", "locked": True, "top": "old",
+                      "remaining": ["old"], "buttonDisabled": True}
 
 
-def test_continue_old_card_after_cancel_allows_drop_without_removing_running_card():
+def test_continue_old_card_after_cancel_blocks_drop_without_removing_running_card():
     result = run_page_functions(r"""
 (async()=>{
   reconnectJobs();await new Promise(resolve=>setImmediate(resolve));
@@ -547,8 +547,8 @@ def test_continue_old_card_after_cancel_allows_drop_without_removing_running_car
     oldRunning:!!activeJobs.old,oldCard:!!nodes['card-old'],name:nodes.vbName.textContent}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
-    assert result == {"scene": "selected", "locked": False, "top": None,
-                      "oldRunning": True, "oldCard": True, "name": "新视频.mp4"}
+    assert result == {"scene": "processing", "locked": True, "top": "old",
+                      "oldRunning": True, "oldCard": True, "name": "旧视频.mp4"}
 
 
 @pytest.mark.parametrize("status", ["done", "partial"])
@@ -603,8 +603,8 @@ def test_cancel_starts_before_continue_and_notification_arrives_first():
     remaining:Object.keys(activeJobs),buttonDisabled:sbtn.disabled}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
-    assert result == {"scene": "processing", "locked": False, "top": "old",
-                      "remaining": ["old"], "buttonDisabled": False}
+    assert result == {"scene": "processing", "locked": True, "top": "old",
+                      "remaining": ["old"], "buttonDisabled": True}
 
 
 @pytest.mark.parametrize("entry", ["recheck", "resume"])
@@ -754,11 +754,11 @@ def test_slow_restoration_of_another_partial_card_does_not_add_a_stuck_lock():
     partialCard:!!nodes['card-partial'],top:nodes.vbSub.videoChoice.jobId}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
-    assert result == {"lockedWhileRestoring": False, "locked": False, "remaining": ["partial"],
+    assert result == {"lockedWhileRestoring": True, "locked": False, "remaining": ["partial"],
                       "partialCard": True, "top": "old"}
 
 
-def test_other_terminal_task_waiting_for_details_does_not_cause_new_lock():
+def test_terminal_task_waiting_for_details_does_not_prevent_locking_the_resumed_job():
     result = run_page_functions(r"""
 (async()=>{
   addJobCard('partial','部分完成.mp4');activeJobs.partial.terminal=true;
@@ -769,12 +769,12 @@ def test_other_terminal_task_waiting_for_details_does_not_cause_new_lock():
     remaining:Object.keys(activeJobs)}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
-    assert result == {"locked": False, "top": "old", "remaining": ["partial", "old"]}
+    assert result == {"locked": True, "top": "old", "remaining": ["partial", "old"]}
 
 
 @pytest.mark.parametrize("cancel_first", [True, False])
 @pytest.mark.parametrize("cancel_success", [True, False])
-def test_interrupted_then_resume_before_cancel_reply_preserves_solo_unlock(cancel_first, cancel_success):
+def test_interrupted_then_resume_before_cancel_reply_keeps_resume_locked(cancel_first, cancel_success):
     result = run_page_functions(r"""
 (async()=>{
   addJobCard('current','当前视频.mp4');ids=['current','old'];nodes['card-old']=restoredInterrupted('card-old');
@@ -793,7 +793,7 @@ def test_interrupted_then_resume_before_cancel_reply_preserves_solo_unlock(cance
     oldCard:!!nodes['card-old'],currentCard:!!nodes['card-current']}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """.replace("CANCEL_FIRST", str(cancel_first).lower()).replace("CANCEL_SUCCESS", str(cancel_success).lower()))
-    assert result == {"lockedBeforeReply": False, "locked": False, "scene": "processing",
+    assert result == {"lockedBeforeReply": True, "locked": True, "scene": "processing",
                       "remaining": ["old"], "top": "old", "oldCard": True,
                       "currentCard": not cancel_success}
 
@@ -814,28 +814,29 @@ MULTIPLE_INTERRUPTED_SCENARIO = r"""
 """
 
 
-def test_cancel_with_two_interrupted_cards_then_continue_preserves_solo_unlock():
+def test_cancel_with_two_interrupted_cards_then_continue_unlocks_after_completion():
     result = run_page_functions(MULTIPLE_INTERRUPTED_SCENARIO)
-    assert result == {"afterCancel": False, "afterResume": False, "afterDone": False, "scene": "done", "top": "old",
+    assert result == {"afterCancel": False, "afterResume": True, "afterDone": False, "scene": "done", "top": "old",
                       "oldCard": True, "otherOldCard": True}
 
 
-def test_interrupted_continue_after_cancel_can_retry_failed_gate_without_extra_lock():
+def test_continue_locks_only_after_a_successful_gate_retry():
     result = run_page_functions(r"""
 (async()=>{
   reconnectJobs();await new Promise(resolve=>setImmediate(resolve));
   addJobCard('current','当前视频.mp4');ids.push('current');
   showVideoBox('当前视频.mp4','处理中','current');await requestCancelCard('current');
   const first=resumeInterruptedJob('old',element('resume1'));gateRelease(null);await first;
+  if(settingsLocked)throw new Error('连接检查失败时不应锁定');
   const second=resumeInterruptedJob('old',element('resume2'));gateRelease({});await second;
   console.log(JSON.stringify({locked:settingsLocked,scene,top:nodes.vbSub.videoChoice.jobId,
     remaining:Object.keys(activeJobs)}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
-    assert result == {"locked": False, "scene": "processing", "top": "old", "remaining": ["old"]}
+    assert result == {"locked": True, "scene": "processing", "top": "old", "remaining": ["old"]}
 
 
-def test_cancel_then_restart_error_card_does_not_add_a_new_lock():
+def test_cancel_then_restart_error_card_locks_the_running_job():
     result = run_page_functions(r"""
 (async()=>{
   nodes['card-error']=element('card-error');nodes['card-error'].classList.add('job-card-error-terminal');
@@ -846,7 +847,7 @@ def test_cancel_then_restart_error_card_does_not_add_a_new_lock():
     remaining:Object.keys(activeJobs)}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
-    assert result == {"locked": False, "scene": "processing", "top": "error", "remaining": ["error"]}
+    assert result == {"locked": True, "scene": "processing", "top": "error", "remaining": ["error"]}
 
 
 @pytest.mark.parametrize("entry", ["recheck", "resume"])
@@ -935,7 +936,7 @@ def test_cancel_older_upload_after_user_clears_new_selection_unlocks():
 
 
 @pytest.mark.parametrize("try_start", [False, True])
-def test_cancel_with_new_selection_then_resume_old_card_keeps_native_unlock(try_start):
+def test_cancel_with_new_selection_then_resume_locks_the_old_card(try_start):
     result = run_page_functions(NEW_SELECTION_DURING_UPLOAD + r"""
 (async()=>{
   await prepareNewSelection();nodes['card-old']=restoredInterrupted('card-old');
@@ -946,10 +947,10 @@ def test_cancel_with_new_selection_then_resume_old_card_keeps_native_unlock(try_
     remaining:Object.keys(activeJobs)}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """.replace("TRY_START", str(try_start).lower()))
-    assert result == {"scene": "processing", "locked": False, "top": "old", "remaining": ["old"]}
+    assert result == {"scene": "processing", "locked": True, "top": "old", "remaining": ["old"]}
 
 
-def test_cancel_after_new_selection_was_cleared_then_resume_old_card_keeps_native_unlock():
+def test_cancel_after_selection_was_cleared_then_resume_locks_the_old_card():
     result = run_page_functions(NEW_SELECTION_DURING_UPLOAD + r"""
 (async()=>{
   await prepareNewSelection();nodes['card-old']=restoredInterrupted('card-old');let reply;
@@ -962,11 +963,11 @@ def test_cancel_after_new_selection_was_cleared_then_resume_old_card_keeps_nativ
     afterCancel,remaining:Object.keys(activeJobs)}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
-    assert result == {"scene": "processing", "locked": False, "top": "old",
+    assert result == {"scene": "processing", "locked": True, "top": "old",
                       "afterCancel": False, "remaining": ["old"]}
 
 
-def test_cancel_during_new_detection_failure_then_resume_old_card_keeps_native_unlock():
+def test_cancel_during_new_detection_failure_then_resume_locks_the_old_card():
     result = run_page_functions(NEW_SELECTION_DURING_UPLOAD + r"""
 (async()=>{
   await prepareNewSelection();nodes['card-old']=restoredInterrupted('card-old');
@@ -976,7 +977,7 @@ def test_cancel_during_new_detection_failure_then_resume_old_card_keeps_native_u
     remaining:Object.keys(activeJobs)}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
-    assert result == {"scene": "processing", "locked": False, "top": "old", "remaining": ["old"]}
+    assert result == {"scene": "processing", "locked": True, "top": "old", "remaining": ["old"]}
 
 
 def test_new_submission_after_cancel_starts_new_video():
@@ -1015,7 +1016,7 @@ def test_direct_terminal_does_not_hide_new_upload_still_waiting(status, upload_s
                       "scene": "selected", "newCard": upload_success, "oldCard": True}
 
 
-def test_new_task_finishes_after_cancel_then_resume_old_card_keeps_native_unlock():
+def test_new_task_finishes_after_cancel_then_resume_locks_the_old_card():
     result = run_page_functions(NEW_SELECTION_DURING_UPLOAD + r"""
 (async()=>{
   ids=['old'];reconnectJobs();await new Promise(resolve=>setImmediate(resolve));
@@ -1031,10 +1032,10 @@ def test_new_task_finishes_after_cancel_then_resume_old_card_keeps_native_unlock
     remaining:Object.keys(activeJobs)}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
-    assert result == {"scene": "processing", "locked": False, "top": "old", "remaining": ["old"]}
+    assert result == {"scene": "processing", "locked": True, "top": "old", "remaining": ["old"]}
 
 
-def test_new_task_finishes_without_cancel_then_resume_old_card_keeps_native_unlock():
+def test_new_task_finishes_without_cancel_then_resume_locks_the_old_card():
     result = run_page_functions(r"""
 (async()=>{
   ids=['old'];reconnectJobs();await new Promise(resolve=>setImmediate(resolve));
@@ -1050,7 +1051,7 @@ def test_new_task_finishes_without_cancel_then_resume_old_card_keeps_native_unlo
     remaining:Object.keys(activeJobs)}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
-    assert result == {"scene": "processing", "locked": False, "top": "old", "remaining": ["old"]}
+    assert result == {"scene": "processing", "locked": True, "top": "old", "remaining": ["old"]}
 
 
 @pytest.mark.parametrize("status", ["done", "partial"])
@@ -1079,20 +1080,25 @@ def test_direct_terminal_after_other_task_done_keeps_later_selection(status):
                       "name": "后来选的视频.mp4", "updatedCard": True}
 
 
-def test_running_restored_task_preserves_existing_drop_behavior():
+def test_restored_task_blocks_drop_until_it_finishes_and_then_accepts_a_new_file():
     result = run_page_functions(r"""
 (async()=>{
   ids=['old'];reconnectJobs();await new Promise(resolve=>setImmediate(resolve));
   if(!nodes['card-old'])throw new Error('没有恢复旧中断卡');
   settingsLocked=false;scene='first';
   const resume=resumeInterruptedJob('old',element('resume'));gateRelease({});await resume;
-  _vb.listeners.drop({preventDefault(){},dataTransfer:{files:[{name:'新视频.mp4',size:1048576}]}});
+  const dropNew=()=>_vb.listeners.drop({preventDefault(){},dataTransfer:{files:[{name:'新视频.mp4',size:1048576}]}});
+  dropNew();
+  if(!settingsLocked||scene!=='processing'||nodes.vbSub.videoChoice.jobId!=='old')
+    throw new Error('还在处理时不应换片');
+  applyTaskState('old',{status:'done',revision:1,result:{},actions:{}});
+  dropNew();
   console.log(JSON.stringify({scene,locked:settingsLocked,top:nodes.vbSub.videoChoice.jobId,
     remaining:Object.keys(activeJobs),name:nodes.vbName.textContent}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
     assert result == {"scene": "selected", "locked": False, "top": None,
-                      "remaining": ["old"], "name": "新视频.mp4"}
+                      "remaining": [], "name": "新视频.mp4"}
 
 
 def test_cancel_older_upload_preserves_new_start_until_its_gate_fails():
@@ -1237,7 +1243,7 @@ def test_cancel_older_task_keeps_new_link_or_local_path_and_unlocks(entry):
                       "buttonDisabled": False}
 
 
-def test_cancel_with_new_link_then_blur_and_resume_old_card_keeps_native_unlock():
+def test_cancel_with_new_link_then_blur_and_resume_locks_the_old_card():
     result = run_page_functions(NEW_SELECTION_DURING_UPLOAD + r"""
 (async()=>{
   ids=['old'];reconnectJobs();await new Promise(resolve=>setImmediate(resolve));
@@ -1253,11 +1259,11 @@ def test_cancel_with_new_link_then_blur_and_resume_old_card_keeps_native_unlock(
     remaining:Object.keys(activeJobs)}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
-    assert result == {"scene": "processing", "locked": False, "top": "old", "remaining": ["old"]}
+    assert result == {"scene": "processing", "locked": True, "top": "old", "remaining": ["old"]}
 
 
 @pytest.mark.parametrize("entry", ["file", "url", "local"])
-def test_select_new_input_after_cancel_then_resume_old_card_keeps_native_unlock(entry):
+def test_select_new_input_after_cancel_then_resume_locks_the_old_card(entry):
     result = run_page_functions(r"""
 (async()=>{
   ids=['old'];reconnectJobs();await new Promise(resolve=>setImmediate(resolve));
@@ -1274,7 +1280,7 @@ def test_select_new_input_after_cancel_then_resume_old_card_keeps_native_unlock(
     remaining:Object.keys(activeJobs)}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """.replace("ENTRY", json.dumps(entry)))
-    assert result == {"scene": "processing", "locked": False, "top": "old", "remaining": ["old"]}
+    assert result == {"scene": "processing", "locked": True, "top": "old", "remaining": ["old"]}
 
 
 def test_select_new_file_after_cancel_then_find_old_task_finished_shows_result():
@@ -1315,7 +1321,7 @@ def test_two_restored_interrupted_cards_during_cancel_continue_overlap(cancel_fi
     cancelledCard:!!nodes['card-current']}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """.replace("CANCEL_FIRST", str(cancel_first).lower()).replace("REPLY_FIRST", str(reply_first).lower()).replace("CANCEL_SUCCESS", str(cancel_success).lower()))
-    assert result == {"scene": "processing", "locked": False, "top": "old", "remaining": ["old"],
+    assert result == {"scene": "processing", "locked": True, "top": "old", "remaining": ["old"],
                       "oldCard": True, "otherCard": True, "cancelledCard": not cancel_success}
 
 

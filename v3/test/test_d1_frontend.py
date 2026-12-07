@@ -77,9 +77,9 @@ def _reason(kind):
 
 def test_gate_reason_texts():
     assert _reason("connection") == "暂时连不上翻译平台，请检查网络后重试"
-    assert _reason("auth") == "平台未接受这把密钥，请检查后再试"
+    assert _reason("auth") == "API Key 不对或已过期"
     assert _reason("insufficient_balance") == "余额不足，请先充值"
-    assert _reason("no_key") == "请先填写翻译密钥"
+    assert _reason("no_key") == "请先填写 API Key"
     assert _reason("anything-else") == "检测失败，请稍后重新检测"
 
 
@@ -90,7 +90,7 @@ def _model_hint(platform, error):
 
 
 def test_model_fetch_hints():
-    assert "平台未接受这把密钥" in _model_hint("deepseek", "http_401")
+    assert "API Key 不对或已过期" in _model_hint("deepseek", "http_401")
     assert "权限" in _model_hint("gpt", "http_403")
     assert "手动" in _model_hint("deepseek", "fetch_failed")
     assert "手动" in _model_hint("custom", "")

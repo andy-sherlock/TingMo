@@ -393,9 +393,10 @@ const state={status:'error',phase:'download',display_message:'音频下载失败
   actions:{resume_action:'download'}};
 const activeJobs={job:{lastState:{revision:1},filename:'clip'}};
 const classes=new Set();
-const buttons=[],close={disabled:false};
+const buttons=[],deleteButton={disabled:false};
 const elements={
-  'card-job':{classList:{add:c=>classes.add(c)},querySelector:()=>close},
+  'card-job':{classList:{add:c=>classes.add(c)}},
+  'stop-job':deleteButton,
   'step-job':{style:{}},
   'pct-job':{textContent:'99%'},
   'err-job':{classList:{add:()=>{}},appendChild:b=>buttons.push(b)},
@@ -407,20 +408,20 @@ const showTranscriptionShortfall=()=>{},checkAllDone=()=>{},terminalJobReason=()
 let removed=[];
 let clicked;
 const removeActiveJobId=id=>removed.push(id);
-const resumeInterruptedJob=async(id,button)=>{clicked={id,label:button.textContent,closeDisabled:close.disabled}};
+const resumeInterruptedJob=async(id,button)=>{clicked={id,label:button.textContent,deleteDisabled:deleteButton.disabled}};
 applyTaskState('job',state);
 buttons.find(b=>b.textContent==='重试下载音频').onclick().then(()=>console.log(JSON.stringify({
   removed,label:elements['step-job'].textContent,percent:elements['pct-job'].textContent,
   reason:buttons[0].textContent,
-  clicked,closeDisabled:close.disabled,downloadFailed:classes.has('job-card-download-failed'),
+  clicked,deleteDisabled:deleteButton.disabled,downloadFailed:classes.has('job-card-download-failed'),
 })));
 """,
     ]))
     assert result == {
         "removed": [], "label": "音频下载失败", "percent": "—",
         "reason": "视频站点拒绝访问（HTTP 403）。",
-        "clicked": {"id": "job", "label": "重试下载音频", "closeDisabled": True},
-        "closeDisabled": False, "downloadFailed": True,
+        "clicked": {"id": "job", "label": "重试下载音频", "deleteDisabled": True},
+        "deleteDisabled": False, "downloadFailed": True,
     }
 
 

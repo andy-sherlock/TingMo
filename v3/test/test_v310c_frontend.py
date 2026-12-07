@@ -79,7 +79,7 @@ def test_desktop_keeps_polling_during_temporary_outages_and_reports_process_exit
   healthy=false;
   await pollStartup();
   assert.equal(startupPhase,'starting');
-  assert.equal($('backendReconnect').hidden,false);
+  assert.equal($('backendReconnect').hidden,true);
   assert.equal($('backendFailure').open,false);
   healthy=true;
   await tick();
@@ -105,6 +105,32 @@ def test_desktop_keeps_polling_during_temporary_outages_and_reports_process_exit
   assert.equal($('backendFailure').open,true);
   assert.equal($('backendFailureReason').textContent,failure);
 
+})().catch(error=>{console.error(error);process.exitCode=1});
+""")
+
+
+def test_cold_start_waits_twenty_seconds_before_showing_reconnect():
+    _node(_STARTUP_HARNESS + _STARTUP + _functions('renderBackendUnreachable') + r"""
+(async()=>{
+  backendDeadline=now+SERVICE_START_LIMIT;
+  healthy=false;
+  await pollStartup();
+  assert.ok(healthCalls>0,'已有端口才会触发这次冷启动回归');
+  assert.equal($('backendReconnect').hidden,true,'冷启动刚分配端口，不应报掉线');
+  await advanceTime(19999);
+  renderBackendUnreachable();
+  assert.equal($('backendReconnect').hidden,true,'其他接口失败也不能提前显示横幅');
+  await advanceTime(1);
+  await tick();
+  assert.equal($('backendReconnect').hidden,false,'冷启动超时应提示正在重连');
+  assert.equal($('backendFailure').open,false);
+  healthy=true;
+  await tick();
+  assert.equal(startupPhase,'ready');
+  assert.equal($('backendReconnect').hidden,true);
+  healthy=false;
+  await tick();
+  assert.equal($('backendReconnect').hidden,false,'曾经就绪的后台掉线要立即提示');
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
 
@@ -265,38 +291,83 @@ def test_initial_env_lights_and_only_locked_processing_hide_the_video_box():
     assert re.search(r"\.app\.scene-processing\.scene-locked #mainInputCard\s*\{\s*display:none", HTML)
     assert re.search(r"\.app\.scene-processing #videoBox[^{}]*\{\s*display:flex", HTML)
     assert re.search(r"\.app\.scene-done #videoBox[^{}]*\{\s*display:flex", HTML)
-    assert "处理期间可随时关闭听墨，下次打开可从已保存进度继续" in HTML
     assert "queue-drop-strip" not in HTML
 
 
-def test_running_card_summary_uses_plain_text_and_distinguishes_output_modes():
-    summary = _functions("jobConfigSummary") if "function jobConfigSummary(" in HTML else ""
+def test_environment_lights_match_the_demo_before_and_after_checking():
+    expected = ['语音识别', '识别增强', '声音分类', '视频处理', '显卡组件']
+    env = HTML.split('id="envPill"', 1)[1].split('id="envBanner"', 1)[0]
+    assert re.findall(r'class="env-dot checking"></span>([^<]+)</span>', env) == expected
+    copy = HTML.split('const _COMP_COPY=', 1)[1].split('\n};', 1)[0]
+    _node('const _COMP_COPY=' + copy + '\n};\n' + _functions('_envComponents') + r"""
+const assert=require('node:assert/strict');
+assert.deepEqual(_envComponents({ffmpeg:{installed:true}}).map(item=>item.name),
+  ['语音识别','识别增强','声音分类','视频处理']);
+""")
+    assert "name:'显卡组件'" in _functions('renderEnv')
+
+
+def test_checking_light_pulses_blue_with_a_diffusing_halo():
+    checking = re.search(r'\.env-dot\.checking\s*\{([^}]+)\}', HTML)[1]
+    assert re.search(r'background:\s*var\(--blue\)', checking)
+    animation = re.search(r'animation:\s*([\w-]+)[^;}]*\binfinite', checking)[1]
+    frames = re.search(rf'@keyframes {animation}\s*\{{((?:[^{{}}]*\{{[^}}]*\}})+)\s*\}}', HTML)[1]
+    assert len(set(re.findall(r'box-shadow:\s*([^;}]+)', frames))) >= 2
+
+
+def test_clicking_resume_enters_processing_and_locks_the_input_card():
+    assert re.search(r'\.app\.scene-processing\.scene-locked #mainInputCard\s*\{\s*display:none', HTML)
+    _node(r"""
+const assert=require('node:assert/strict');
+function element(){
+  const classes=new Set();
+  return {style:{},children:[], value:'',classList:{add:c=>classes.add(c),remove:c=>classes.delete(c),contains:c=>classes.has(c)},
+    appendChild(button){this.children.push(button)}};
+}
+const app=element(),nodes={},$=id=>nodes[id]??=element();
+const document={createElement:element,querySelector:()=>app,querySelectorAll:()=>[],getElementById:$};
+const sbtn=$('startBtn'),uri=$('urlInput'),lpi=$('localPathInput'),df=$('dzFile');
+const draft='https://www.bilibili.com/video/BV1test';
+uri.value=draft;
+const State={settings:{},sourceUrl:draft},activeJobs={old:{filename:'中断影片.mp4'}},requests=[];
+let settingsLocked=false;
+const fetch=async(url,opts)=>{requests.push([url,opts.method]);return{ok:true,json:async()=>({ok:true,status:'running'})}};
+const startGate=async()=>({}),saveActiveJobs=()=>{},connectCard=()=>{};
+const showToast=message=>assert.fail(message);
+""" + _functions('renderInterruptedCard', 'resumeInterruptedJob', 'setScene', 'showVideoBox', 'lockUI') + r"""
+(async()=>{
+  setScene('selected');
+  renderInterruptedCard('old');
+  const resume=$('err-old').children[0];
+  assert.match(resume.textContent,/继续/);
+  document.activeElement=uri;
+  let keepsFocus=false;
+  resume.onmousedown?.({preventDefault(){keepsFocus=true}});
+  assert.equal(keepsFocus,true,'点继续时不能先让草稿框失焦并移走按钮');
+  assert.equal(await resume.onclick(),true);
+  assert.deepEqual(requests,[['/api/jobs/old/resume','POST']]);
+  assert.equal(app.classList.contains('scene-processing'),true);
+  assert.equal(app.classList.contains('scene-locked'),true,'恢复任务时也要隐藏上方输入卡');
+  assert.equal(settingsLocked,true);
+  assert.equal(uri.value,'');
+})().catch(error=>{console.error(error);process.exitCode=1});
+""")
+
+
+@pytest.mark.parametrize('removed', [
+    'job-card-meta', '处理期间可随时关闭听墨，下次打开可从已保存进度继续', 'job-card-close',
+])
+def test_running_card_keeps_one_delete_and_removes_obsolete_elements(removed):
     _node(r"""
 const assert=require('node:assert/strict');
 const activeJobs={},State={settings:{}},_MILESTONES=[];
-const downloadDirectory='D:\\TingMo-data';
-let card;
-const makeEl=()=>({textContent:''});
-const document={createElement:()=>{
-  const meta=makeEl(),name=makeEl();
-  card={querySelector:selector=>selector==='.job-card-meta'?meta:name,meta,name};
-  return card;
-}};
-const $=()=>({appendChild(){}});
-""" + _functions("fileKind", "normalizeJobOutputMode", "addJobCard") + summary + r"""
-const VIDEO_EXTS=['mp4'],AUDIO_EXTS=['mp3'],SUBTITLE_EXTS=[];
-const raw='D:\\<img src=x onerror=alert(1)>\\听墨成品';
-addJobCard('mux','影片.mp4',{transcriptionTier:'precise',outputMode:'mux',savePath:raw});
-assert.match(card.meta.textContent,/精确模式.*字幕可在播放器里开关/);
-assert.ok(card.meta.textContent.includes(raw));
-assert.ok(!card.innerHTML.includes(raw));
-assert.match(card.innerHTML,/>删除任务<\/button>/);
-assert.ok(!card.innerHTML.includes('停止任务'));
-addJobCard('burn','影片.mp4',{outputMode:'burn'});
-assert.match(card.meta.textContent,/标准模式.*字幕固定在画面上.*成品将保存到 D:\\TingMo-data\\成品/);
-addJobCard('audio','录音.mp3',{outputMode:'burn'});
-assert.match(card.meta.textContent,/仅保存字幕文件/);
-assert.doesNotMatch(card.meta.textContent,/固定在画面|播放器里开关/);
+const title={},card={querySelector:s=>s==='.job-card-name'?title:null};
+const document={createElement:()=>card},$=()=>({appendChild(){}});
+""" + _functions('addJobCard') + f"\nconst removed={json.dumps(removed)};\n" + r"""
+addJobCard('running','测试影片.mp4');
+assert.equal(title.textContent,'测试影片.mp4');
+assert.equal(card.innerHTML.includes(removed),false,`任务卡仍含 ${removed}`);
+assert.deepEqual(Array.from(card.innerHTML.matchAll(/<button[^>]*>(.*?)<\/button>/g),m=>m[1]),['删除任务']);
 """)
 
 
@@ -347,10 +418,9 @@ const _partialPromptQueue=[],_partialPromptKeys=new Set();
 const showToast=msg=>toasts.push(msg),refreshStartBtn=()=>{},requestPartialAction=()=>{};
 const removeCard=jid=>{removed.push(jid);delete nodes['card-'+jid]};
 const makeCard=(...classes)=>{
-  const card=nodes['card-J']=element(),close=element();
+  const card=nodes['card-J']=element();
   card.classList.add(...classes);
-  card.querySelector=selector=>selector==='.job-card-close'?close:
-    selector==='.job-card-name'?{textContent:'<片名>.mp4'}:null;
+  card.querySelector=selector=>selector==='.job-card-name'?{textContent:'<片名>.mp4'}:null;
   return card;
 };
 let reply;
@@ -416,13 +486,13 @@ def test_confirmed_delete_waits_at_least_sixty_seconds_for_both_card_types():
     _card_dialog(r"""
 (async()=>{
   for(const failed of [true,false]){
-    const card=failed?makeCard('job-card-error-terminal'):makeCard();
+    if(failed)makeCard('job-card-error-terminal');else makeCard();
     if(!failed)activeJobs.J={filename:'片名.mp4'};
     cancelCard('J');
     button('删除任务').onclick();
     const timeout=deleteTimeouts.at(-1);
     assert.ok(timeout>=60000,`${failed?'失败卡':'运行卡'}删除请求只等待 ${timeout}ms`);
-    assert.equal((failed?card.querySelector('.job-card-close'):$('stop-J')).disabled,true);
+    assert.equal($('stop-J').disabled,true);
     if(!failed)assert.equal($('step-J').textContent,'正在删除任务…');
     cancelCard('J');
     assert.equal($('infoModalOverlay').classList.contains('active'),false);
@@ -562,16 +632,4 @@ push('transcribe',5,'正在识别语音',2);assert.equal(wait.hidden,true);
 push('download',1,'正在下载视频 1%');
 now+=120000;tick();assert.equal(wait.hidden,false);
 push('download',1,'正在下载视频 2%');assert.equal(wait.hidden,true);
-""")
-
-
-def test_running_card_shows_the_output_the_worker_will_actually_save():
-    _node(r"""
-const assert=require('node:assert/strict');
-const downloadDirectory='/default';
-const VIDEO_EXTS=['mp4'],AUDIO_EXTS=['mp3'],SUBTITLE_EXTS=[];
-""" + _functions("jobConfigSummary", "fileKind", "normalizeJobOutputMode") + r"""
-const saved=jobConfigSummary({outputMode:'burn',savePath:'/old'},'没有画面的音轨.mp4',
-  {output_mode:'srt',output_directory:'/本次选的成品目录'});
-assert.match(saved,/仅保存字幕文件.*成品将保存到 \/本次选的成品目录/);
 """)

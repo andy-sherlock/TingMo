@@ -68,7 +68,7 @@ def test_gate_without_key_allows_language_recognition():
 def test_get_key_button_opens_the_guide():
     data = _run_node(_error_card_js({"stage": "translate", "failure_kind": "no_key"}, """
 let drawer=[],guided=0;function openSettingsDrawer(tab){drawer.push(tab)}function openKeyGuide(){guided++}
-allButtons(els['err-J']).find(b=>b.textContent==='去填写翻译密钥')?.onclick();
+allButtons(els['err-J']).find(b=>b.textContent==='去填写 API Key')?.onclick();
 console.log(JSON.stringify({drawer,guided}));
 """))
     assert data == {"drawer": ["api"], "guided": 1}

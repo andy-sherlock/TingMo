@@ -731,11 +731,11 @@ renderEnv({...base,cuda_component:{available:true,status:'enabled',action:null}}
 console.log(JSON.stringify({failed,enabled:screen()}));
 """)
     assert "超时" in result["failed"]["title"]
-    assert "辅助识别暂用处理器" in result["failed"]["html"]
+    assert "识别增强暂用处理器" in result["failed"]["html"]
     assert result["failed"]["button"] == "一键升级"
     assert "detail" not in result["failed"]
     assert "探针超时" in result["failed"]["cuda"]
-    assert result["enabled"]["cuda"] == "辅助识别的显卡加速已启用"
+    assert result["enabled"]["cuda"] == "识别增强的显卡加速已启用"
     assert "env-dot ok" in result["enabled"]["dots"].split('id="envStatecuda"')[1]
     assert "显卡组件</span>" in result["enabled"]["dots"]
 

@@ -377,17 +377,25 @@ def test_media_subprocesses_forward_window_flags(source):
                    for kw in call.keywords), f"{source}:{call.lineno}"
 
 
-def test_tauri_bundled_backend_and_windows_shutdown():
+def test_tauri_launches_the_bundled_backend_in_a_windows_job():
     rust = (V3 / "src-tauri/src/main.rs").read_text(encoding="utf-8")
     assert "app.path().resource_dir()" in rust
     for item in ('"backend-dist"', '"tingmo-backend.exe"', '"tingmo-backend"', '"VSUB_BUNDLED_BIN_DIR"',
                  '"--host"', '"127.0.0.1"', '"--port"', '"--no-reload"', '"VSUB_PORT"'):
         assert item in rust
-    assert "std::os::windows::process::CommandExt" in rust
     assert 'windows_subsystem = "windows"' in rust
-    assert rust.count(".creation_flags(0x08000000)") >= 2
-    shutdown = rust[rust.index('Command::new(windows_system32().join("taskkill.exe"))'):]
-    assert all(arg in shutdown[:shutdown.index("child.kill()")] for arg in ('"/PID"', '"/T"', '"/F"'))
+    assert "windows_backend::spawn(&mut command)" in rust
+    assert ".creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)" in rust
+
+
+def test_windows_cleans_up_the_backend_tree_even_if_the_root_pid_has_exited():
+    rust = (V3 / "src-tauri/src/main.rs").read_text(encoding="utf-8")
+    assert "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE" in rust, "只按父进程 PID 结束时，父进程先退出就会漏掉后代"
+    assert "ResumeThread" in rust and "TerminateJobObject" in rust
+    attach = rust.split("let started =", 1)[1].split("if let Err(error)", 1)[0]
+    assert attach.index("AssignProcessToJobObject") < attach.index("resume_initial_thread")
+    assert "backend.job.terminate()" in rust
+    assert "while self.active_processes()? != 0" in rust
 
 
 def test_release_config_maps_resources_without_requiring_them_in_dev():

@@ -63,6 +63,13 @@ test('进度按步骤和真实输出方式显示，原提示怎么写都不影�
   `);
 });
 
+test('5% 启动阶段显示统一的语音引擎文案', () => {
+  page(['formatJobProgressText'], `
+    assert.equal(formatJobProgressText({phase:'transcribe',substage:'preparing_recognition',
+      percent:5,display_message:'旧版后台文案'}),'正在启动语音引擎，加载后马上开始…');
+  `);
+});
+
 test('任务卡保持语音识别进度、处理器重跑、里程碑和久等提示', () => {
   const nodes = { 'step-job': element(), 'fill-job': element(), 'pct-job': element() };
   const dots = Array.from({length: 5}, () => {
@@ -183,12 +190,13 @@ test('三种中断操作显示对应按钮，保存和补翻仍走各自入口',
        resumeInterruptedJob: (_, __, options) => resumed.push([options.exportOnly, options.recheck])});
 });
 
-test('翻译检测说清密钥或网络问题，无需猜是否开了代理', () => {
+test('翻译检测使用 API Key，并区分账号和网络问题', () => {
   page(['modelFetchHint', 'gateReasonText'], `
-    const auth='平台未接受这把密钥，请检查后再试';
+    const auth='API Key 不对或已过期';
     const offline='暂时连不上翻译平台，请检查网络后重试';
     assert.equal(modelFetchHint('other','http_401'),auth);
     assert.equal(gateReasonText('auth'),auth);
+    assert.equal(gateReasonText('no_key'),'请先填写 API Key');
     assert.equal(gateReasonText('connection'),offline);
     assert.equal(gateReasonText('timeout'),offline);
   `);

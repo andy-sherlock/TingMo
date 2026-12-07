@@ -455,7 +455,7 @@ def test_no_key_public_event_and_restored_error_card_can_open_guide_and_resume()
     data = _run_node(_error_card_js(view, """
 const opened=[];function openSettingsDrawer(tab){opened.push(tab)}function openKeyGuide(){opened.push('guide')}
 const buttons=allButtons(els['err-J']);
-buttons.find(b=>b.textContent==='去填写翻译密钥')?.onclick();
+buttons.find(b=>b.textContent==='去填写 API Key')?.onclick();
 const resume=buttons.find(b=>['继续','重新开始'].includes(b.textContent));
 Promise.resolve(resume?.onclick()).then(()=>console.log(JSON.stringify({opened,urls:fetched.map(f=>f.url)})));
 """))

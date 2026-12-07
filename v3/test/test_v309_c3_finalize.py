@@ -445,7 +445,7 @@ class TestB6TranslationSplit(unittest.TestCase):
         self.assertIn('>智能翻译<', self.html)
 
     def test_smart_subtitle_plain_language(self):
-        self.assertIn('用 Claude、GPT 等平台翻译字幕，需要你自己的翻译密钥。',
+        self.assertIn('用 Claude、GPT 等平台翻译字幕，需要你自己的 API Key。',
                       self.html)
 
     def test_translation_mode_switch_is_removed(self):
@@ -541,7 +541,7 @@ class TestC3FinalInformationArchitecture(unittest.TestCase):
         self.assertIn("env-status-line", self.html)
         self.assertNotIn("顶栏就绪药丸", self.html,
                          "运行环境已改成顶部文字状态行，注释也不能再叫药丸")
-        for label in ["语音识别", "辅助识别", "分辨说话声", "视频处理"]:
+        for label in ["语音识别", "识别增强", "声音分类", "视频处理"]:
             self.assertIn(label, self.html)
         for state_id in ["envStatevoice", "envStateenhance",
                          "envStatesound", "envStatevideo"]:

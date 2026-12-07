@@ -102,6 +102,42 @@ def test_substages_reach_public_state_and_clear_when_leaving_the_step(running_jo
     assert not receive("progress", stage="transcribe", substage="private details", percent=41).get("substage")
 
 
+def test_worker_reports_the_same_five_percent_startup_copy_to_the_frontend(
+    running_job, monkeypatch, tmp_path,
+):
+    from backend.core import extractor, whisper_runner
+
+    events = []
+
+    def stop_before_loading(*_args, **_kwargs):
+        raise RuntimeError('结束测试，模型加载前停止')
+
+    monkeypatch.setattr(extractor, 'get_video_duration', lambda _: 120.0)
+    monkeypatch.setattr(whisper_runner, 'choose_whisper_backend', lambda: 'faster-whisper')
+    monkeypatch.setattr(worker, 'emit', lambda kind, **data: events.append({'type': kind, **data}))
+    monkeypatch.setattr(worker, 'transcribe_v2', stop_before_loading)
+    monkeypatch.setattr(main.worker_manager, 'is_alive', lambda _: True)
+    with pytest.raises(RuntimeError, match='模型加载前停止'):
+        worker._step_transcribe('extract_audio', 'test.wav', tmp_path / 'transcript.json',
+                                'large-v2', 'standard', tmp_path, {}, None)
+    event, = events
+    assert event['transcription_phase'] == 'preparing_recognition'
+    expected = '正在启动语音引擎，加载后马上开始…'
+    assert event['message'] == expected
+    main._sync_job_from_worker_message('testjob', {
+        'type': 'progress', 'run_id': 'run-d', 'stage': 'extract', 'percent': 5, 'message': '音频已准备',
+    })
+    state = main._sync_job_from_worker_message('testjob', {**event, 'run_id': 'run-d'})
+    assert (state['percent'], state['substage'], state['display_message']) == (5, 'preparing_recognition', expected)
+
+
+def test_settings_fields_use_the_platform_labels():
+    html = (Path(__file__).resolve().parents[1] / 'frontend/index.html').read_text(encoding='utf-8')
+    assert 'for="apiKeyInput">API Key</label>' in html
+    assert 'for="apiName">名称</label>' in html
+    assert '这把密钥' not in html and '翻译密钥' not in html
+
+
 @pytest.mark.parametrize("mode", ["burn", "mux"])
 def test_video_output_reports_its_mode_and_completion(mode, tmp_path, monkeypatch):
     messages = []
@@ -159,7 +195,7 @@ def test_skipped_speech_timing_does_not_claim_pending_subtitles_are_saved():
     "听墨正在启动，可以先选视频",
     "语音识别组件暂时无法运行，请关闭并重新打开听墨",
     "模型和任务文件的位置",
-    "给这把密钥起个名字",
+    'for="apiName">名称</label>',
     "翻译费用由平台按实际用量收取",
     "下载好组件后，本地中文视频可离线生成字幕",
 ])

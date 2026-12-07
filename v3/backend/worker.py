@@ -3010,7 +3010,7 @@ def _step_transcribe(stage, audio_path, transcript_path, model,
                 **{
                     "stage": "transcribe",
                     "message": {
-                        "preparing_recognition": "正在准备语音识别模型，请稍等",
+                        "preparing_recognition": "正在启动语音引擎，加载后马上开始…",
                         "analyzing_sound": "正在分辨说话声和其他声音",
                         "completed": "语音识别完成",
                     }.get(phase, "正在识别语音"),
