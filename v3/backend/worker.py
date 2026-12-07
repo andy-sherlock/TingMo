@@ -4108,6 +4108,15 @@ def _deliver_one(job_dir: Path, run_id: str, source: Path, target: Path, *, reus
     """§5.1 第 3–9 步。返回实际落地的路径；判定不是当前轮返回 None。"""
     tmp_path = None
     try:
+        # 同一任务的 Worker 已持有独占锁，这里只清理该任务的旧临时文件。
+        job_key = hashlib.sha256(os.fsencode(job_dir.resolve())).hexdigest()[:32]
+        part_prefix = f".video-subber-{job_key}-"
+        for leftover in target.parent.glob(f"{part_prefix}*.part"):
+            try:
+                leftover.unlink(missing_ok=True)
+            except OSError as exc:
+                _log.warning("清理上次交付的临时文件失败: %s", exc)
+
         size = source.stat().st_size
         digest = _sha256_of(source)
         if target.exists():
@@ -4124,7 +4133,7 @@ def _deliver_one(job_dir: Path, run_id: str, source: Path, target: Path, *, reus
                     return candidate
 
         fd, tmp_name = tempfile.mkstemp(
-            dir=str(target.parent), prefix=".video-subber-", suffix=".part")
+            dir=str(target.parent), prefix=part_prefix, suffix=".part")
         tmp_path = Path(tmp_name)
         os.close(fd)
         _copy_with_progress(source, tmp_path)                    # 第 3 步
@@ -4148,7 +4157,7 @@ def _deliver_one(job_dir: Path, run_id: str, source: Path, target: Path, *, reus
     except OSError as exc:
         raise DeliveryError(f"交付失败: {exc}") from exc
     finally:
-        # R1：只清理本轮自己建的临时文件。除 SIGKILL 外不留 .part。
+        # 当前复制正常退出或报错时，清理这次创建的临时文件。
         if tmp_path is not None:
             try:
                 tmp_path.unlink(missing_ok=True)

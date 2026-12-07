@@ -101,6 +101,40 @@ def test_01_delivers_srt_into_save_dir(scene):
     assert not _part_files(scene.save_dir), "临时文件必须清理干净"
 
 
+def test_redelivery_cleans_only_its_previous_partial(scene, monkeypatch):
+    parts = []
+    real_copy = worker._copy_with_progress
+
+    def remember_partial(source, partial):
+        parts.append(partial)
+        real_copy(source, partial)
+
+    monkeypatch.setattr(worker, "_copy_with_progress", remember_partial)
+    assert _deliver(scene) is True
+    scene.target.unlink()
+    own_part = parts[0]
+    own_part.write_bytes(b"interrupted copy")
+    scene.run_id = "run-B"
+    _write_meta(scene.job_dir, scene.run_id)
+
+    other_job = scene.job_dir.with_name("job2")
+    other_job.mkdir()
+    other_srt = other_job / "other.srt"
+    other_srt.write_text(OTHER_SRT_BODY, encoding="utf-8")
+    _write_meta(other_job, "other-run")
+    assert worker._deliver_outputs(
+        other_job, scene.config, "other-run", srt_path=other_srt, video_path=None,
+        output_mode="srt", on_delivered=lambda: None,
+    ) is True
+    other_part = parts[1]
+    other_part.write_bytes(b"other job copying")
+
+    assert _deliver(scene) is True
+    assert not own_part.exists()
+    assert other_part.read_bytes() == b"other job copying"
+    assert scene.target.read_text(encoding="utf-8") == SRT_BODY
+
+
 def test_02_announces_done_only_after_file_landed(scene):
     """铁律 5：宣告完成的那一刻，货必须已经在保存目录里。"""
     assert _deliver(scene) is True

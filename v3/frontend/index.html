@@ -3639,7 +3639,11 @@ function cancelCard(jid){
   const name=job?.filename||(stopped&&card.querySelector('.job-card-name')?.textContent)||'此任务';
   setInfoModal('确定删除这个任务？',`将清空「${name}」已下载的视频和当前进度，之后无法继续。已导出的成品和你自己的原视频会保留。`,[
     stopped?{label:'保留',primary:true}:{label:'继续处理',primary:true},
-    {label:'删除任务',danger:true,onClick:()=>stopped?discardInterruptedCard(jid):requestCancelCard(jid)}
+    {label:'删除任务',danger:true,onClick:()=>{
+      const current=activeJobs[jid];
+      const running=current&&!current.terminal&&!current.restoredStatus;
+      return stopped&&!running?discardInterruptedCard(jid):requestCancelCard(jid);
+    }}
   ],!stopped);
 }
 async function discardInterruptedCard(jid){

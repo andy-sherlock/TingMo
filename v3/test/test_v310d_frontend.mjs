@@ -190,6 +190,28 @@ test('三种中断操作显示对应按钮，保存和补翻仍走各自入口',
        resumeInterruptedJob: (_, __, options) => resumed.push([options.exportOnly, options.recheck])});
 });
 
+test('任务恢复运行后，先前打开的删除确认走运行中取消', () => {
+  const classes = new Set(['job-card-interrupted']);
+  const card = {classList: {contains: name => classes.has(name)},
+                querySelector: () => ({textContent: '视频.mp4'})};
+  const activeJobs = {};
+  const cancelled = [], discarded = [];
+  let confirm;
+  page(['cancelCard'], `
+    cancelCard('job');
+    classes.delete('job-card-interrupted');
+    activeJobs.job = {filename:'视频.mp4',lastState:{status:'running'}};
+    confirmDelete();
+  `, {classes, activeJobs, cancelled, discarded,
+       $: id => id === 'card-job' ? card : null,
+       setInfoModal: (_, __, actions) => { confirm = actions.find(action => action.danger).onClick; },
+       confirmDelete: () => confirm(),
+       requestCancelCard: jid => cancelled.push(jid),
+       discardInterruptedCard: jid => discarded.push(jid)});
+  assert.deepEqual(cancelled, ['job']);
+  assert.deepEqual(discarded, []);
+});
+
 test('翻译检测使用 API Key，并区分账号和网络问题', () => {
   page(['modelFetchHint', 'gateReasonText'], `
     const auth='API Key 不对或已过期';

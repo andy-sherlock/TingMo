@@ -846,6 +846,11 @@ fn terminate_backend(child: &mut Child) {
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn terminate_backend(child: &mut Child) {
+    let _ = child.kill();
+}
+
 #[cfg(not(any(unix, windows)))]
 fn terminate_backend(child: &mut Child) {
     let _ = child.kill();
