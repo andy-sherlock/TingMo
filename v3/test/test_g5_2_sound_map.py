@@ -330,6 +330,97 @@ assert 'faster_whisper' not in sys.modules
     assert reply.returncode == 0, reply.stderr.decode(errors="replace")
 
 
+@pytest.fixture
+def speech_with_silence(tmp_path):
+    import numpy as np
+
+    # 用有基频变化的谐波合成多个元音，再插入静音。无需系统语音服务或下载素材。
+    rate = 16000
+    t = np.arange(4480) / rate
+    harmonics = np.arange(1, 40)[:, None]
+    pitch = 130 + 12 * np.sin(2 * np.pi * 3 * t)
+    phase = 2 * np.pi * np.cumsum(pitch) / rate
+    envelope = np.sqrt(np.sin(np.pi * np.arange(t.size) / t.size))
+    waves = np.sin(harmonics * phase)
+    vowels = []
+    for formants in [(730, 1090, 2440), (270, 2290, 3010), (570, 840, 2410),
+                     (530, 1840, 2480), (300, 870, 2240)]:
+        # 共振峰是元音会放大的频带，给各层谐波分配对应的强度。
+        distance = (130 * harmonics - formants) / [65, 110, 150]
+        weights = np.exp(-0.5 * distance**2).sum(axis=1) / harmonics[:, 0]
+        vowel = weights @ waves
+        vowels.extend((0.6 * envelope * vowel / np.max(np.abs(vowel)), np.zeros(640)))
+    phrase = np.concatenate(vowels)
+    silence = np.zeros(rate)
+    audio = np.concatenate((silence, phrase, silence, phrase, silence))
+    pcm = (audio * 32768).astype("<i2").tobytes()
+
+    path = tmp_path / "多段语音与静音.wav"
+    with wave.open(str(path), "wb") as handle:
+        handle.setparams((1, 2, rate, 0, "NONE", ""))
+        handle.writeframes(pcm)
+    return path, pcm
+
+
+def test_compute_sound_map_matches_pinned_whisper_vad_sample_for_sample(speech_with_silence):
+    import numpy as np
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+    sound_map = _sound_map_module()
+    media, pcm = speech_with_silence
+    audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+    reference = get_speech_timestamps(audio, VadOptions(**sound_map.VAD_OPTIONS), sampling_rate=16000)
+    expected = [{"start_sample": speech["start"], "end_sample": speech["end"]} for speech in reference]
+    record = sound_map.compute_sound_map(media)
+    intervals = record["intervals"]
+
+    assert record["map_status"] == "ok" and record["total_samples"] == len(audio)
+    assert len(intervals) >= 2
+    assert all(interval["end_sample"] > interval["start_sample"] for interval in intervals)
+    assert all(left["end_sample"] < right["start_sample"] for left, right in zip(intervals, intervals[1:]))
+    assert intervals == expected
+    print(f"声音地图逐采样对照通过，{len(audio)} 个采样，{len(intervals)} 段：{intervals}")
+
+
+def test_compute_sound_map_in_fresh_process_leaves_whisper_stack_unloaded(speech_with_silence):
+    media, _ = speech_with_silence
+    script = """
+import json
+import sys
+import time
+
+sys.path.insert(0, '.')
+heavy_modules = ('faster_whisper', 'av', 'ctranslate2', 'tokenizers', 'huggingface_hub')
+assert not any(name in sys.modules for name in heavy_modules)
+import_started = time.perf_counter()
+from backend.core.sound_map import compute_sound_map
+import_seconds = time.perf_counter() - import_started
+
+diagnostics = {}
+compute_started = time.perf_counter()
+record = compute_sound_map(sys.argv[1], diagnostics=diagnostics)
+compute_seconds = time.perf_counter() - compute_started
+print(json.dumps({
+    'map_status': record['map_status'],
+    'interval_count': len(record['intervals']),
+    'module_import_seconds': import_seconds,
+    'compute_seconds': compute_seconds,
+    'compute_startup_seconds': compute_seconds - diagnostics['total_seconds'],
+    'loaded_heavy_modules': [name for name in heavy_modules if name in sys.modules],
+}))
+"""
+    reply = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", script, str(media)], cwd=Path(__file__).parents[1],
+        capture_output=True, text=True, encoding="utf-8", timeout=30,
+    )
+    assert reply.returncode == 0, reply.stderr
+    report = json.loads(reply.stdout)
+    print(f"声音地图独立子进程实测：{json.dumps(report)}")
+    assert report["map_status"] == "ok"
+    assert report["interval_count"] >= 2
+    assert report["loaded_heavy_modules"] == []
+
+
 def test_boundary_prompt_adds_only_normalized_hints_and_preserves_word_content():
     sound_map = _sound_map_module()
     from backend.core.sentence_groups import build_llm_primary_boundary_prompt
@@ -1308,7 +1399,6 @@ def test_compute_sound_map_uses_ffmpeg_pcm_and_reports_private_timing(
 ):
     import numpy as np
     from faster_whisper import audio as whisper_audio
-    from faster_whisper import vad
 
     sound_map = _sound_map_module()
     track = tmp_path / "第一条 音轨.wav"
@@ -1330,16 +1420,17 @@ def test_compute_sound_map_uses_ffmpeg_pcm_and_reports_private_timing(
     def reject_pyav(*_args, **_kwargs):
         pytest.fail("声音地图调用了 PyAV 解码")
 
-    def speech_timestamps(audio, options, *, sampling_rate):
+    def speech_timestamps(audio, asset_path, options, *, sampling_rate, **_modules):
         assert audio.shape == (4800,)
         assert audio.dtype == np.float32
         np.testing.assert_array_equal(audio[:3], [-1.0, 0.0, 32767 / 32768])
         assert sampling_rate == 16000
-        assert options == vad.VadOptions(**sound_map.VAD_OPTIONS)
+        assert asset_path == sound_map.bundled_vad_asset_path()
+        assert options == sound_map.VAD_OPTIONS
         return [{"start": 0, "end": 2400}]
 
     monkeypatch.setattr(whisper_audio, "decode_audio", reject_pyav)
-    monkeypatch.setattr(vad, "get_speech_timestamps", speech_timestamps)
+    monkeypatch.setattr(sound_map, "_silero_speech_timestamps", speech_timestamps)
     diagnostics = {}
     record = sound_map.compute_sound_map(media, diagnostics=diagnostics)
 
@@ -1622,6 +1713,8 @@ def test_task_sound_map_child_failures_are_visible_but_nonfatal(
 
     key = "sk-0123456789abcdefghijklmnopqrstuvwxyz"
     signed_url = "https://example.invalid/audio?token=FAKE_PRIVATE_TOKEN"
+    stage = {"nonzero": "cli_start", "missing_result": "numpy_done",
+             "invalid_result": "onnx_done", "wait_error": "import_done"}.get(failure_mode)
 
     def popen(command, **kwargs):
         if failure_mode == "spawn_error":
@@ -1631,7 +1724,7 @@ def test_task_sound_map_child_failures_are_visible_but_nonfatal(
             if os.name != "nt":
                 assert stat.S_IMODE(os.fstat(stderr.fileno()).st_mode) == 0o600
             stderr.write(b"old diagnostics\n" * 500)
-            stderr.write(f"sound-map stage=import_done\n测试解码失败 {audio} {key} {signed_url}\n".encode("utf-8"))
+            stderr.write(f"sound-map stage={stage}\n测试解码失败 {audio} {key} {signed_url}\n".encode("utf-8"))
             stderr.flush()
         return FakeProcess(command)
 
@@ -1647,8 +1740,7 @@ def test_task_sound_map_child_failures_are_visible_but_nonfatal(
         assert "OSError" in caplog.text
     else:
         exit_code = {"nonzero": 4, "wait_error": 72}.get(failure_mode, 0)
-        assert "stage=import_done" in caplog.text
-        assert f"exit_code={exit_code}" in caplog.text
+        assert f"stage={stage} exit_code={exit_code}" in caplog.text
         assert "测试解码失败" in caplog.text
         assert str(audio) not in caplog.text and audio.name not in caplog.text
         assert key not in caplog.text and signed_url not in caplog.text

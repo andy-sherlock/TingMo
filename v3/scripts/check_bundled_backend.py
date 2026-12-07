@@ -79,16 +79,24 @@ def check_sound_map(backend, resources, home, env):
         with subprocess.Popen(command, cwd=home, env=env, stdin=subprocess.PIPE,
                               stdout=subprocess.DEVNULL, stderr=stderr,
                               **subprocess_no_window_kwargs()) as child:
+            wait_started = time.monotonic()
             try:
                 return_code = child.wait(timeout=60)
             except subprocess.TimeoutExpired:
+                wait_seconds = time.monotonic() - wait_started
                 timed_out = True
                 return_code = stop_sound_map_process(child)
+            else:
+                wait_seconds = time.monotonic() - wait_started
         if timed_out or return_code != 0:
-            stderr.seek(max(0, stderr.seek(0, os.SEEK_END) - 4096))
+            stderr_size = stderr.seek(0, os.SEEK_END)
+            stderr.seek(max(0, stderr_size - 4096))
             detail = stderr.read().decode("utf-8", errors="replace").strip()
-            reason = "超过 60 秒" if timed_out else "运行失败"
-            raise RuntimeError(f"包内声音地图{reason}（退出码 {return_code}）\n{detail}")
+            reason = (f"等待超过 60 秒超时，清理退出码 {return_code}" if timed_out else
+                      f"运行失败，进程退出码 {return_code}")
+            raise RuntimeError(
+                f"包内声音地图{reason}（实际等待 {wait_seconds:.2f} 秒，stderr 原始总字节数 {stderr_size}）\n{detail}"
+            )
 
     try:
         record = json.loads(result.read_text(encoding="utf-8"))["map_record"]

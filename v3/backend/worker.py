@@ -2757,7 +2757,8 @@ def _log_sound_map_failure(stderr_file, media_path, cache_dir, failure, return_c
         except OSError:
             pass
     stages = _re.findall(
-        r"(?m)^sound-map stage=(import_done|decode_done|vad_done)\r?$", head + "\n" + tail,
+        r"(?m)^sound-map stage=(cli_start|numpy_done|onnx_done|import_done|decode_done|vad_done)\r?$",
+        head + "\n" + tail,
     )
     for path in (media_path, cache_dir):
         for value in (str(path), path.as_posix()):

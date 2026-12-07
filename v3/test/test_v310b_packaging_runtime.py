@@ -203,8 +203,10 @@ def test_desktop_sound_map_finishes_with_parent_pipe_open(tmp_path):
         try:
             assert proc.wait(timeout=30) == 0
             assert proc.stdout.read() == b""
-            assert proc.stderr.read().splitlines()[-3:] == [
-                b"sound-map stage=import_done",
+            assert proc.stderr.read().splitlines()[-5:] == [
+                b"sound-map stage=cli_start",
+                b"sound-map stage=numpy_done",
+                b"sound-map stage=onnx_done",
                 b"sound-map stage=decode_done",
                 b"sound-map stage=vad_done",
             ]
@@ -213,6 +215,28 @@ def test_desktop_sound_map_finishes_with_parent_pipe_open(tmp_path):
                 proc.kill()
     record = json.loads(result.read_text(encoding="utf-8"))["map_record"]
     assert sound_map.validate_map_record(record, expected_identity=identity)["map_status"] == "ok"
+
+
+def test_frozen_sound_map_prefers_bundled_vad_asset(tmp_path, monkeypatch):
+    from backend.core import sound_map
+
+    asset_relative = Path("faster_whisper/assets/silero_vad_v6.onnx")
+    internal = tmp_path / "_internal"
+    bundled = internal / asset_relative
+    fallback = tmp_path / "site-packages" / asset_relative
+    for asset in (bundled, fallback):
+        asset.parent.mkdir(parents=True)
+        asset.touch()
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(internal), raising=False)
+    lookup = Mock(return_value=SimpleNamespace(origin=str(fallback.parents[1] / "__init__.py")))
+    monkeypatch.setattr(sound_map, "find_spec", lookup)
+
+    assert sound_map.bundled_vad_asset_path() == bundled
+    lookup.assert_not_called()
+    bundled.unlink()
+    assert sound_map.bundled_vad_asset_path() == fallback
+    lookup.assert_called_once_with("faster_whisper")
 
 
 @pytest.mark.parametrize("target,filename", [("win32", "ffmpeg.exe"), ("darwin", "ffmpeg")])
@@ -408,6 +432,10 @@ def packaging_project(tmp_path, monkeypatch):
                     shutil.copyfile(src, internal / dest / Path(src).name)
             elif flag == "--collect-all" and value == "mlx":
                 (internal / "libmlx.dylib").touch()
+            elif flag == "--collect-all" and value == "faster_whisper":
+                asset = internal / "faster_whisper/assets/silero_vad_v6.onnx"
+                asset.parent.mkdir(parents=True)
+                asset.write_bytes(b"Silero VAD fixture")
             elif flag == "--collect-all" and value == "ctranslate2" and sys.platform == "win32":
                 (internal / "ctranslate2").mkdir()
                 (internal / "ctranslate2/cudnn64_9.dll").write_bytes(b"cuDNN fixture")
@@ -446,7 +474,8 @@ def test_build_script_packages_onedir_for_the_host(packaging_project, monkeypatc
     assert values("--add-data") == expected_data
     collects = values("--collect-all")
     assert set("cryptography uvicorn fastapi starlette faster_whisper ctranslate2 funasr qwen_asr "
-               "transformers tokenizers librosa jieba zhconv nagisa yt_dlp yt_dlp_ejs torchaudio torch".split()) <= collects
+               "transformers tokenizers librosa jieba zhconv nagisa yt_dlp yt_dlp_ejs torchaudio torch "
+               "onnxruntime".split()) <= collects
     mlx = {"mlx", "mlx_whisper", "mlx_qwen3_asr"}
     assert collects & mlx == (mlx if apple else set())
     assert values("--exclude-module") & mlx == (set() if apple else mlx)
@@ -454,6 +483,7 @@ def test_build_script_packages_onedir_for_the_host(packaging_project, monkeypatc
     published = root / "src-tauri/resources/backend-dist"
     assert (published / exe_name).is_file()
     assert (published / "_internal/library").is_file()
+    assert (published / "_internal/faster_whisper/assets/silero_vad_v6.onnx").is_file()
     metallib = published / "_internal/mlx.metallib"
     assert metallib.is_file() == apple
     if apple:
@@ -463,6 +493,26 @@ def test_build_script_packages_onedir_for_the_host(packaging_project, monkeypatc
 
         for name in WHISPER_CUDA_DLLS:
             assert (published / "_internal" / WHISPER_CUDA_DIR / name).read_bytes() == b"NVIDIA fixture"
+
+
+def test_build_rejects_missing_silero_vad_before_replacing_backend(packaging_project, monkeypatch):
+    root, entry, build = packaging_project
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    previous = root / "src-tauri/resources/backend-dist/tingmo-backend"
+    previous.parent.mkdir(parents=True)
+    previous.write_bytes(b"previous")
+    create_onedir = build.side_effect
+
+    def omit_vad_asset(cmd, **kwargs):
+        create_onedir(cmd, **kwargs)
+        dist = Path(cmd[cmd.index("--distpath") + 1]) / "tingmo-backend"
+        (dist / "_internal/faster_whisper/assets/silero_vad_v6.onnx").unlink()
+
+    build.side_effect = omit_vad_asset
+    with pytest.raises(FileNotFoundError, match=r"silero_vad_v6\.onnx"):
+        entry()
+    assert previous.read_bytes() == b"previous"
 
 
 @pytest.mark.parametrize("missing_from", ["安装环境", "成品根目录"])
@@ -547,6 +597,7 @@ def test_factory_uses_packaged_tools_and_checks_sound_map(smoke_script, tmp_path
     calls = []
     track = {"index": 0, "codec_name": "aac", "sample_rate": "48000", "channels": 2}
     normal_stderr = b"Usage: python -m backend.worker <config.json>"
+    sound_map_stderr = b"old diagnostics\n" * 300 + "sound-map stage=onnx_done\n解码失败\n".encode("utf-8")
 
     def run(command, **kwargs):
         executable = Path(command[0])
@@ -572,6 +623,7 @@ def test_factory_uses_packaged_tools_and_checks_sound_map(smoke_script, tmp_path
         assert Path(command[0]) == backend and command[1] == "--sound-map"
         assert kwargs["stdin"] == subprocess.PIPE and kwargs["stderr"] != subprocess.PIPE
         assert kwargs["env"]["VSUB_BUNDLED_BIN_DIR"] == str(bins)
+        kwargs["stderr"].write(sound_map_stderr)
         request, result = (Path(command[command.index(name) + 1]) for name in ("--request", "--result"))
         payload = json.loads(request.read_text(encoding="utf-8"))
         assert payload["version"] == 1
@@ -599,6 +651,10 @@ def test_factory_uses_packaged_tools_and_checks_sound_map(smoke_script, tmp_path
 
     monkeypatch.setattr(sys, "argv", ["check_bundled_backend.py", str(resources)])
     monkeypatch.setattr(smoke_script.socket, "socket", lambda: nullcontext(Mock()))
+    waited = 60.25 if outcome == "timeout" else 0.5
+    monkeypatch.setattr(smoke_script, "time", SimpleNamespace(
+        monotonic=Mock(side_effect=[100.0, 100.0 + waited]),
+    ))
     for name in ("prepare_mlx_check", "check_windows_cuda_files", "check_uninstall_inventory", "check_server"):
         monkeypatch.setattr(smoke_script, name, Mock())
     monkeypatch.setattr(subprocess, "run", run)
@@ -608,9 +664,20 @@ def test_factory_uses_packaged_tools_and_checks_sound_map(smoke_script, tmp_path
         smoke_script.main()
         smoke_script.check_server.assert_called_once()
     else:
-        with pytest.raises(RuntimeError, match="声音地图"):
+        with pytest.raises(RuntimeError, match="声音地图") as error:
             smoke_script.main()
         smoke_script.check_server.assert_not_called()
+        if outcome in {"timeout", "nonzero"}:
+            message = str(error.value)
+            assert f"实际等待 {waited:.2f} 秒" in message
+            assert f"stderr 原始总字节数 {len(sound_map_stderr)}" in message
+            assert "sound-map stage=onnx_done" in message
+            if outcome == "timeout":
+                assert "等待超过 60 秒超时" in message and "清理退出码 72" in message
+                assert "进程退出码" not in message
+            else:
+                assert "运行失败" in message and "进程退出码 4" in message
+                assert "清理退出码" not in message
     assert calls == [ffmpeg, ffprobe, backend]
     assert not sample_paths[0].exists()
 

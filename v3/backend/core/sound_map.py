@@ -328,14 +328,21 @@ def _peak_memory_bytes():
 
 
 def bundled_vad_asset_path(package_dir=None) -> Path:
+    relative = Path("assets/silero_vad_v6.onnx")
     if package_dir is None:
-        # 主任务只需要模型文件指纹。把语音库导入留给有超时限制的子进程。
+        from backend.runtime_paths import bundle_root, is_frozen
+
+        if is_frozen():
+            asset = bundle_root() / "faster_whisper" / relative
+            if asset.is_file():
+                return asset
+        # 只查安装目录，不导入 Whisper 及其转录依赖。
         spec = find_spec("faster_whisper")
         if spec is None or spec.origin is None:
             raise RuntimeError("包内 Silero VAD 资源不可用")
         package_dir = Path(spec.origin).parent
 
-    asset = package_dir / "assets" / "silero_vad_v6.onnx"
+    asset = package_dir / relative
     if not asset.is_file():
         raise RuntimeError("包内 Silero VAD 资源不可用")
     return asset
@@ -375,19 +382,160 @@ def _decode_ffmpeg_pcm(media_path):
             _active_ffmpeg.discard(process)
 
 
+# Silero 推理与切分改编自 faster-whisper 1.2.1 的 vad.py，源自 snakers4/silero-vad。
+# MIT License
+# Copyright (c) 2023 SYSTRAN
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+def _silero_speech_probabilities(audio, asset_path, window_size, *, np, onnxruntime):
+    session_options = onnxruntime.SessionOptions()
+    session_options.inter_op_num_threads = 1
+    session_options.intra_op_num_threads = 1
+    session_options.enable_cpu_mem_arena = False
+    session_options.log_severity_level = 4
+    session = onnxruntime.InferenceSession(
+        str(asset_path), providers=["CPUExecutionProvider"], sess_options=session_options,
+    )
+
+    # 对齐或空输入也补一帧，和锁定版的补零规则一致。
+    padded = np.pad(audio, (0, window_size - len(audio) % window_size))
+    windows = padded.reshape(-1, window_size)
+    context = windows[:, -64:]
+    # context 是视图。清零也会改最后一帧的尾部，保持上游的输入顺序。
+    context[-1] = 0
+    inputs = np.concatenate([np.roll(context, 1, axis=0), windows], axis=1)
+
+    h = np.zeros((1, 1, 128), dtype=np.float32)
+    c = np.zeros((1, 1, 128), dtype=np.float32)
+    batch_size = 10000
+    outputs = []
+    for start in range(0, len(inputs), batch_size):
+        output, h, c = session.run(
+            None, {"input": inputs[start:start + batch_size], "h": h, "c": c},
+        )
+        outputs.append(output)
+    return np.concatenate(outputs, axis=0)
+
+
+def _silero_speech_timestamps(audio, asset_path, options, *, sampling_rate, np, onnxruntime):
+    window_size = 512
+    threshold = options["threshold"]
+    neg_threshold = options["neg_threshold"]
+    if neg_threshold is None:
+        neg_threshold = max(threshold - 0.15, 0.01)
+    min_speech_samples = sampling_rate * options["min_speech_duration_ms"] / 1000
+    pad_samples = sampling_rate * options["speech_pad_ms"] / 1000
+    max_speech_samples = sampling_rate * options["max_speech_duration_s"] - window_size - 2 * pad_samples
+    min_silence_samples = sampling_rate * options["min_silence_duration_ms"] / 1000
+    min_silence_at_max_speech = sampling_rate * 98 / 1000
+
+    probabilities = _silero_speech_probabilities(
+        audio, asset_path, window_size, np=np, onnxruntime=onnxruntime,
+    )
+    speeches = []
+    current_speech = {}
+    triggered = False
+    pending_end = 0
+    previous_end = next_start = 0
+
+    for index, probability in enumerate(probabilities):
+        sample = index * window_size
+        if probability >= threshold and pending_end:
+            pending_end = 0
+            if next_start < previous_end:
+                next_start = sample
+
+        if probability >= threshold and not triggered:
+            triggered = True
+            current_speech["start"] = sample
+            continue
+
+        if triggered and sample - current_speech["start"] > max_speech_samples:
+            if previous_end:
+                current_speech["end"] = previous_end
+                speeches.append(current_speech)
+                current_speech = {}
+                if next_start < previous_end:
+                    triggered = False
+                else:
+                    current_speech["start"] = next_start
+                previous_end = next_start = pending_end = 0
+            else:
+                current_speech["end"] = sample
+                speeches.append(current_speech)
+                current_speech = {}
+                previous_end = next_start = pending_end = 0
+                triggered = False
+                continue
+
+        if probability < neg_threshold and triggered:
+            if not pending_end:
+                pending_end = sample
+            silence_samples = sample - pending_end
+            if silence_samples > min_silence_at_max_speech:
+                previous_end = pending_end
+            if silence_samples < min_silence_samples:
+                continue
+            current_speech["end"] = pending_end
+            if pending_end - current_speech["start"] > min_speech_samples:
+                speeches.append(current_speech)
+            current_speech = {}
+            previous_end = next_start = pending_end = 0
+            triggered = False
+
+    if current_speech and len(audio) - current_speech["start"] > min_speech_samples:
+        current_speech["end"] = len(audio)
+        speeches.append(current_speech)
+
+    for index, speech in enumerate(speeches):
+        if index == 0:
+            speech["start"] = int(max(0, speech["start"] - pad_samples))
+        if index == len(speeches) - 1:
+            speech["end"] = int(min(len(audio), speech["end"] + pad_samples))
+            continue
+        next_speech = speeches[index + 1]
+        silence_samples = next_speech["start"] - speech["end"]
+        if silence_samples < 2 * pad_samples:
+            speech["end"] += int(silence_samples // 2)
+            next_speech["start"] = int(max(0, next_speech["start"] - silence_samples // 2))
+        else:
+            speech["end"] = int(min(len(audio), speech["end"] + pad_samples))
+            next_speech["start"] = int(max(0, next_speech["start"] - pad_samples))
+
+    return speeches
+
+
 def compute_sound_map(media_path, *, map_input_identity=None, diagnostics=None):
     import numpy as np
-    from faster_whisper.vad import VadOptions, get_speech_timestamps
+    print("sound-map stage=numpy_done", file=sys.stderr, flush=True)
+
+    import onnxruntime
+    print("sound-map stage=onnx_done", file=sys.stderr, flush=True)
 
     from backend.core.extractor import probe_audio_track_identity
 
-    print("sound-map stage=import_done", file=sys.stderr, flush=True)
     if diagnostics is not None and not isinstance(diagnostics, dict):
         raise ValueError("声音地图诊断容器无效")
     started = time.monotonic()
     media_path = Path(media_path)
+    asset_path = bundled_vad_asset_path()
     if map_input_identity is None:
-        asset_path = bundled_vad_asset_path()
         track_identity = probe_audio_track_identity(media_path)
         identity = build_map_input_identity(media_path, track_identity, asset_path)
     else:
@@ -397,12 +545,10 @@ def compute_sound_map(media_path, *, map_input_identity=None, diagnostics=None):
     audio /= 32768.0
     decode_seconds = time.monotonic() - decode_started
     print("sound-map stage=decode_done", file=sys.stderr, flush=True)
-    options = VadOptions(**VAD_OPTIONS)
     vad_started = time.monotonic()
-    raw_intervals = get_speech_timestamps(
-        audio,
-        options,
-        sampling_rate=MAP_SAMPLING_RATE,
+    raw_intervals = _silero_speech_timestamps(
+        audio, asset_path, VAD_OPTIONS,
+        sampling_rate=MAP_SAMPLING_RATE, np=np, onnxruntime=onnxruntime,
     )
     vad_seconds = time.monotonic() - vad_started
     print("sound-map stage=vad_done", file=sys.stderr, flush=True)
@@ -575,6 +721,7 @@ def stop_sound_map_process(process):
 
 
 def _run_cli(request_path, result_path) -> int:
+    print("sound-map stage=cli_start", file=sys.stderr, flush=True)
     from backend.core.safe_archive import read_json_archive, write_json_archive
 
     request_path = Path(request_path)

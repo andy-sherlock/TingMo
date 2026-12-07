@@ -18,7 +18,7 @@ from backend.core.hardware_detector import WHISPER_CUDA_DIR, WHISPER_CUDA_DLLS
 
 NAME = "tingmo-backend"
 PACKAGES = (
-    "cryptography", "uvicorn", "fastapi", "starlette", "faster_whisper", "ctranslate2",
+    "cryptography", "uvicorn", "fastapi", "starlette", "faster_whisper", "ctranslate2", "onnxruntime",
     # Qwen 导入日文分词器时会按文件路径读取 nagisa 的模块和内置词典。
     "funasr", "qwen_asr", "nagisa", "transformers", "tokenizers", "librosa", "jieba", "zhconv",
     "yt_dlp", "yt_dlp_ejs", "torchaudio", "torch", "modelscope",
@@ -91,7 +91,8 @@ def main():
         built = dist / NAME
         exe = NAME + (".exe" if windows else "")
         required = [exe, "_internal/pyproject.toml", "_internal/frontend/index.html",
-                    "_internal/frontend/fonts/SarasaUiSC-Regular.ttf", "_internal/frontend/fonts/LICENSE"]
+                    "_internal/frontend/fonts/SarasaUiSC-Regular.ttf", "_internal/frontend/fonts/LICENSE",
+                    "_internal/faster_whisper/assets/silero_vad_v6.onnx"]
         if apple_silicon:
             required.extend(["_internal/libmlx.dylib", "_internal/mlx.metallib"])
         if windows:
