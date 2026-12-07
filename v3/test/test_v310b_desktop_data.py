@@ -1,4 +1,5 @@
 """第三波会话 4 的离线回归。"""
+import errno
 import hashlib
 import json
 import subprocess
@@ -288,7 +289,7 @@ def test_unknown_whisper_model_does_not_enter_the_prepare_queue(monkeypatch):
 def test_prepare_failure_keeps_reason_and_retry_mode_after_queue_finishes(monkeypatch):
     registry = model_registry
     manager = prepare_manager
-    reason = "下载仓库缺少显卡组件清单（manifest.json）"
+    reason = "下载源缺少安装信息"
     monkeypatch.setattr(manager, "_prepare", {"running": False})
     monkeypatch.setattr(manager, "_repair_state", {})
     monkeypatch.setattr(manager, "_start_thread", lambda fn, *args: fn(*args))
@@ -358,8 +359,10 @@ def test_cuda_upgrade_publishes_only_verified_wheel_before_old_cleanup(tmp_path,
     old = cuda_root / "py311-torch2.11-cu126"
     old.mkdir(parents=True)
     (old / "manifest.json").write_text(json.dumps(
-        {"schema_version": 1, "ready": True, "compat_tag": old.name}), encoding="utf-8")
-    codes = old / "old.dll"
+        {"schema_version": 1, "ready": True, "compat_tag": old.name,
+         "files": ["torch/lib/old.dll"]}), encoding="utf-8")
+    codes = old / "site-packages/torch/lib/old.dll"
+    codes.parent.mkdir(parents=True)
     codes.write_bytes(b"old")
     sample = tmp_path / "fixture.whl"
     with ZipFile(sample, "w") as wheel:
@@ -398,13 +401,25 @@ def test_cuda_upgrade_publishes_only_verified_wheel_before_old_cleanup(tmp_path,
 
     monkeypatch.setattr(file_download, "model_file_download", fetch_manifest)
     monkeypatch.setattr(snapshot_download, "snapshot_download", fetch_wheel)
-    monkeypatch.setattr(prepare_manager, "_cuda_pack_busy", lambda p: p == old and outcome == "old_busy")
+    def check_handles(entries):
+        if entries[0][0] == old and outcome == "old_busy":
+            exc = PermissionError(errno.EACCES, "受控共享锁", str(codes))
+            exc.winerror = 32
+            raise exc
+
+    monkeypatch.setattr(prepare_manager, "_check_cuda_pack_handles", check_handles)
     probed = []
 
     def probe(folder):
         probed.append(folder)
         assert codes.read_bytes() == b"old"
-        assert folder.name == ".installing-" + registry.CUDA_TAG
+        assert folder == cuda_root / registry.CUDA_TAG
+        assert json.loads((folder / "manifest.json").read_text()) == {
+            "schema_version": 1, "ready": False, "compat_tag": registry.CUDA_TAG,
+            "files": ["torch/__init__.py", "torch/lib/torch_cuda.dll"],
+        }
+        assert desktop_entry.find_cuda_extension(registry.CUDA_TAG) is None
+        assert state["cuda_phase"] == "probe"
         if outcome == "probe_failed":
             raise RuntimeError("显卡探针失败")
         if outcome == "probe_timeout":
@@ -428,7 +443,7 @@ def test_cuda_upgrade_publishes_only_verified_wheel_before_old_cleanup(tmp_path,
         if outcome == "hash_mismatch":
             assert "完整性校验失败" in state["error"]
         if outcome == "probe_timeout":
-            assert state["error"] == "显卡组件初始化超时，请重试"
+            assert state["error"] == "检查显卡用时过长，请稍后重试。"
             assert "NVIDIA 驱动" not in state["error"]
     assert old.exists() == (outcome != "ready")
     if old.exists():
@@ -452,31 +467,24 @@ def test_cuda_prepare_reuses_a_verified_wheel_with_missing_local_manifest(tmp_pa
     monkeypatch.setattr(registry, "CUDA_WHEEL_SHA256", hashlib.sha256(wheel.read_bytes()).hexdigest())
     monkeypatch.setattr(desktop_entry, "probe_cuda_runtime", lambda _: None)
 
-    def fetch_manifest(*, model_id, file_path, local_dir):
-        assert model_id == registry.CUDA_REPO
-        assert Path(local_dir) == download
-        assert file_path == "manifest.json"
-        path = download / file_path
-        path.write_text(json.dumps({"compatibility_tag": registry.CUDA_TAG}), encoding="utf-8")
-        return str(path)
+    def no_network(**_kwargs):
+        pytest.fail("旧版本已下完的 wheel 通过指纹校验后应该断网也能安装")
 
-    def no_redownload(**_kwargs):
-        pytest.fail("旧版本已下完的 wheel 可以通过哈希校验，本次只需补清单")
-
-    monkeypatch.setattr(file_download, "model_file_download", fetch_manifest)
-    monkeypatch.setattr(snapshot_download, "snapshot_download", no_redownload)
+    monkeypatch.setattr(file_download, "model_file_download", no_network)
+    monkeypatch.setattr(snapshot_download, "snapshot_download", no_network)
     state = {}
     prepare_manager._download_cuda_runtime(registry.CUDA_KEY, state, Event())
     assert state.get("progress") == 100, state
+    assert state["cuda_reused_wheel"] is True
     assert desktop_entry.find_cuda_extension(registry.CUDA_TAG) == cuda_root / registry.CUDA_TAG / "site-packages"
 
 
 @pytest.mark.parametrize("failure, expected", [
-    ("remote_missing", "下载仓库缺少显卡组件清单（manifest.json）"),
-    ("local_missing", "显卡组件清单未保存"),
-    ("invalid_json", "显卡组件清单格式错误"),
-    ("sdk_bad_hash", "显卡组件清单校验失败"),
-    ("wrong_tag", "显卡包版本与当前软件不匹配"),
+    ("remote_missing", "下载源缺少安装信息"),
+    ("local_missing", "没能保存显卡组件的安装信息"),
+    ("invalid_json", "下载源的显卡安装信息有误"),
+    ("sdk_bad_hash", "显卡组件的安装信息校验没通过"),
+    ("wrong_tag", "显卡安装包与当前版本的听墨不匹配"),
     ("network", "无法连接到下载服务器"),
 ])
 def test_cuda_manifest_failure_does_not_start_wheel(tmp_path, monkeypatch, failure, expected):
@@ -584,7 +592,7 @@ def test_read_only_directory_is_reported_before_queueing(tmp_path, monkeypatch):
     monkeypatch.setattr(prepare_manager, "start_prepare", lambda *_a, **_k: pytest.fail("目录不可写时不能下载"))
     status = main.api_prepare({})
     assert status.status_code == 400
-    assert "模型与组件目录无法写入" in json.loads(status.body)["error"]
+    assert "模型与组件无法保存到这个文件夹" in json.loads(status.body)["error"]
 
 
 def test_manually_moved_cache_keeps_internal_paths_and_external_original(tmp_path, monkeypatch):
@@ -721,11 +729,11 @@ renderEnv({...base,cuda_component:{available:true,status:'enabled',action:null}}
 console.log(JSON.stringify({failed,enabled:screen()}));
 """)
     assert "超时" in result["failed"]["title"]
-    assert "已回退到 CPU" in result["failed"]["title"]
+    assert "辅助识别暂用处理器" in result["failed"]["html"]
     assert result["failed"]["button"] == "一键升级"
     assert "detail" not in result["failed"]
     assert "探针超时" in result["failed"]["cuda"]
-    assert result["enabled"]["cuda"] == "PyTorch 显卡加速已启用"
+    assert result["enabled"]["cuda"] == "辅助识别的显卡加速已启用"
     assert "env-dot ok" in result["enabled"]["dots"].split('id="envStatecuda"')[1]
     assert "显卡组件</span>" in result["enabled"]["dots"]
 
@@ -734,10 +742,10 @@ def test_frontend_shows_gpu_probe_timeout_when_voice_model_is_missing():
     from test.test_v310b_prepare_banner import _run_page
 
     state = _run_page("""
-const cuda={available:true,status:'probe_failed',action:'upgrade',reason:'显卡组件启动检查超时'};
+const cuda={available:true,status:'probe_failed',action:'upgrade',reason:'检查显卡用时过长'};
 renderEnv({...base,whisper:absent,cuda_component:cuda});
 console.log(JSON.stringify(screen()));
 """)
-    assert state["title"] == "运行环境未准备好（显卡组件启动检查超时）"
+    assert state["title"] == "还缺少生成字幕所需的组件。检查显卡用时过长"
     assert "detail" not in state
-    assert state["cuda"].count("显卡组件启动检查超时") == 1
+    assert state["cuda"].count("检查显卡用时过长") == 1

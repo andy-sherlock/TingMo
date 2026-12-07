@@ -106,7 +106,7 @@ def test_emit_subtitle_output_error_includes_existing_srt(monkeypatch, tmp_path)
         srt_path=srt,
         sound_reference_summary={
             "status": "unavailable",
-            "message": "声音参考未使用，字幕仍已生成。",
+            "message": "本次已跳过人声检查。",
             "reason_code": "map_compute_failed",
         },
     )
@@ -123,7 +123,7 @@ def test_emit_subtitle_output_error_includes_existing_srt(monkeypatch, tmp_path)
         "failed_segments": [],
         "sound_reference": {
             "status": "unavailable",
-            "message": "声音参考未使用，字幕仍已生成。",
+            "message": "本次已跳过人声检查。",
             "reason_code": "map_compute_failed",
         },
     }]

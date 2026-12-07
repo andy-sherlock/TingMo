@@ -1,5 +1,6 @@
 """P367：worker 翻译后必须走 done 或 partial 的真实终态分叉。"""
 
+import hashlib
 import io
 import json
 import subprocess
@@ -21,8 +22,8 @@ VALID_SRT = "1\n00:00:00,000 --> 00:00:01,000\n你好\n"
 
 def _write_probe_video(path: Path) -> None:
     result = subprocess.run(
-        ["ffmpeg", "-nostdin", "-f", "lavfi",
-         "-i", "color=c=black:s=32x32:d=0.1", "-y", str(path)],
+        ["ffmpeg", "-nostdin", "-f", "lavfi", "-i", "color=c=black:s=32x32:d=0.1",
+         "-f", "lavfi", "-i", "sine=frequency=440:duration=0.1", "-shortest", "-y", str(path)],
         capture_output=True,
     )
     if result.returncode != 0 or not path.is_file():
@@ -52,21 +53,18 @@ class FakeCheckpoint:
 def _run_worker(
     monkeypatch, tmp_path, *, accept=False, retry=False, all_success=False,
     reject_accept=False, terminal_failure=None, translation_summary=None,
-    output_mode="mux", with_voiced_gap=False,
+    output_mode="mux", with_voiced_gap=False, job_name="job", run_id="run-1",
 ):
-    job_dir = tmp_path / "job"
+    job_dir = tmp_path / job_name
     FakeCheckpoint.events = []
     job_dir.mkdir()
     save_dir = tmp_path / "user-save"
     save_dir.mkdir(exist_ok=True)
     # P388：Worker 必须由父进程授予运行身份，否则在写任何任务文件前就拒绝。
-    monkeypatch.setenv("VIDEO_SUBBER_RUN_ID", "run-1")
+    monkeypatch.setenv("VIDEO_SUBBER_RUN_ID", run_id)
     # 铁律 7：Worker 送货前后都要比对 meta.json 的权威 run_id。父进程在启动
     # Worker 之前就把它写进 meta.json（main.py 的 _write_json_atomic 早于
     # worker_manager.start），测试必须还原这个前置条件。
-    (job_dir / "meta.json").write_text(
-        json.dumps({"status": "running", "run_id": "run-1"}), encoding="utf-8"
-    )
     video = job_dir / "input.mp4"
     video.write_bytes(b"video")
     config = {
@@ -83,6 +81,10 @@ def _run_worker(
         # 否则测试会往用户的 ~/Downloads/Video-Subber 里写垃圾。
         "savePath": str(save_dir),
     }
+    (job_dir / "meta.json").write_text(json.dumps({
+        "status": "running", "run_id": run_id, "config": config, "source_path": str(video),
+        "file_hash": hashlib.sha256(video.read_bytes()).hexdigest(),
+    }), encoding="utf-8")
     if accept:
         config["_accept_partial"] = True
     if retry:
@@ -232,6 +234,8 @@ def _run_worker(
     def fake_mux(video_path, ass_path, srt_path, video_out, video_out_mux, burn, mux, cfg):
         calls["mux"] += 1
         # 同理，成品视频要 ffprobe 认得（is_valid_media_file）。
+        if burn:
+            _write_probe_video(Path(video_out))
         if mux:
             _write_probe_video(Path(video_out_mux))
 
@@ -260,7 +264,7 @@ def test_unresolved_failures_stop_before_subtitle_and_emit_partial(monkeypatch, 
     assert partial["primary_failure_kind"] == "timeout"
     assert partial["sound_reference"] == {
         "status": "unavailable",
-        "message": "声音参考未使用，字幕仍已生成。",
+        "message": "本次已跳过人声检查。",
         "reason_code": "map_compute_failed",
     }
     assert calls == {"subtitle": 0, "mux": 0, "old_removed": None}
@@ -307,7 +311,7 @@ def test_retry_that_fills_every_line_is_the_only_path_to_done(monkeypatch, tmp_p
     done = next(message for message in messages if message["type"] == "done")
     assert done["sound_reference"] == {
         "status": "unavailable",
-        "message": "声音参考未使用，字幕仍已生成。",
+        "message": "本次已跳过人声检查。",
         "reason_code": "map_compute_failed",
     }
     assert all(message["type"] != "partial" for message in messages)
@@ -331,7 +335,7 @@ def test_terminal_errors_after_sound_map_keep_public_summary(
     error = next(message for message in messages if message["type"] == "error")
     assert error["sound_reference"] == {
         "status": "unavailable",
-        "message": "声音参考未使用，字幕仍已生成。",
+        "message": "本次已跳过人声检查。",
         "reason_code": "map_compute_failed",
     }
 

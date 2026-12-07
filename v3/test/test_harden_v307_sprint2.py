@@ -5,6 +5,7 @@ Run: cd v3 && .venv/bin/python -m pytest test/test_harden_v307_sprint2.py -v
 import json
 import sys
 import logging
+import socket
 import tempfile
 from pathlib import Path
 
@@ -99,11 +100,15 @@ class TestP243SSRF(unittest.TestCase):
 
     def test_accepts_public_https(self):
         from backend.main import _verify_safe_url
-        self.assertTrue(_verify_safe_url("https://api.openai.com/v1/models"))
+        dns = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+        with patch("socket.getaddrinfo", return_value=dns):
+            self.assertTrue(_verify_safe_url("https://api.openai.com/v1/models"))
 
     def test_accepts_public_http(self):
         from backend.main import _verify_safe_url
-        self.assertTrue(_verify_safe_url("http://api.deepseek.com/v1/models"))
+        dns = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 80))]
+        with patch("socket.getaddrinfo", return_value=dns):
+            self.assertTrue(_verify_safe_url("http://api.deepseek.com/v1/models"))
 
     def test_list_llm_models_uses_verify(self):
         """list_llm_models source must call _verify_safe_url for custom endpoints."""

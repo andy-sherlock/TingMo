@@ -37,7 +37,7 @@ console.log(JSON.stringify({before,after:nodes.vbSub.textContent,
     assert result["before"] == "处理中"
     assert result["after"] == result["card"]
     assert ("成品已保存" if ready else "没有找到") in result["after"]
-    assert "名字写法" in result["warning"]
+    assert "人名地名可能不一致" in result["warning"]
     assert result["otherRunning"]
 
 
@@ -116,8 +116,8 @@ console.log(JSON.stringify([before,$('vbSub').textContent,$('step-current').text
 """
     assert _run_node(script) == [
         "处理中",
-        "已按你的选择导出，仍有 1 句未翻译",
-        "已按你的选择导出，仍有 1 句未翻译",
+        "字幕已保存，还剩 1 句没翻译",
+        "字幕已保存，还剩 1 句没翻译",
     ]
 
 

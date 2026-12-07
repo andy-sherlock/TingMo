@@ -334,7 +334,7 @@ def test_process_exit_adopts_latest_partial_snapshot_from_disk(monkeypatch, tmp_
     assert main.JOBS[job_id]["primary_failure_kind"] == "rate_limit"
     assert snapshot["result"]["quality"]["sound_reference"] == {
         "status": "unavailable",
-        "message": "声音参考未使用，字幕仍已生成。",
+        "message": "本次已跳过人声检查。",
         "reason_code": "map_compute_failed",
     }
 
@@ -909,8 +909,9 @@ def test_direct_resume_start_failure_converges_to_error_with_new_identity(
     assert main.JOBS[job_id]["output_ready"] is False
 
 
-def test_transcription_progress_reports_real_audio_times_without_fixed_percent(
-    monkeypatch, tmp_path
+@pytest.mark.parametrize("whisper_streaming", [False, True])
+def test_transcription_progress_reports_real_audio_times(
+    monkeypatch, tmp_path, whisper_streaming,
 ):
     from backend import worker
 
@@ -928,6 +929,7 @@ def test_transcription_progress_reports_real_audio_times_without_fixed_percent(
         kwargs["progress_callback"]({
             "completed_segments": 10,
             "processed_duration": 30.0,
+            **({"whisper_attempt": 1} if whisper_streaming else {}),
         })
         segment = worker.Segment(0, 0.0, 30.0, "hello")
         receipt = worker.TranscriptionReceipt(
@@ -953,7 +955,12 @@ def test_transcription_progress_reports_real_audio_times_without_fixed_percent(
         if json.loads(line).get("type") == "transcription_progress"
     ]
     running = next(event for event in events if event["completed_segments"] == 10)
-    assert "percent" not in running
+    if whisper_streaming:
+        assert running["percent"] == 12  # 5 + 27 × 30/120，四舍五入
+        assert running["whisper_attempt"] == 1
+        assert events[-1]["percent"] == 32
+    else:
+        assert "percent" not in running
     assert running["transcription_started_at"] == 1000.0
     assert running["audio_total_duration"] == 120.0
     assert running["audio_processed_duration"] == 30.0
@@ -1008,6 +1015,65 @@ def test_transcription_progress_falls_back_to_real_segments_and_elapsed_time(
     assert running["audio_processed_duration"] is None
     assert running["audio_remaining_duration"] is None
     assert running["elapsed_seconds"] == 7
+
+
+def test_parallel_qwen_callback_cannot_overwrite_a_whisper_cpu_restart(monkeypatch, tmp_path):
+    from backend import worker
+
+    output = io.StringIO()
+    monkeypatch.setattr(worker, "_real_stdout", output)
+    monkeypatch.setattr("backend.core.extractor.get_video_duration", lambda _: 120.0)
+    entered_qwen, release_qwen = threading.Event(), threading.Event()
+    entered_whisper, finished_whisper = threading.Event(), threading.Event()
+
+    class DelayedQwenProgress(dict):
+        def get(self, key, default=None):
+            if key == "completed_segments":
+                entered_qwen.set()
+                release_qwen.wait(2)
+            return super().get(key, default)
+
+    def fake_transcribe(*_args, progress_callback, **_kwargs):
+        def whisper_attempts():
+            entered_whisper.set()
+            for attempt, segments, seconds in ((1, 8, 72), (2, 0, 0), (2, 1, 12)):
+                progress_callback({"whisper_attempt": attempt, "completed_segments": segments,
+                                   "processed_duration": seconds})
+            finished_whisper.set()
+
+        qwen = threading.Thread(target=progress_callback, args=(
+            DelayedQwenProgress(completed_segments=90, processed_duration=120),
+        ))
+        whisper = threading.Thread(target=whisper_attempts)
+        qwen.start()
+        try:
+            assert entered_qwen.wait(1)
+            whisper.start()
+            assert entered_whisper.wait(1)
+            # 有串行保护时，Whisper 会在前一条消息释放后才写状态。
+            finished_whisper.wait(0.2)
+        finally:
+            release_qwen.set()
+            qwen.join(2)
+            if whisper.ident is not None:
+                whisper.join(2)
+        assert not qwen.is_alive() and not whisper.is_alive()
+        return worker.TranscriptionEnvelope(
+            [worker.Segment(0, 0.0, 12.0, "hello")],
+            worker.TranscriptionReceipt(
+                routed_primary="whisper", actual_primary="whisper", word_source="whisper_word_timestamps",
+                source_text="hello", source_words=[{"text": "hello", "start": 0.0, "end": 12.0}],
+                language_decision=locked_decision(), artifact_language_check="ok",
+            ),
+        )
+
+    monkeypatch.setattr(worker, "transcribe_v2", fake_transcribe)
+    worker._step_transcribe(
+        "start", str(tmp_path / "audio.wav"), tmp_path / "transcript.json", "large-v2", "standard",
+        tmp_path, {}, _CheckpointRecorder(),
+    )
+    events = [json.loads(line) for line in output.getvalue().splitlines()]
+    assert [event["percent"] for event in events if "whisper_attempt" in event] == [21, 5, 8, 32]
 
 
 def test_transcription_progress_is_available_to_websocket_and_polling(

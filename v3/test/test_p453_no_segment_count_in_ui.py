@@ -30,7 +30,7 @@ def test_sound_analysis_keeps_its_label_but_shows_no_segment_count():
         "transcription_phase": "analyzing_sound", "completed_segments": 7,
     })
 
-    assert state["display_message"] == "正在分析声音类型，请稍等"
+    assert state["display_message"] == "正在分辨说话声和其他声音"
     assert "已识别" not in (state["activity"] or "")
 
 

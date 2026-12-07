@@ -147,7 +147,8 @@ class TestMuxSubtitlesErrors(unittest.TestCase):
                     mux_subtitles("input.mp4", "subs.srt", "output.mp4")
                 self.assertEqual(ctx.exception.stage, "burn")
                 self.assertEqual(ctx.exception.failure_kind, "ffmpeg_not_installed")
-                self.assertIn("FFmpeg", ctx.exception.user_message)
+                self.assertIn("视频处理组件缺失", ctx.exception.user_message)
+                self.assertIn("ffmpeg=", ctx.exception.technical_detail)
 
     def test_ffmpeg_nonzero_exit_raises_runtime_error(self):
         """When ffmpeg returns non-zero, RuntimeError should be raised."""

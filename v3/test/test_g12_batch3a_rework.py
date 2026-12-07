@@ -691,7 +691,7 @@ class TestShortfallLivesInTheTaskCard(unittest.TestCase):
                   "message": "语音识别未完成：已处理到 20:00，未生成字幕。"
                              "语音识别模型加载失败，请完成运行环境准备后重试。"}
 
-    _SOUND = {"status": "unavailable", "message": "声音参考未使用，字幕仍已生成。"}
+    _SOUND = {"status": "unavailable", "message": "本次已跳过人声检查。"}
 
     def test_shortfall_appears_in_the_card_summary(self):
         out = _run_quality_summary({
@@ -708,13 +708,13 @@ class TestShortfallLivesInTheTaskCard(unittest.TestCase):
             "transcription_shortfall": self._SHORTFALL,
             "sound_reference": self._SOUND})
         text = out["text"]
-        self.assertLess(text.index("已处理到 20:00"), text.index("声音参考未使用"))
+        self.assertLess(text.index("已处理到 20:00"), text.index("本次已跳过人声检查"))
 
     def test_no_shortfall_changes_nothing(self):
         """回归：没有欠账时，原来那几样一个字都不许变。（D-3：存疑句数已不显示。）"""
         out = _run_quality_summary({
             "transcription_shortfall": None, "sound_reference": self._SOUND})
-        self.assertEqual(out["text"], "声音参考未使用，字幕仍已生成。")
+        self.assertEqual(out["text"], "本次已跳过人声检查。")
 
 
 class TestFailedJobWithShortfallSurvivesRefresh(unittest.TestCase):
@@ -1020,22 +1020,33 @@ class TestRanAndFailedIsNotTheSameAsNeverRan(unittest.TestCase):
 
 
 def _run_dismiss(card_classes: list):
-    """在 node 里**真跑** dismissTerminalCard，返回它发出的 DELETE 请求。"""
+    """在 Node 中点任务卡的 ×，记录确认前后的删除请求。"""
     source = f"""
 const calls = [];
+const activeJobs = {{}};
+let confirm;
 const card = {{ _cls: new Set({_json.dumps(card_classes)}),
-  classList: {{ contains: c => card._cls.has(c) }}, remove(){{}} }};
+  classList: {{ contains: c => card._cls.has(c) }}, querySelector: () => null }};
 globalThis.$ = (id) => (id === 'card-J' ? card
   : id === 'shortfallWarn' ? {{classList:{{remove(){{}}}}}} : null);
-globalThis.fetch = (url, opt) => {{ calls.push({{url, method: (opt||{{}}).method}});
-  return Promise.resolve({{ok:true}}); }};
+globalThis.fetchWithTimeout = async (url, opt) => {{
+  calls.push({{url, method: opt.method}});
+  return {{ok:true, json:async()=>({{ok:true}})}};
+}};
+globalThis.setInfoModal = (_, __, actions) => {{ confirm=actions.find(action=>action.danger).onClick; }};
 globalThis.removeCard = () => {{}};
 globalThis.refreshStartBtn = () => {{}};
 globalThis.document = {{ querySelectorAll: () => [] }};
 {_js_function('refreshShortfallBanner')}
 {_js_function('dismissTerminalCard')}
-dismissTerminalCard('J');
-console.log(JSON.stringify(calls));
+{_js_function('discardInterruptedCard')}
+{_js_function('cancelCard')}
+(async()=>{{
+  cancelCard('J');
+  const beforeConfirm=calls.slice();
+  if(confirm)await confirm();
+  console.log(JSON.stringify({{beforeConfirm,calls}}));
+}})().catch(error=>{{console.error(error);process.exitCode=1}});
 """
     r = _sp.run(["node", "-e", source], text=True, capture_output=True)
     assert r.returncode == 0, r.stderr
@@ -1043,34 +1054,20 @@ console.log(JSON.stringify(calls));
 
 
 class TestDismissedFailureDoesNotComeBack(unittest.TestCase):
-    """外审第三轮③（**我上一轮返工的副作用**）：
-    **用户点 × 关掉失败卡，刷新一下它又回来了。**
+    """失败卡确认后清掉后台记录，完成卡继续保留成品记录。"""
 
-    我上一轮让「带欠账说明的失败任务刷新后能重新发现」——那一半是对的，
-    **但没管用户主动关掉它之后怎么办**：
-      · 实时失败后前端已把任务从 `activeJobs` 删掉；
-      · 用户点 × → `dismissTerminalCard` **只删界面，不通知后端**；
-      · 而后端现在规定这类任务必须出现在刷新列表里。
-    → 下次刷新，同一张失败卡又回来。
-
-    旁边的 `dismissRestoredCard`（恢复来的卡片）**早就会发 DELETE**，
-    只有实时终态这条路漏了。照它补齐即可，后端 `DELETE /api/jobs/{id}` 一直都在。
-
-    **done 卡片不许删**：成品还要能「在文件夹中显示」，
-    这也是 `dismissRestoredCard` 的既有规则（`restoredStatus !== 'done'` 才删）。
-    """
-
-    def test_closing_a_failure_card_deletes_the_backend_record(self):
-        calls = _run_dismiss(["job-card", "job-card-error-terminal"])
-        deletes = [c for c in calls if c.get("method") == "DELETE"]
+    def test_confirming_failure_card_deletion_deletes_the_backend_record(self):
+        result = _run_dismiss(["job-card", "job-card-error-terminal"])
+        self.assertEqual(result["beforeConfirm"], [])
+        deletes = [c for c in result["calls"] if c.get("method") == "DELETE"]
         self.assertEqual(len(deletes), 1,
                          "关掉失败卡没通知后端——刷新一下它就回来了")
         self.assertIn("/api/jobs/J", deletes[0]["url"])
 
     def test_closing_a_done_card_keeps_the_record(self):
         """回归：成功任务的记录不许删——成品还要能在文件夹里找到。"""
-        calls = _run_dismiss(["job-card", "job-card-done"])
-        self.assertEqual([c for c in calls if c.get("method") == "DELETE"], [],
+        result = _run_dismiss(["job-card", "job-card-done"])
+        self.assertEqual([c for c in result["calls"] if c.get("method") == "DELETE"], [],
                          "删掉成功任务的记录，用户就找不到自己的成品了")
 
 
@@ -1279,7 +1276,7 @@ class TestUiPromisesOnlyWhatItCanDeliver(unittest.TestCase):
         got = _run_effective_mode("movie.mp4", None, None, "burn")
         self.assertFalse(got["audio"])
         self.assertEqual(got["mode"], "burn", "换回视频要恢复用户原来的选择")
-        self.assertEqual(got["label"], "开始生成并烧录")
+        self.assertEqual(got["label"], "开始生成带字幕的视频")
 
     def test_local_audio_path_also_collapses(self):
         """本地路径输入框是独立的一条入口，同样要算。"""
@@ -1289,7 +1286,7 @@ class TestUiPromisesOnlyWhatItCanDeliver(unittest.TestCase):
     def test_local_video_path_keeps_choice(self):
         got = _run_effective_mode(None, "/movies/a.mkv", None, "mux")
         self.assertEqual(got["mode"], "mux")
-        self.assertEqual(got["label"], "开始生成并封装字幕")
+        self.assertEqual(got["label"], "开始生成带字幕的视频")
 
     def test_url_keeps_user_choice(self):
         """URL 下载前不知道里面是什么——**不许猜**，保持用户选择，后端会收敛。"""

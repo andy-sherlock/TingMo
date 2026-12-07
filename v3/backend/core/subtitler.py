@@ -9,7 +9,7 @@ from pathlib import Path
 from backend.core.checkpoint import ensure_no_symlink
 from backend.core.display_timeline import SPLIT_MARK, assert_timeline_valid
 from backend.core.zh_script import convert_segments, to_script
-from backend.runtime_paths import bundled_bin_dirs, fonts_dir, subprocess_no_window_kwargs
+from backend.runtime_paths import bundled_bin_dirs, fonts_dir, is_frozen, subprocess_no_window_kwargs
 
 _DEFAULT_FONT = "Sarasa UI SC"
 _FONTS_DIR = fonts_dir()
@@ -31,6 +31,15 @@ class SubtitleOutputError(RuntimeError):
         self.failure_kind = failure_kind
         self.user_message = user_message
         self.technical_detail = technical_detail
+
+
+def _missing_video_component(ffmpeg):
+    advice = "请重新安装听墨。" if is_frozen() else "请到首页顶部查看安装方法。"
+    return SubtitleOutputError(
+        stage="burn", failure_kind="ffmpeg_not_installed",
+        user_message=f"视频处理组件缺失，无法生成带字幕的视频。{advice}",
+        technical_detail=f"ffmpeg={ffmpeg!r}",
+    )
 
 
 def _to_srt_time(seconds: float) -> str:
@@ -209,15 +218,7 @@ def mux_subtitles(video_path: str, srt_path: str, output_path: str,
     """
     ffmpeg = _find_ffmpeg()
     if not (shutil.which(ffmpeg) or os.path.isfile(ffmpeg)):
-        raise SubtitleOutputError(
-            stage="burn",
-            failure_kind="ffmpeg_not_installed",
-            user_message=(
-                "没有检测到 FFmpeg，无法生成带字幕的视频。"
-                "请先完成运行环境准备，然后重试。"
-            ),
-            technical_detail=f"ffmpeg={ffmpeg!r}",
-        )
+        raise _missing_video_component(ffmpeg)
 
     ext = os.path.splitext(output_path)[1].lower()
     codec = "mov_text" if ext in (".mp4", ".m4v", ".mov") else "srt"
@@ -304,15 +305,7 @@ def burn_subtitles(video_path: str, ass_path: str, output_path: str,
     import tempfile, shutil as _shutil
     ffmpeg = _find_ffmpeg()
     if not (shutil.which(ffmpeg) or os.path.isfile(ffmpeg)):
-        raise SubtitleOutputError(
-            stage="burn",
-            failure_kind="ffmpeg_not_installed",
-            user_message=(
-                "没有检测到 FFmpeg，无法生成带字幕的视频。"
-                "请先完成运行环境准备，然后重试。"
-            ),
-            technical_detail=f"ffmpeg={ffmpeg!r}",
-        )
+        raise _missing_video_component(ffmpeg)
 
     tmp_ass = None
     try:

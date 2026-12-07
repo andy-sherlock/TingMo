@@ -232,7 +232,7 @@ def test_fault_advice_goes_through_worker_and_page_without_resubmission():
     from test.test_d1_frontend import _fn, _run
 
     exc = tv._precise_failure("千问", "未提供完整可用的正文")
-    delivered = worker._terminal_error_message(exc)
+    delivered = worker._terminal_error_fields(exc)["message"]
     js = _fn("hasUserAdvice") + "\n" + _fn("formatJobErrorText") + "\n"
     display = _run(
         js

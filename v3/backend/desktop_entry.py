@@ -7,10 +7,14 @@ import multiprocessing
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 
-from backend.runtime_paths import cuda_runtime_roots, is_frozen, settings_root, subprocess_no_window_kwargs
+from backend.runtime_paths import (
+    cuda_runtime_roots, direct_path_stat, is_frozen, is_link_or_reparse_point,
+    settings_root, subprocess_no_window_kwargs,
+)
 
 _log = logging.getLogger(__name__)
 _CUDA_VERSION = "12.6"
@@ -31,32 +35,52 @@ def cuda_runtime_compat_tag(bundled_torch_version):
     return f"{python}-torch{match[1]}-{_CUDA_VARIANT}"
 
 
-def _validated_extension(folder, tag):
+def _read_cuda_manifest(folder, tag):
     manifest_file = folder / "manifest.json"
-    if not manifest_file.resolve().is_relative_to(folder):
-        raise ValueError("manifest 路径指向扩展目录之外")
+    if not stat.S_ISREG(direct_path_stat(manifest_file).st_mode):
+        raise ValueError("manifest 不是普通文件")
     manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
     if (not isinstance(manifest, dict) or type(manifest.get("schema_version")) is not int
-            or manifest["schema_version"] != 1 or manifest.get("ready") is not True
+            or manifest["schema_version"] != 1 or not isinstance(manifest.get("ready"), bool)
             or manifest.get("compat_tag") != tag):
-        raise ValueError("manifest 未就绪、格式不支持或兼容标签不匹配")
+        raise ValueError("manifest 格式不支持或兼容标签不匹配")
+    return manifest
+
+
+def _cuda_package_entries(folder, *, variant=None):
+    """列出已确认无链接的包内文件。variant 只用于首层包名白名单。"""
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if variant is not None and not is_cuda_wheel_package(entry.name, variant=variant):
+                raise ValueError(f"扩展目录包含不支持的项目：{entry.name}")
+            info = entry.stat(follow_symlinks=False)
+            if is_link_or_reparse_point(info) or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                raise ValueError(f"扩展目录包含链接或其他不支持的文件：{entry.name}")
+            path = Path(entry.path)
+            yield path, info
+            if stat.S_ISDIR(info.st_mode):
+                yield from _cuda_package_entries(path)
+
+
+def _validated_extension(folder, tag, *, allow_unready=False):
+    manifest = _read_cuda_manifest(folder, tag)
+    if not manifest["ready"] and not allow_unready:
+        raise ValueError("manifest 尚未就绪")
     packages = folder / "site-packages"
     torch_init = packages / "torch/__init__.py"
     torch_lib = packages / "torch/lib"
-    if (not torch_init.is_file() or not torch_lib.is_dir()
-            or not all(p.resolve().is_relative_to(folder) for p in (packages, torch_init, torch_lib))):
+    if (not stat.S_ISREG(direct_path_stat(torch_init).st_mode)
+            or not stat.S_ISDIR(direct_path_stat(torch_lib).st_mode)):
         raise ValueError("扩展缺少独立的 torch 包或 torch/lib")
-    # Only unpack the official torch wheel. Other libraries use the bundle's
-    # locked dependencies and must not be shadowed by the extension.
-    for child in packages.iterdir():
-        if not child.resolve().is_relative_to(folder) or not is_cuda_wheel_package(child.name):
-            raise ValueError(f"扩展目录包含不支持的项目：{child.name}")
+    # 内置依赖继续用锁定版本，外置包只允许提供 torch wheel 的文件。
+    for _ in _cuda_package_entries(packages, variant=_CUDA_VARIANT):
+        pass
     return packages
 
 
-def is_cuda_wheel_package(name):
+def is_cuda_wheel_package(name, *, variant=_CUDA_VARIANT):
     return name in {"torch", "torchgen", "functorch"} or bool(
-        re.fullmatch(rf"torch-[0-9.]+\+{_CUDA_VARIANT}\.dist-info", name)
+        re.fullmatch(rf"torch-[0-9.]+\+{re.escape(variant)}\.dist-info", name)
     )
 
 
@@ -64,11 +88,13 @@ def find_cuda_extension(tag, *, report_invalid=False):
     invalid = False
     for root in cuda_runtime_roots():
         folder = root / tag
-        if not folder.is_dir():
-            continue
         try:
-            if folder.resolve() != folder:
-                raise ValueError("兼容目录指向外部位置")
+            try:
+                info = direct_path_stat(folder)
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISDIR(info.st_mode):
+                raise ValueError("兼容目录不是文件夹")
             return _validated_extension(folder, tag)
         except (OSError, ValueError, RuntimeError) as exc:
             invalid = True
@@ -136,7 +162,7 @@ def probe_cuda_runtime(folder=None):
         detail = lines[-1] if lines else f"退出码 {result.returncode}"
         _log.warning("外置 PyTorch 预检失败：%s", detail)
         _log.debug("显卡预检输出（退出码 %s）\n%s\n%s", result.returncode, result.stdout, result.stderr)
-        raise RuntimeError("显卡组件未通过 CUDA 运算检查，请检查 NVIDIA 驱动或重新准备组件")
+        raise RuntimeError("显卡加速检查没通过，请检查显卡驱动，或重新安装显卡组件。")
 
 
 def _mount_windows_cuda_runtime(*, probe=False, staged_folder=None):
@@ -153,10 +179,10 @@ def _mount_windows_cuda_runtime(*, probe=False, staged_folder=None):
         tag = cuda_runtime_compat_tag(importlib.metadata.version("torch"))
         if staged_folder is not None:
             folder = Path(staged_folder)
-            if (not probe or folder.resolve() != folder or folder.name != ".installing-" + tag
+            if (not probe or folder.name not in {tag, ".installing-" + tag}
                     or folder.parent not in cuda_runtime_roots()):
                 raise ValueError("显卡组件临时目录无效")
-            packages = _validated_extension(folder, tag)
+            packages = _validated_extension(folder, tag, allow_unready=True)
         else:
             packages = find_cuda_extension(tag, report_invalid=True)
         if packages is None:
@@ -174,13 +200,13 @@ def _mount_windows_cuda_runtime(*, probe=False, staged_folder=None):
         _load_external_torch(packages, tag, probe=probe)
     except subprocess.TimeoutExpired as exc:
         _log.warning("Windows GPU 扩展探针等待超过 %s 秒，使用内置 CPU 版 PyTorch", exc.timeout)
-        return report("probe_failed", "显卡组件启动检查超时")
+        return report("probe_failed", "检查显卡用时过长，请稍后重试。")
     except Exception as exc:
         _log.warning("跳过 Windows GPU 扩展，使用内置 PyTorch：%s", exc)
         reason = {
             "incompatible": "显卡组件版本不匹配或文件不完整",
-            "probe_failed": "显卡组件未通过 CUDA 运算检查，请检查 NVIDIA 驱动",
-            "load_failed": "后台未能加载显卡组件，请检查 NVIDIA 驱动或重新准备组件",
+            "probe_failed": "显卡加速检查没通过，请检查显卡驱动。",
+            "load_failed": "听墨没能启用显卡加速，请检查显卡驱动，或重新安装显卡组件。",
         }
         return report(stage, reason[stage])
     return report("enabled", compat_tag=tag)

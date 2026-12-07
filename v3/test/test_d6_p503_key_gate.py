@@ -25,7 +25,7 @@ def test_translation_without_any_key_fails_loudly():
         orchestrator.translate_with_orchestrator(texts=["hello"], api_keys=[])
     message = str(excinfo.value)
     assert "API Key" in message
-    assert worker._terminal_error_message(excinfo.value) == message, \
+    assert worker._terminal_error_fields(excinfo.value)["message"] == message, \
         "任务卡上要原样显示这句人话，不能被改写成「处理过程中断」"
 
 
@@ -68,7 +68,7 @@ def test_gate_without_key_allows_language_recognition():
 def test_get_key_button_opens_the_guide():
     data = _run_node(_error_card_js({"stage": "translate", "failure_kind": "no_key"}, """
 let drawer=[],guided=0;function openSettingsDrawer(tab){drawer.push(tab)}function openKeyGuide(){guided++}
-allButtons(els['err-J']).find(b=>b.textContent==='去填写 API Key')?.onclick();
+allButtons(els['err-J']).find(b=>b.textContent==='去填写翻译密钥')?.onclick();
 console.log(JSON.stringify({drawer,guided}));
 """))
     assert data == {"drawer": ["api"], "guided": 1}
@@ -80,7 +80,7 @@ def test_key_guide_has_three_steps_deepseek_url_and_cost_line():
     start = HTML.index('id="keyGuide"')
     guide = HTML[start:HTML.index("</div><!-- /keyGuide -->", start)]
     assert "platform.deepseek.com/api_keys" in guide
-    assert "软件免费，翻译用你自己的 Key，一部 30 分钟片约一毛钱" in guide
+    assert "听墨免费，翻译费用由平台按实际用量收取。" in guide
     for step in ("1", "2", "3"):
         assert f'<li data-step="{step}"' in guide
 

@@ -73,6 +73,7 @@ def test_failure_after_99_is_terminal_and_keeps_downloader_reason(
 
     monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeDownloader)
     monkeypatch.setattr(video_downloader, "_detect_system_proxy", lambda: None)
+    monkeypatch.setattr(video_downloader, "verify_safe_url", lambda candidate: candidate == URL)
     monkeypatch.setattr(worker, "_real_stdout", stream_progress)
     monkeypatch.setattr("backend.core.extractor.has_audio_stream", lambda _: "no_audio")
     caplog.set_level("DEBUG", logger=video_downloader.__name__)

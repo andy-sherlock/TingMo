@@ -119,6 +119,11 @@ def check_writable_directory(path: Path) -> None:
         pass
 
 
+def is_link_or_reparse_point(info: os.stat_result) -> bool:
+    return (stat.S_ISLNK(info.st_mode)
+            or bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT))
+
+
 def direct_path_stat(path: Path) -> os.stat_result:
     """查询绝对路径。遇到软链接或 Windows 目录联接时停止。"""
     if (not path.is_absolute() or ".." in path.parts
@@ -126,8 +131,7 @@ def direct_path_stat(path: Path) -> os.stat_result:
         raise ValueError("路径格式无效")
     for part in (*reversed(path.parents), path):
         info = part.lstat()
-        if (stat.S_ISLNK(info.st_mode)
-                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        if is_link_or_reparse_point(info):
             raise ValueError("路径包含链接或目录联接")
     return info
 
@@ -272,16 +276,16 @@ def _default_data_location(platform, install, legacy, local_app_data) -> tuple[P
             check_writable_directory(adjacent)
             return adjacent, ""
         except (OSError, ValueError, RuntimeError):
-            return fallback.resolve(), f"安装位置旁的 {adjacent} 无法写入，已选择当前用户的数据目录。"
+            return fallback.resolve(), f"无法保存到安装位置旁的 {adjacent}，已改用你的个人文件夹。"
     return legacy.resolve(), ""
 
 
 def validate_data_root(value: str) -> Path:
     if not isinstance(value, str) or not value.strip():
-        raise ValueError("请输入数据根目录的绝对路径。")
+        raise ValueError("请输入完整文件夹路径。")
     path = Path(value.strip()).expanduser()
     if not path.is_absolute():
-        raise ValueError("请输入数据根目录的绝对路径。")
+        raise ValueError("请输入完整文件夹路径。")
     path = path.resolve()
     install = installation_dir()
     if install and path.is_relative_to(install):

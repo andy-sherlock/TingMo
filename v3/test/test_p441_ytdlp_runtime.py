@@ -37,6 +37,8 @@ def test_video_and_audio_downloads_explicitly_enable_node(monkeypatch, tmp_path)
     from backend.core import video_downloader
 
     monkeypatch.setattr(video_downloader, "_detect_system_proxy", lambda: None)
+    monkeypatch.setattr(video_downloader, "verify_safe_url", lambda _url: True)
+    monkeypatch.setattr(video_downloader, "_guard_download_requests", lambda _ydl: None)
     result = video_downloader.download_video(
         "https://www.youtube.com/watch?v=SkQzl3kO0cA",
         str(tmp_path),
