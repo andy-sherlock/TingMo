@@ -180,6 +180,7 @@ async fn maintenance_inventory(app: tauri::AppHandle) -> Result<Panel, String> {
 async fn maintenance_cleanup(
     app: tauri::AppHandle,
     delete_outputs: bool,
+    delete_settings: bool,
 ) -> Result<Cleanup, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Maintenance>();
@@ -224,7 +225,7 @@ async fn maintenance_cleanup(
         let notices = refreshed
             .plan
             .as_ref()
-            .map(|plan| uninstall::cleanup(plan, delete_outputs, &state.paths))
+            .map(|plan| uninstall::cleanup(plan, delete_outputs, delete_settings, &state.paths))
             .unwrap_or_default();
         progress.uninstall_lock = Some(lock);
         Ok(Cleanup {

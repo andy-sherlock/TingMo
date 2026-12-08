@@ -13,8 +13,10 @@ import os
 import re
 import tempfile
 import time
+import traceback
 
 from backend.core.hardware_detector import torch_cuda_available
+from backend.core.whisper_runner import empty_cuda_cache
 
 _log = logging.getLogger(__name__)
 
@@ -137,6 +139,8 @@ def _run_sensevoice_chunked(audio_path: str, device: str,
 
     del model
     gc.collect()
+    if device.startswith("cuda"):
+        empty_cuda_cache()
     _log.info("SenseVoice 模型已释放")
 
     tag_counts = {}
@@ -180,7 +184,7 @@ def _load_sensevoice_model(device: str):
             disable_pbar=True,     # P238: 关闭 tqdm 进度条，避免 stderr BrokenPipe
         )
     except Exception:
-        _log.warning("SenseVoice 模型加载失败", exc_info=True)
+        _log.warning("SenseVoice 模型加载失败：%s", traceback.format_exc())
         return None
 
     load_time = time.time() - t0
@@ -201,9 +205,11 @@ class _SenseVoiceCudaFallback:
         except Exception as exc:
             if not self._cuda:
                 raise
-            _log.warning("SenseVoice CUDA 推理失败，改用 CPU 重试当前音频：%s", exc)
+            _log.warning("SenseVoice CUDA 推理失败，改用 CPU 重试当前音频：%s", str(exc))
         self._cuda = False
         self._model = None
+        gc.collect()
+        empty_cuda_cache()
         self._model = _load_sensevoice_model("cpu")
         if self._model is None:
             raise RuntimeError("SenseVoice CPU 重试模型未能加载")
@@ -217,6 +223,8 @@ def _sensevoice_model_for_device(device):
         if model is not None:
             return _SenseVoiceCudaFallback(model)
         _log.warning("SenseVoice CUDA 模型加载失败，改用 CPU")
+        gc.collect()
+        empty_cuda_cache()
         return _load_sensevoice_model("cpu")
     return model
 
@@ -234,7 +242,7 @@ def _sensevoice_generate(model, audio_path: str):
             sentence_timestamp=True,
         )
     except Exception:
-        _log.warning("SenseVoice generate() 失败", exc_info=True)
+        _log.warning("SenseVoice generate() 失败：%s", traceback.format_exc())
         return None
 
     proc_time = time.time() - t1
@@ -319,6 +327,8 @@ def run_sensevoice(audio_path: str, device: str | None = None,
 
     del model
     gc.collect()
+    if device.startswith("cuda"):
+        empty_cuda_cache()
     # 注：generate 失败（res is None）保持原行为——不打印"已释放"日志，直接返回 None。
     if res is None:
         _whole_failed()

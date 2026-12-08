@@ -314,7 +314,7 @@ def test_install_success_waits_for_the_normal_desktop_ready_state():
     """)
 
 
-def test_maintenance_lists_paths_only_after_opt_in_and_requires_confirmation():
+def run_maintenance_panel(scenario):
     page = (Path(__file__).resolve().parents[1] / "frontend/desktop-maintenance.html").read_text(encoding="utf-8")
     source = page.split("<script>", 1)[1].split("</script>", 1)[0]
     script = r"""
@@ -330,9 +330,13 @@ const window={__TAURI_INTERNALS__:{invoke:async(command,args)=>{
   if(command==='maintenance_inventory')return plan;
   if(command==='maintenance_cleanup')return {available:true,notices:[{path:'D:\\任务\\唯一成品',reason:'已保留'}]};
 }}};
-""" + source + r"""
-setImmediate(async()=>{
-  try{
+""" + source + "\nsetImmediate(async()=>{\n" + scenario + "\n});\n"
+    result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+
+
+def test_maintenance_lists_paths_only_after_opt_in_and_requires_confirmation():
+    run_maintenance_panel(r"""
     assert.equal($('outputDetails').hidden,true);
     assert.equal($('outputPaths').children.length,0);
     assert.equal($('feedback').tagName,'SPAN');
@@ -347,17 +351,30 @@ setImmediate(async()=>{
     assert.equal($('confirm').hidden,false);
     assert.equal(calls.length,3);
     await $('confirmUninstall').onclick();
-    assert.deepEqual(calls[3],['maintenance_cleanup',{deleteOutputs:true}]);
+    assert.deepEqual(calls[3],['maintenance_cleanup',{deleteOutputs:true,deleteSettings:false}]);
     assert.equal($('report').hidden,false);
     assert.match($('reportPaths').children[0].textContent,/唯一成品.*已保留/);
     assert.equal(calls.some(call=>call[0]==='maintenance_finish'),false);
     $('done').onclick();
     assert.equal(calls.at(-1)[0],'maintenance_finish');
-  }catch(e){console.error(e);process.exitCode=1}
-});
-"""
-    result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=15)
-    assert result.returncode == 0, result.stderr
+""")
+
+
+def test_maintenance_can_delete_personal_settings_even_without_outputs():
+    run_maintenance_panel(r"""
+    plan.output_dirs=[];
+    await loadInventory();
+    assert.equal($('deleteOutputs').disabled,true);
+    assert.equal($('deleteSettings').disabled,false);
+    assert.equal($('deleteSettings').checked,false);
+    $('deleteSettings').checked=true;
+    $('uninstall').onclick();
+    assert.equal($('deleteSettings').disabled,true);
+    assert.match($('confirmText').textContent,/个人设置.*删除/);
+    await $('confirmUninstall').onclick();
+    assert.deepEqual(calls.find(call=>call[0]==='maintenance_cleanup'),
+        ['maintenance_cleanup',{deleteOutputs:false,deleteSettings:true}]);
+""")
 
 
 def test_output_display_uses_the_directory_reported_by_the_backend():

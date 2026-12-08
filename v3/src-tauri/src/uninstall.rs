@@ -165,7 +165,7 @@ pub(crate) fn plan(inventory: &Inventory, locations: &Locations) -> Plan {
         let path = &target.path;
         let reason = if !has_expected_name(&target, locations) {
             Some("无法确认这是听墨专用的位置。")
-        } else if forbidden(path, locations) {
+        } else if forbidden(&target, locations) {
             Some("这是安装、用户或系统目录，不能整删。")
         } else if inventory
             .protected_cache_paths
@@ -226,11 +226,18 @@ pub(crate) fn plan(inventory: &Inventory, locations: &Locations) -> Plan {
     plan
 }
 
-pub(crate) fn cleanup(plan: &Plan, delete_outputs: bool, locations: &Locations) -> Vec<Notice> {
+pub(crate) fn cleanup(
+    plan: &Plan,
+    delete_outputs: bool,
+    delete_settings: bool,
+    locations: &Locations,
+) -> Vec<Notice> {
     let mut notices = plan.notices.clone();
     for verified in &plan.targets {
         let target = &verified.target;
-        if target.kind == Kind::Output && !delete_outputs {
+        if (target.kind == Kind::Output && !delete_outputs)
+            || (is_personal_config(target) && !delete_settings)
+        {
             continue;
         }
         let result = inspect(target, locations).and_then(|metadata| {
@@ -258,6 +265,19 @@ fn notice(path: &Path, reason: &str) -> Notice {
     }
 }
 
+fn is_personal_config(target: &Target) -> bool {
+    target.kind == Kind::Settings
+        && target
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("config.json"))
+}
+
+fn is_install_config(target: &Target, locations: &Locations) -> bool {
+    is_personal_config(target) && same_path(&target.path, &locations.install.join("config.json"))
+}
+
 fn has_expected_name(target: &Target, locations: &Locations) -> bool {
     let path = &target.path;
     if !normal_absolute(path) {
@@ -280,10 +300,11 @@ fn has_expected_name(target: &Target, locations: &Locations) -> bool {
         }
         Kind::Jobs => folder == "jobs",
         Kind::Settings => {
-            ["config.json", "data-paths.json"].contains(&name)
-                && [".tingmo", ".video-subber"]
-                    .iter()
-                    .any(|dir| same_path(parent, &locations.home.join(dir)))
+            is_install_config(target, locations)
+                || ((is_personal_config(target) || name == "data-paths.json")
+                    && [".tingmo", ".video-subber"]
+                        .iter()
+                        .any(|dir| same_path(parent, &locations.home.join(dir))))
         }
         Kind::License => {
             name == "license.json"
@@ -359,8 +380,9 @@ fn overlaps(left: &Path, right: &Path) -> bool {
     inside(left, right) || inside(right, left)
 }
 
-fn forbidden(path: &Path, locations: &Locations) -> bool {
-    overlaps(path, &locations.install)
+fn forbidden(target: &Target, locations: &Locations) -> bool {
+    let path = &target.path;
+    (overlaps(path, &locations.install) && !is_install_config(target, locations))
         || inside(&locations.home, path)
         || inside(&locations.appdata, path)
         || locations
@@ -397,7 +419,7 @@ fn inspect(target: &Target, locations: &Locations) -> Result<fs::Metadata, Strin
         }
     }
     let actual = fs::canonicalize(path).map_err(|err| format!("无法核对实际位置（{err}）。"))?;
-    if !same_path(&actual, path) || forbidden(&actual, locations) {
+    if !same_path(&actual, path) || forbidden(target, locations) {
         return Err("实际位置与清单不一致，或涉及受保护目录。".into());
     }
     let metadata = fs::symlink_metadata(path).map_err(|err| format!("无法读取位置（{err}）。"))?;
@@ -481,7 +503,7 @@ mod tests {
     fn cancel_or_residual_backend_leaves_uninstall_data_untouched() {
         let fixture = Fixture::new();
         let locations = fixture.locations();
-        let settings = fixture.file("fake-home/.tingmo/config.json");
+        let settings = fixture.file("fake-home/.tingmo/data-paths.json");
         let original = fs::read(&settings).unwrap();
         let inventory = Inventory {
             schema_version: 1,
@@ -503,16 +525,16 @@ mod tests {
             &b"\"TingMo.exe\",\"17\"\r\n\"TingMo.exe\",\"83\"\r\n"[..],
         ] {
             let result = require_no_other_processes(listing, 17)
-                .map(|_| cleanup(&preview, false, &locations));
+                .map(|_| cleanup(&preview, false, false, &locations));
             assert_eq!(result, Err(ProcessCheck::Busy));
             assert_eq!(fs::read(&settings).unwrap(), original);
         }
         let unavailable = require_no_other_processes(b"query failed", 17)
-            .map(|_| cleanup(&preview, false, &locations));
+            .map(|_| cleanup(&preview, false, false, &locations));
         assert_eq!(unavailable, Err(ProcessCheck::Unknown));
         assert_eq!(fs::read(&settings).unwrap(), original);
         let result = require_no_other_processes(only_panel, 17)
-            .map(|_| cleanup(&preview, false, &locations));
+            .map(|_| cleanup(&preview, false, false, &locations));
         assert_eq!(result, Ok(vec![]));
         assert!(!settings.exists());
     }
@@ -522,6 +544,48 @@ mod tests {
         assert!(parse_inventory(br#"{"schema_version":1}"#).is_err());
         assert!(parse_inventory(br#"{"schema_version":2,"current_output":null,"output_dirs":[],"protected_cache_paths":[],"unresolved":[],"cleanup_targets":[]}"#).is_err());
         assert!(parse_inventory(br#"{"schema_version":1,"current_output":null,"output_dirs":[],"protected_cache_paths":[],"unresolved":[],"cleanup_targets":[]}"#).is_ok());
+    }
+
+    #[test]
+    fn windows_uninstall_without_settings_consent_preserves_config() {
+        for delete_outputs in [false, true] {
+            let fixture = Fixture::new();
+            let locations = fixture.locations();
+            let settings = fixture.file("fake-home/.tingmo/config.json");
+            let legacy = fixture.file("fake-home/.video-subber/config.json");
+            let installed = fixture.file("TingMo/config.json");
+            let output = fixture.file("TingMo-data/成品/video.mp4");
+            let data = serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "current_output": output.parent(),
+                "output_dirs": [output.parent()],
+                "protected_cache_paths": [],
+                "unresolved": [],
+                "cleanup_targets": [
+                    {"kind":"settings", "path":settings},
+                    {"kind":"settings", "path":legacy},
+                    {"kind":"settings", "path":installed}
+                ]
+            }))
+            .unwrap();
+            let inventory = parse_inventory(&data).unwrap();
+            let pending = plan(&inventory, &locations);
+            assert!(cleanup(&pending, delete_outputs, false, &locations).is_empty());
+            for config in [&settings, &legacy, &installed] {
+                assert_eq!(
+                    fs::read(config).expect("未勾选个人设置却删除了配置"),
+                    b"isolated user data"
+                );
+            }
+            assert_eq!(output.is_file(), !delete_outputs);
+            if !delete_outputs {
+                assert!(cleanup(&pending, false, true, &locations).is_empty());
+                assert!(!settings.exists());
+                assert!(!legacy.exists());
+                assert!(!installed.exists());
+                assert!(output.is_file());
+            }
+        }
     }
 
     #[test]
@@ -559,11 +623,11 @@ mod tests {
         ] {
             assert!(file.is_file());
         }
-        let notices = cleanup(&pending, false, &locations);
-        for file in [&keep, &output, &personal] {
+        let notices = cleanup(&pending, false, false, &locations);
+        for file in [&keep, &output, &personal, &settings] {
             assert!(file.is_file());
         }
-        for file in [&remove, &model, &cuda, &settings, &license] {
+        for file in [&remove, &model, &cuda, &license] {
             assert!(!file.exists());
         }
         assert!(notices
@@ -594,7 +658,7 @@ mod tests {
         };
         let pending = plan(&inventory, &locations);
         assert_eq!(pending.output_dirs, [output]);
-        assert_eq!(cleanup(&pending, true, &locations).len(), 2);
+        assert_eq!(cleanup(&pending, true, false, &locations).len(), 2);
         assert!(!output.exists());
         assert!(other.exists());
         assert!(unknown.exists());
@@ -620,7 +684,7 @@ mod tests {
         let kept = fixture.0.join("kept");
         fs::rename(&output, &kept).unwrap();
         std::os::unix::fs::symlink(protected.parent().unwrap(), &output).unwrap();
-        let after = cleanup(&before, true, &location);
+        let after = cleanup(&before, true, false, &location);
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].path, output);
         assert!(protected.is_file());

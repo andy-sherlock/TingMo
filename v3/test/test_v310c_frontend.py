@@ -89,8 +89,7 @@ def test_desktop_keeps_polling_during_temporary_outages_and_reports_process_exit
   await tick();
   assert.equal(startupPhase,'checking');
   assert.equal($('backendFailure').open,false);
-  assert.equal($('backendReconnect').hidden,false);
-  assert.equal($('backendReconnect').textContent,'暂时连不上听墨的处理服务，正在重新连接…');
+  assert.equal($('backendReconnect').hidden,true,'自检中一次失败不应弹出断连提示');
   healthy=true;
   startup='complete';
   await tick();
@@ -130,7 +129,11 @@ def test_cold_start_waits_twenty_seconds_before_showing_reconnect():
   assert.equal($('backendReconnect').hidden,true);
   healthy=false;
   await tick();
-  assert.equal($('backendReconnect').hidden,false,'曾经就绪的后台掉线要立即提示');
+  await tick();
+  assert.equal($('backendReconnect').hidden,true,'就绪后等待第三次连续失败');
+  await tick();
+  assert.equal($('backendReconnect').hidden,false);
+  assert.equal($('backendReconnect').textContent,'暂时连不上听墨的处理服务，正在重新连接…');
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
 
@@ -254,6 +257,7 @@ const desktopInvoke=command=>{
   return new Promise(resolve=>{busyReply=resolve});
 };
 const closeGatePanel=()=>{},gateMark=()=>{},_gateMinShown=async()=>{};
+const openGatePanel=(_,actions)=>actions.find(action=>action.text==='继续生成').onclick();
 const testGate=()=>new Promise(resolve=>{gateReply=resolve});
 const syncMainModelSummary=()=>{},syncOutputModeUI=()=>{},effectiveOutputMode=()=> 'srt';
 """ + _functions("refreshStartBtn", "gatePanelFor", "startGate", "startJob",
@@ -288,7 +292,7 @@ def test_initial_env_lights_and_only_locked_processing_hide_the_video_box():
     assert "显卡组件" in env
     assert re.search(r'<div class="env-status-line show" id="envPill">', HTML)
     assert re.search(r"\.windows-ui \.env-startup-cuda\s*\{\s*display:inline-flex", HTML)
-    assert re.search(r"\.app\.scene-processing\.scene-locked #mainInputCard\s*\{\s*display:none", HTML)
+    assert re.search(r"\.app\.scene-processing\.scene-locked #mainInputCard\s*\{\s*grid-template-rows:0fr", HTML)
     assert re.search(r"\.app\.scene-processing #videoBox[^{}]*\{\s*display:flex", HTML)
     assert re.search(r"\.app\.scene-done #videoBox[^{}]*\{\s*display:flex", HTML)
     assert "queue-drop-strip" not in HTML
@@ -307,16 +311,15 @@ assert.deepEqual(_envComponents({ffmpeg:{installed:true}}).map(item=>item.name),
     assert "name:'显卡组件'" in _functions('renderEnv')
 
 
-def test_checking_light_pulses_blue_with_a_diffusing_halo():
+def test_checking_light_pulses_gray_without_a_halo():
     checking = re.search(r'\.env-dot\.checking\s*\{([^}]+)\}', HTML)[1]
-    assert re.search(r'background:\s*var\(--blue\)', checking)
-    animation = re.search(r'animation:\s*([\w-]+)[^;}]*\binfinite', checking)[1]
-    frames = re.search(rf'@keyframes {animation}\s*\{{((?:[^{{}}]*\{{[^}}]*\}})+)\s*\}}', HTML)[1]
-    assert len(set(re.findall(r'box-shadow:\s*([^;}]+)', frames))) >= 2
+    assert re.search(r'background:\s*var\(--border\)', checking)
+    assert re.search(r'box-shadow:\s*none\b', checking)
+    assert re.search(r'animation:\s*pulseDot 1\.1s ease-in-out infinite', checking)
 
 
 def test_clicking_resume_enters_processing_and_locks_the_input_card():
-    assert re.search(r'\.app\.scene-processing\.scene-locked #mainInputCard\s*\{\s*display:none', HTML)
+    assert re.search(r'\.app\.scene-processing\.scene-locked #mainInputCard\s*\{\s*grid-template-rows:0fr', HTML)
     _node(r"""
 const assert=require('node:assert/strict');
 function element(){
@@ -369,6 +372,21 @@ assert.equal(title.textContent,'测试影片.mp4');
 assert.equal(card.innerHTML.includes(removed),false,`任务卡仍含 ${removed}`);
 assert.deepEqual(Array.from(card.innerHTML.matchAll(/<button[^>]*>(.*?)<\/button>/g),m=>m[1]),['删除任务']);
 """)
+
+
+def test_online_job_state_labels_queue_and_connection_before_real_download():
+    from backend.job_state import build_public_task_state
+
+    online = {"config": {"source_url": "https://example.test/video"}}
+    expected = "正在解析并连接视频，请稍候…"
+    queued = build_public_task_state({**online, "status": "queued", "progress": 0})
+    connecting = build_public_task_state({**online, "status": "running", "stage": "download",
+                                         "progress": 0, "message": "正在下载视频…"})
+    downloading = build_public_task_state({**online, "status": "running", "stage": "download",
+                                          "progress": 1, "message": "正在下载视频 5%"})
+    assert queued["display_message"] == connecting["display_message"] == expected
+    assert downloading["display_message"] == "正在下载视频 5%"
+    assert build_public_task_state({"status": "queued"})["display_message"] == "等待开始处理"
 
 
 def test_running_card_opens_one_delete_confirmation():

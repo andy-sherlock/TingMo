@@ -10,12 +10,13 @@
     @media(prefers-color-scheme:dark){
       :root{--card:#25272b;--ink:#f5f5f7;--sub:#c4c8d1;--edge:#555b66;--track:#353e4d;--blue:#65aaff}
     }
-    body{margin:0;min-height:100vh;display:grid;padding:1px;background:transparent;color:var(--ink);font:13px/1.55 system-ui,"Segoe UI","Microsoft YaHei UI",sans-serif}
-    main{display:flex;flex-direction:column;justify-content:center;padding:22px 24px;background:var(--card);border:1px solid var(--edge);border-radius:16px}
+    body{margin:0;min-height:100vh;display:grid;background:var(--card);color:var(--ink);font:13px/1.55 system-ui,"Segoe UI","Microsoft YaHei UI",sans-serif}
+    main{display:flex;flex-direction:column;justify-content:center;padding:22px 24px;background:var(--card);border:1px solid var(--edge)}
     h1{margin:0 0 6px;font-size:18px;font-weight:600}
     p{margin:0 0 19px;color:var(--sub)}
     .progress{height:6px;overflow:hidden;border-radius:999px;background:var(--track)}
     .progress::before{content:"";display:block;width:42%;height:100%;border-radius:inherit;background:var(--blue);animation:installing 1.4s ease-in-out infinite}
+    button{align-self:flex-end;margin-top:12px}
     @keyframes installing{from{transform:translateX(-100%)}to{transform:translateX(240%)}}
     @media(prefers-reduced-motion:reduce){.progress::before{animation:none;transform:translateX(70%)}}
   </style>
@@ -23,8 +24,31 @@
 <body>
   <main aria-labelledby="title">
     <h1 id="title">正在更新听墨</h1>
-    <p>正在安装新版本，完成后将自动重新打开…</p>
+    <p id="message" role="status">正在安装新版本，完成后将自动打开…</p>
     <div class="progress" role="progressbar" aria-label="正在安装新版本"></div>
+    <button id="close" type="button" hidden>关闭</button>
   </main>
+  <script>
+    const message=document.getElementById('message');
+    const closeButton=document.getElementById('close');
+    const installing=message.textContent;
+    let slowNotice,timeoutNotice;
+
+    window.beginInstallWait=()=>{
+      clearTimeout(slowNotice);
+      clearTimeout(timeoutNotice);
+      message.textContent=installing;
+      closeButton.hidden=true;
+      slowNotice=setTimeout(()=>{
+        message.textContent='文件较大，仍在安装中，请再稍候…';
+      },45000);
+      timeoutNotice=setTimeout(()=>{
+        message.textContent='安装包较大，仍在后台安装。关闭此窗口不会中断安装，安装完成后可重新打开听墨。';
+        closeButton.hidden=false;
+      },180000);
+    };
+    closeButton.onclick=()=>window.__TAURI_INTERNALS__.invoke('close_update_window');
+    window.beginInstallWait();
+  </script>
 </body>
 </html>

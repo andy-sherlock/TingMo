@@ -41,7 +41,7 @@ def test_updater_runs_silent_setup_with_a_local_waiting_page():
 
     page = (V3 / "frontend/desktop-updating.html").read_text(encoding="utf-8")
     assert "正在更新听墨" in page
-    assert "正在安装新版本，完成后将自动重新打开…" in page
+    assert "正在安装新版本，完成后将自动打开…" in page
     assert "prefers-color-scheme" in page and "@keyframes" in page
     assert "href=" not in page and "src=" not in page
 
@@ -52,6 +52,7 @@ def test_update_waiting_window_shows_only_after_the_old_instance_exits():
     install = updater.split("    pub(super) fn run(", 1)[1].split("    pub(super) fn update_message(", 1)[0]
     assert ".visible(false)" in helper
     assert install.index("wait_exclusive_instance(") < install.index("window.show()")
+    assert "file.display()" not in install
 
 
 def test_partial_install_has_a_process_guard_before_any_version_registration():

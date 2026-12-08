@@ -23,6 +23,7 @@ import bisect
 import hashlib
 import logging
 import re
+import sys
 import threading
 import unicodedata
 from collections import Counter, defaultdict
@@ -1658,7 +1659,7 @@ def _await_sv_fa_threads(sv_thread, _sv_holder, fa_thread, sv_events):
 
 
 def _serial_fa_align_and_apply(audio_path, _fa_target, detected_lang,
-                               use_whisper, results):
+                               use_whisper, results, *, preserve_punctuation=False):
     """Phase K 串行分支：外部 FA 分段对齐并应用时间戳。
     返回 (aligner_result, results)。"""
     from backend.core.qwen_aligner import (
@@ -1674,6 +1675,7 @@ def _serial_fa_align_and_apply(audio_path, _fa_target, detected_lang,
             if aligner._model is not None:
                 aligner_result = align_segments(
                     aligner, audio_path, _fa_target, language=detected_lang,
+                    **({"preserve_punctuation": True} if preserve_punctuation else {}),
                 )
                 if aligner_result:
                     _fa_target = apply_aligner_timestamps(_fa_target, aligner_result)
@@ -1951,29 +1953,48 @@ def _run_standard_language_router(audio_path, decision,
     if _standard_primary == "qwen":
         from backend.core.qwen_asr_runner import (
             run_qwen_asr, is_qwen_asr_available, qwen_provides_word_timings)
-        # P463：主引擎必须产出**文字 + 时间**。给不了词级时间的后端
-        # （Windows 的 PyTorch 分支）没有主引擎资格——这跟语言无关，
-        # `QWEN_PRIMARY_LANGS` 里四种语言一视同仁。
-        #
-        # **判据加在这里，不加进 `is_qwen_asr_available()`**：精准模式的
-        # 并行线程与串行兜底仍要用 Qwen 做交叉验证，一刀切会静默削掉它们，
-        # 而 Mac 上 MLX 恒为真、永远测不出来。
-        #
-        # 不满足就落到下面的 `else`——**`release_whisper_model()` 在 `if` 内部，
-        # 降级时根本不执行，退路自动保住。**
-        if (use_qwen and filter_keywords and is_qwen_asr_available()
-                and qwen_provides_word_timings()):
-            release_whisper_model()
-            _log.info("标准模式: 语言适合 Qwen，停止 Whisper，切换 Qwen")
-            _log.info("标准模式: Qwen 使用锁定语言=%s", detected_lang)
-            _qwen_holder["received_language"] = detected_lang
+        windows = sys.platform == "win32"
+        if not (filter_keywords and (use_qwen or windows) and is_qwen_asr_available()):
+            return "whisper"
+        internal_timings = qwen_provides_word_timings()
+        if not internal_timings:
+            if not windows:
+                return "whisper"
+            from backend.core.qwen_aligner import is_qwen_aligner_available
+            if not is_qwen_aligner_available():
+                _log.warning("标准模式: Qwen 词时间对齐模型未就绪，使用 Whisper")
+                return "whisper"
+
+        release_whisper_model()
+        _log.info("标准模式: Qwen 使用锁定语言=%s", detected_lang)
+        _qwen_holder["received_language"] = detected_lang
+        try:
             _qwen_holder["data"] = run_qwen_asr(
                 audio_path, language=detected_lang,
-                cache_dir=cache_dir,
-                progress_callback=progress_callback)
-        else:
-            _log.warning("标准模式: Qwen3-ASR 不可用或内存不足，继续 Whisper 主引擎")
-            _standard_primary = "whisper"
+                cache_dir=cache_dir, progress_callback=progress_callback,
+                **({"for_external_alignment": True} if not internal_timings else {}))
+        except Exception as exc:
+            if not windows:
+                raise
+            _log.warning("标准模式: Qwen 识别失败，使用 Whisper：%s", exc)
+            return "whisper"
+
+        if windows:
+            route = _resolve_routing(None, _qwen_holder, "standard", filter_keywords,
+                                     audio_path, detected_lang, cache_dir, "qwen", False, [])
+            alignment = None
+            if route.actual_primary == "qwen" and route.need_external_fa:
+                # run_qwen_asr 已释放识别模型，再加载 FA。
+                alignment, _ = _serial_fa_align_and_apply(
+                    audio_path, route.qwen_l1_segments, detected_lang, False, [],
+                    preserve_punctuation=True)
+                _finalize_routing_after_alignment(route, alignment, detected_lang)
+            if route.actual_primary != "qwen" or not route.source_words:
+                _qwen_holder.pop("data", None)
+                _log.warning("标准模式: Qwen 未提供完整的文字和词时间，使用 Whisper")
+                return "whisper"
+            _qwen_holder["route"] = route
+            _qwen_holder["alignment"] = alignment
     return _standard_primary
 
 
@@ -2102,6 +2123,8 @@ def transcribe(audio_path: str, model_size: str = "large-v2",
     ram_gb = hw.get("ram_gb", 0) or 0
     use_qwen = should_qwen_pipeline(transcription_tier, ram_gb)
     use_parallel = should_parallel_svfa(transcription_tier, ram_gb)
+    if use_parallel and sys.platform == "win32":
+        use_parallel = should_parallel_asr()
     use_whisper = should_load_whisper(transcription_tier)
     use_standard_router = transcription_tier == "standard"
 
@@ -2165,6 +2188,8 @@ def transcribe(audio_path: str, model_size: str = "large-v2",
         _standard_primary = _run_standard_language_router(
             audio_path, decision, use_qwen,
             filter_keywords, cache_dir, progress_callback, _qwen_holder)
+    windows_qwen_standard = (sys.platform == "win32" and use_standard_router
+                             and decision.language in QWEN_PRIMARY_LANGS)
 
     # 消费端边界的账本：记录每个**产出正式或参考文字**的引擎实际收到什么语言。
     # 记录点就是传参点——某处若传了别的东西，这本账立刻看得出来。
@@ -2191,7 +2216,7 @@ def transcribe(audio_path: str, model_size: str = "large-v2",
         _log.info("Whisper 转录: %d 段, 语言=%s (概率 %.2f)", n_total, info.language, info.language_probability)
 
     # ── Phase F+G+H: 等 Qwen → 路由选主引擎 → FA 需求 → L1 段 ──
-    _route = _resolve_routing(
+    _route = _qwen_holder.get("route") or _resolve_routing(
         qwen_thread, _qwen_holder, transcription_tier, filter_keywords,
         audio_path, decision.language, cache_dir, _standard_primary,
         use_whisper, results, progress_callback)
@@ -2203,7 +2228,8 @@ def transcribe(audio_path: str, model_size: str = "large-v2",
     _which_primary = _route.which_primary
     _qwen_raw = _route.qwen_raw
     has_qwen_timestamps = _route.has_qwen_timestamps
-    need_external_fa = _route.need_external_fa
+    # Windows 标准模式的千问对齐已结束。回退时使用 Whisper 自带的词时间。
+    need_external_fa = _route.need_external_fa and not windows_qwen_standard
     _qwen_l1_segments = _route.qwen_l1_segments
 
     # ── G12 第二批段三：词级游程判据 ──
@@ -2237,6 +2263,8 @@ def transcribe(audio_path: str, model_size: str = "large-v2",
         audio_path, decision.language, filter_keywords, use_parallel, use_whisper,
         transcription_tier, has_qwen_timestamps, need_external_fa,
         _which_primary, _qwen_l1_segments, results)
+    if windows_qwen_standard:
+        aligner_result = _qwen_holder.get("alignment")
 
     _finalize_routing_after_alignment(
         _route, aligner_result, decision.language, precise=transcription_tier == "precise"

@@ -36,7 +36,8 @@
   <main>
     <h1>听墨维护</h1>
     <section id="options">
-      <p>更新后会重新打开听墨。卸载会清理已核实的模型、任务缓存、设置和本机激活信息。</p>
+      <p>更新后会重新打开听墨。卸载会清理已核实的模型、任务缓存、数据目录记录和本机激活信息。</p>
+      <label><input id="deleteSettings" type="checkbox" disabled>同时删除个人设置（API Key 等）</label>
       <fieldset>
         <legend>成品</legend>
         <label><input id="deleteOutputs" type="checkbox" disabled>同时删除听墨成品</label>
@@ -92,6 +93,8 @@
     }
 
     async function loadInventory(){
+      $('deleteSettings').checked=false;
+      $('deleteSettings').disabled=true;
       $('deleteOutputs').checked=false;
       $('deleteOutputs').disabled=true;
       $('uninstall').disabled=true;
@@ -101,6 +104,7 @@
         $('inventoryStatus').textContent=panel.available
           ? (panel.output_dirs.length?'默认保留成品。':'默认保留成品，目前没有可整删的专用成品文件夹。')
           : '无法核对卸载清单。继续卸载只会移除程序，用户数据会保留。';
+        $('deleteSettings').disabled=!panel.available;
         $('deleteOutputs').disabled=!panel.available||panel.output_dirs.length===0;
         $('uninstall').disabled=false;
         if(panel.feedback_email&&$('feedback').tagName!=='A'){
@@ -115,10 +119,12 @@
     function confirmation(open){
       $('confirm').hidden=!open;
       $('mainActions').hidden=open;
+      $('deleteSettings').disabled=open||!panel.available;
       $('deleteOutputs').disabled=open||!panel.available||panel.output_dirs.length===0;
       if(!open)return;
-      $('confirmText').textContent=$('deleteOutputs').checked?'已勾选删除上方列出的整个成品文件夹。':
-        (panel.available?'成品将保留。':'无法核对目录，用户数据将保留。');
+      const outputs=$('deleteOutputs').checked?'已勾选删除上方列出的整个成品文件夹。':'成品将保留。';
+      const settings=$('deleteSettings').checked?'个人设置（API Key 等）将删除。':'个人设置将保留。';
+      $('confirmText').textContent=panel.available?outputs+settings:'无法核对目录，用户数据将保留。';
       $('back').focus();
     }
 
@@ -130,7 +136,10 @@
       $('error').hidden=true;
       $('confirmText').textContent='正在重新核对目录并清理…';
       try{
-        const result=await invoke('maintenance_cleanup',{deleteOutputs:$('deleteOutputs').checked});
+        const result=await invoke('maintenance_cleanup',{
+          deleteOutputs:$('deleteOutputs').checked,
+          deleteSettings:$('deleteSettings').checked
+        });
         if(result.available){
           try{localStorage.clear()}catch(e){}
         }

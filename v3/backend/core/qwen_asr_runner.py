@@ -8,12 +8,14 @@ For audio longer than 20 minutes, chunks are formed at Whisper segment boundarie
 """
 import difflib
 from dataclasses import dataclass
+from functools import partial
 import gc
 import hashlib
 import json
 import logging
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import unicodedata
@@ -21,6 +23,7 @@ from pathlib import Path
 
 from backend.core.checkpoint import UnsafeCachePath, ensure_no_symlink
 from backend.core.hardware_detector import torch_cuda_available
+from backend.core.whisper_runner import empty_cuda_cache
 
 from backend.core.safe_archive import write_json_archive
 from backend.runtime_paths import subprocess_no_window_kwargs
@@ -31,6 +34,7 @@ _log = logging.getLogger("qwen_asr_runner")
 _CHUNK_MAX_DURATION_S = 300       # 5 minutes per chunk
 _LONG_AUDIO_THRESHOLD_S = 1200    # 20 minutes — switch to chunked mode
 _AUDIO_PAD_S = 5.0                # pronunciation buffer on each side
+_EXTERNAL_FA_MAX_NEW_TOKENS = 4096  # 512 词元可能截断 180 秒的连续语音
 _FFPROBE_DURATION_TIMEOUT = 30
 _FFMPEG_CHUNK_TIMEOUT = 300
 
@@ -115,44 +119,56 @@ def chunks_are_complete(done_idx: int, results: list, time_chunks: list) -> bool
 
 
 def qwen_provides_word_timings() -> bool:
-    """当前 Qwen 后端能不能给出**词级时间**。
-
-    字幕 = 文字 + 时间。**给不了时间的后端不具备主引擎资格**——这跟语言无关。
-    MLX 分支产出词级时间戳；PyTorch 分支 `raw_segments = []`（见 `_transcribe_chunk`，
-    代码注释自己写着 "PyTorch backend: segments is []"）。
-
-    ⚠️ **这个判据只用于主引擎选择，绝不能并进 `is_qwen_asr_available()`。**
-    三个调用点是三条性质不同的路径：标准模式 Qwen 当主引擎（要拦），
-    精准模式的并行线程与串行兜底只拿它做交叉验证（拦了就是伤害）。
-    并进可用性判断会一刀切掉后两条，**而 Mac 上 MLX 恒为真，永远测不出来**。
-    """
+    """MLX 自带词时间。PyTorch 只产出文字，可由外部 FA 对齐。"""
     return bool(_USE_MLX)
+
+
+def _prefer_cuda_float16(device: str = "cuda") -> bool:
+    if not device.startswith("cuda"):
+        return False
+    if sys.platform == "win32":
+        return True
+    import torch
+
+    try:
+        free_bytes, _ = torch.cuda.mem_get_info(device)
+    except (AttributeError, RuntimeError):
+        return False
+    return free_bytes <= 8 * 1024**3
 
 
 class _TorchQwenRecognizer:
     """Retain one model across chunks and retry only the failed chunk."""
 
-    def __init__(self, model_path):
+    def __init__(self, model_path, *, max_new_tokens=None):
         from qwen_asr import Qwen3ASRModel
 
-        self._load = Qwen3ASRModel.from_pretrained
-        self._path = model_path
-        self._model = self._load(self._path)
+        generation_options = {"max_new_tokens": max_new_tokens} if max_new_tokens is not None else {}
+        self._load = partial(Qwen3ASRModel.from_pretrained, model_path, **generation_options)
         self._cuda = torch_cuda_available()
         if self._cuda:
             try:
+                options = {"dtype": "float16"} if _prefer_cuda_float16() else {}
+                self._model = self._load(**options)
                 self._model.model.to("cuda")
                 self._model.device = self._model.model.device
-                _log.info("Qwen3-ASR 使用 CUDA")
+                _log.info("Qwen3-ASR 使用 CUDA（加载精度=%s）", options.get("dtype", "默认"))
                 return
             except Exception as exc:
-                _log.warning("Qwen3-ASR CUDA 加载失败，改用 CPU：%s", exc)
+                _log.warning("Qwen3-ASR CUDA 加载失败，改用 CPU：%s", str(exc))
             self._reload_on_cpu()
+        else:
+            self._model = self._load()
 
     def _reload_on_cpu(self):
         self._cuda = False
+        self.close()
+        gc.collect()
+        empty_cuda_cache()
+        self._model = self._load()
+
+    def close(self):
         self._model = None
-        self._model = self._load(self._path)
 
     def transcribe(self, *args, **kwargs):
         try:
@@ -160,12 +176,12 @@ class _TorchQwenRecognizer:
         except Exception as exc:
             if not self._cuda:
                 raise
-            _log.warning("Qwen3-ASR CUDA 推理失败，改用 CPU 重试当前音频：%s", exc)
+            _log.warning("Qwen3-ASR CUDA 推理失败，改用 CPU 重试当前音频：%s", str(exc))
         self._reload_on_cpu()
         return self._model.transcribe(*args, **kwargs)
 
 
-def _load_qwen_model():
+def _load_qwen_model(*, for_external_alignment=False):
     """Load Qwen3-ASR model (MLX or PyTorch depending on platform).
 
     C3.5 (㉖): the local path comes from the model registry — managed dir
@@ -178,7 +194,8 @@ def _load_qwen_model():
         # P515/Z6：交「目录」给识别包，由它按目录加载并缓存。交已加载的对象时，
         # 识别包的分词表一律按默认 repo 名去公共缓存找、找不到就联网。
         return model_path
-    return _TorchQwenRecognizer(model_path)
+    max_new_tokens = _EXTERNAL_FA_MAX_NEW_TOKENS if for_external_alignment else None
+    return _TorchQwenRecognizer(model_path, max_new_tokens=max_new_tokens)
 
 
 # Both backends (MLX mlx-qwen3-asr, PyTorch qwen-asr) require full language
@@ -776,7 +793,9 @@ def _release_recognizer_cache():
     """⑦.5 R3（用户定）：识别包会把按目录加载的识别模型、对齐模型留在自己的缓存里备用，
     实测识别完仍占约 6.55 GB（改前我们自己加载、用完即放，只常驻对齐模型 1.84 GB）。
     识别结束让它放掉。清理方法不公开：找得到才调，找不到就跳过（包版本由锁文件固定）。"""
+    gc.collect()
     if not _USE_MLX:
+        empty_cuda_cache()
         return
     try:
         from mlx_qwen3_asr.load_models import _ModelHolder
@@ -1242,7 +1261,7 @@ def _finished_qwen_chunks(chunks, language, plan, precise):
 def _run_qwen_asr_chunked(audio_path: str, total_duration: float,
                            segments: list = None, language=None,
                            cache_dir: str = None,
-                           progress_callback=None, precise=False) -> list:
+                           progress_callback=None, precise=False, alignment_chunk_seconds=None) -> list:
     """Chunked cross-validation for long audio.
 
     Returns list of {text, segments, t_start, t_end}. MLX results include
@@ -1251,7 +1270,7 @@ def _run_qwen_asr_chunked(audio_path: str, total_duration: float,
     When segments is provided, chunks at Whisper segment boundaries.
     When segments is None, chunks at fixed 5-minute intervals.
 
-    cache_dir: if provided, saves per-chunk progress to qwen_chunks.json
+    cache_dir: if provided, saves per-chunk progress
     so a crashed run can resume from the last completed chunk.
     """
     if segments:
@@ -1260,15 +1279,22 @@ def _run_qwen_asr_chunked(audio_path: str, total_duration: float,
         _log.info("Qwen3-ASR 分段交叉验证: %d chunks (%d segments)",
                   len(time_chunks), len(segments))
     else:
-        time_chunks = _chunk_by_time(total_duration)
+        time_chunks = (_chunk_by_time(total_duration, alignment_chunk_seconds)
+                       if alignment_chunk_seconds else _chunk_by_time(total_duration))
         _log.info("Qwen3-ASR 独立分段: %d chunks (%.0fs 音频)",
                   len(time_chunks), total_duration)
 
     ckpt_path = _qwen_chunk_ckpt_path(cache_dir)
     if precise and ckpt_path:
-        identity = json.dumps([language, "mlx" if _USE_MLX else "pytorch-unpadded"], ensure_ascii=False)
-        tag = hashlib.sha256(identity.encode()).hexdigest()[:16]
+        identity = [language, "mlx" if _USE_MLX else "pytorch-unpadded"]
+        if alignment_chunk_seconds:
+            identity.append(_EXTERNAL_FA_MAX_NEW_TOKENS)
+        tag = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()[:16]
         ckpt_path = str(Path(ckpt_path).with_name(f"qwen_precise_v1_{tag}.json"))
+    elif alignment_chunk_seconds and ckpt_path:
+        # 旧的分块记录可能只存到了 512 词元，重跑识别时从新的断点继续。
+        ckpt_path = str(Path(ckpt_path).with_name("qwen_external_fa_v1.json"))
+    padding = _USE_MLX or not (precise or alignment_chunk_seconds)
     qwen_chunks, resume_idx = _load_qwen_chunk_ckpt(ckpt_path, time_chunks, **({"precise": True} if precise else {}))
 
     if progress_callback and resume_idx > 0:
@@ -1286,7 +1312,7 @@ def _run_qwen_asr_chunked(audio_path: str, total_duration: float,
             cache_dir,
             audio_duration=total_duration,
             model_call_count=0,
-            input_ranges=_chunked_input_ranges(time_chunks, padding=not precise or _USE_MLX),
+            input_ranges=_chunked_input_ranges(time_chunks, padding=padding),
             **_chunked_diagnostic_payload(qwen_chunks, language),
         )
         # 走到这里的前提就是 resume_idx >= len(time_chunks)——计划的块全在缓存里。
@@ -1300,14 +1326,15 @@ def _run_qwen_asr_chunked(audio_path: str, total_duration: float,
 
     t0 = time.time()
     try:
-        model = _load_qwen_model()
+        load_options = {"for_external_alignment": True} if alignment_chunk_seconds else {}
+        model = _load_qwen_model(**load_options)
     except Exception:
         _log.warning("Qwen3-ASR 模型加载失败，跳过交叉验证", exc_info=True)
         _write_qwen_raw_diagnostic(
             cache_dir,
             audio_duration=total_duration,
             model_call_count=0,
-            input_ranges=_chunked_input_ranges(time_chunks, padding=not precise or _USE_MLX),
+            input_ranges=_chunked_input_ranges(time_chunks, padding=padding),
             **_chunked_diagnostic_payload(qwen_chunks, language),
         )
         # P464：这里可能只转了开头几块。**不能把已有块直接当成完整成品交出去**——
@@ -1328,34 +1355,33 @@ def _run_qwen_asr_chunked(audio_path: str, total_duration: float,
     # **断点重试是这个中断的自然结果，不需要额外记账**。
     # （曾经为「失败块不推进 done_idx」写过一套前缀判断 + 保存截断，
     #  在失败即中止之后它没有任何输入能触发，已删除。）
-    for idx in range(resume_idx, len(time_chunks)):
-        t_start, t_end = time_chunks[idx]
-        result = _transcribe_chunk(
-            model, audio_path, t_start, t_end, language, idx, len(time_chunks),
-            **({"precise": True} if precise else {}),
-        )
-        model_call_count += 1
-        if precise and not _precise_chunks_usable([result]):
-            # 此块尚未得到可归属的正文。保留之前的断点，使原任务排故后能重跑本块。
-            del model
-            gc.collect()
-            _release_recognizer_cache()
-            return QwenAsrOutcome(qwen_chunks, False, completed_until=float(t_start),
-                                   failure_reason="有文字的分段缺少可定位的正文")
-        qwen_chunks.append(result)
-        _save_qwen_chunk_ckpt(ckpt_path, time_chunks, qwen_chunks, idx + 1)
-        if progress_callback:
-            try:
-                progress_callback({
-                    "completed_segments": idx + 1,
-                    "processed_duration": float(t_end),
-                })
-            except Exception:
-                pass
-
-    del model
-    gc.collect()
-    _release_recognizer_cache()
+    try:
+        for idx in range(resume_idx, len(time_chunks)):
+            t_start, t_end = time_chunks[idx]
+            result = _transcribe_chunk(
+                model, audio_path, t_start, t_end, language, idx, len(time_chunks),
+                **({"precise": True} if precise or alignment_chunk_seconds else {}),
+            )
+            model_call_count += 1
+            if precise and not _precise_chunks_usable([result]):
+                # 此块尚未得到可归属的正文。保留之前的断点，使原任务排故后能重跑本块。
+                return QwenAsrOutcome(qwen_chunks, False, completed_until=float(t_start),
+                                       failure_reason="有文字的分段缺少可定位的正文")
+            qwen_chunks.append(result)
+            _save_qwen_chunk_ckpt(ckpt_path, time_chunks, qwen_chunks, idx + 1)
+            if progress_callback:
+                try:
+                    progress_callback({
+                        "completed_segments": idx + 1,
+                        "processed_duration": float(t_end),
+                    })
+                except Exception:
+                    pass
+    finally:
+        if isinstance(model, _TorchQwenRecognizer):
+            model.close()
+        del model
+        _release_recognizer_cache()
 
     _log.info("Qwen3-ASR 分段交叉验证完成: %d chunks 有文字",
               sum(1 for c in qwen_chunks if c.get("text", "").strip()))
@@ -1363,7 +1389,7 @@ def _run_qwen_asr_chunked(audio_path: str, total_duration: float,
         cache_dir,
         audio_duration=total_duration,
         model_call_count=model_call_count,
-        input_ranges=_chunked_input_ranges(time_chunks, padding=not precise or _USE_MLX),
+        input_ranges=_chunked_input_ranges(time_chunks, padding=padding),
         **_chunked_diagnostic_payload(qwen_chunks, language),
     )
     # 循环正常跑完 → 计划的块全部转完。
@@ -1428,15 +1454,17 @@ def _qwen_transcribe(model, audio_path: str, language, *, precise=False):
 
 
 def run_qwen_asr(audio_path: str, segments: list = None, language=None,
-                  cache_dir: str = None, progress_callback=None, precise=False) -> list:
-    """Return Qwen-ASR output as a list of {text, segments, t_start, t_end}.
+                  cache_dir: str = None, progress_callback=None, precise=False, *,
+                  for_external_alignment=False) -> QwenAsrOutcome:
+    """Return recognition chunks and whether the entire input was processed.
 
     MLX backend: segments contain word-level timestamps [{text, start, end}].
     PyTorch backend: segments is [].
-    Returns [] when Qwen is unavailable or produced nothing.
+    An unavailable engine and completed audio with no speech return distinct outcomes.
 
     When segments is None, Qwen runs independently — gets audio duration via
     ffprobe and chunks by fixed time intervals if needed.
+    External FA uses the same time intervals and text from these chunks.
 
     cache_dir: path to the job's versioned cache directory. When provided,
     long-audio chunked mode saves per-chunk progress so a crashed run can
@@ -1453,16 +1481,24 @@ def run_qwen_asr(audio_path: str, segments: list = None, language=None,
                               completed_until=0.0,
                               failure_reason="无法确定音频时长")
 
-    if total_duration > _LONG_AUDIO_THRESHOLD_S:
-        _log.info("音频 %.0fs > 20min，启用 Qwen 分段对齐", total_duration)
+    alignment_chunk_seconds = None
+    if for_external_alignment:
+        from qwen_asr.inference.utils import MAX_FORCE_ALIGN_INPUT_SECONDS
+        alignment_chunk_seconds = MAX_FORCE_ALIGN_INPUT_SECONDS
+
+    if total_duration > (alignment_chunk_seconds or _LONG_AUDIO_THRESHOLD_S):
+        _log.info("音频 %.0fs，启用 Qwen 分段识别", total_duration)
         return _run_qwen_asr_chunked(audio_path, total_duration,
                                      segments=segments, language=language,
                                      cache_dir=cache_dir,
-                                     progress_callback=progress_callback, precise=precise)
+                                     progress_callback=progress_callback, precise=precise,
+                                     **({"alignment_chunk_seconds": alignment_chunk_seconds}
+                                        if for_external_alignment else {}))
 
     t0 = time.time()
     try:
-        model = _load_qwen_model()
+        load_options = {"for_external_alignment": True} if for_external_alignment else {}
+        model = _load_qwen_model(**load_options)
     except Exception:
         _log.warning("Qwen3-ASR 模型加载失败，跳过交叉验证", exc_info=True)
         # 动手了（加载模型是转录的第一步），只是一秒都没成——不是「没跑过」。
@@ -1475,7 +1511,6 @@ def run_qwen_asr(audio_path: str, segments: list = None, language=None,
         out = _qwen_transcribe(model, audio_path, language, **({"precise": True} if precise else {}))
     finally:
         del model
-        gc.collect()
         _release_recognizer_cache()
     if out is None:
         return QwenAsrOutcome(chunks=[], complete=False,

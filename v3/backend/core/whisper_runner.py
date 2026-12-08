@@ -4,21 +4,24 @@ Mac Apple Silicon uses mlx-whisper. Other platforms use faster-whisper.
 """
 from __future__ import annotations
 
+import gc
 import logging
 import os
 import platform
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from contextlib import contextmanager
 
-from backend.core.hardware_detector import probe_whisper_runtime
+from backend.core.hardware_detector import probe_whisper_runtime, torch_cuda_available
 from backend.runtime_paths import subprocess_no_window_kwargs
 
 _log = logging.getLogger("whisper_runner")
 
 _LANGUAGE_PROBE_FFMPEG_TIMEOUT = 60
 _faster_cuda_disabled = False
+_GIB = 1024**3
 
 MLX_WHISPER_MODELS = {
     "large-v3-turbo": "mlx-community/whisper-large-v3-turbo",
@@ -280,14 +283,46 @@ def faster_whisper_device() -> str:
 def _whisper_cuda_failed(phase, error):
     global _faster_cuda_disabled
     _faster_cuda_disabled = True
-    _log.warning("Whisper CUDA %s失败，改用 CPU 重试：%s", phase, error)
+    _log.warning("Whisper CUDA %s失败，改用 CPU 重试：%s", phase, str(error))
+
+
+def _cuda_memory_bytes(*, whisper_on_cuda=False) -> int | None:
+    if torch_cuda_available():
+        import torch
+        try:
+            return torch.cuda.get_device_properties(0).total_memory
+        except RuntimeError as exc:
+            _log.debug("PyTorch 无法读取显卡显存：%s", exc)
+    # Windows 可只装 CTranslate2 的 CUDA 运行库，此时内置 PyTorch 仍是 CPU 版。
+    if sys.platform == "win32" and (whisper_on_cuda or faster_whisper_device() == "cuda"):
+        try:
+            result = subprocess.run(
+                ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits", "--id=0"],
+                capture_output=True, text=True, check=True, timeout=5,
+                **subprocess_no_window_kwargs(),
+            )
+            return int(result.stdout.strip()) * 1024**2
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            _log.debug("NVIDIA 驱动无法读取显卡显存：%s", exc)
+    return None
+
+
+def empty_cuda_cache() -> None:
+    if torch_cuda_available():
+        import torch
+        try:
+            torch.cuda.empty_cache()
+        except RuntimeError as exc:
+            _log.debug("CUDA 显存缓存清理失败：%s", exc)
 
 
 def _load_faster_model(model_path, device):
     from faster_whisper import WhisperModel
 
-    _log.info("Whisper 加载模型 (device=%s)", device)
-    return WhisperModel(model_path, device=device, compute_type="auto")
+    memory = _cuda_memory_bytes(whisper_on_cuda=True) if device == "cuda" else None
+    compute_type = "int8_float16" if memory is not None and memory <= 6 * _GIB else "auto"
+    _log.info("Whisper 加载模型 (device=%s, compute_type=%s)", device, compute_type)
+    return WhisperModel(model_path, device=device, compute_type=compute_type)
 
 
 def _faster_probe(model, audio_path, language=None):
@@ -336,11 +371,15 @@ class _FasterLanguageProber:
 
     def _switch_to_cpu(self):
         self._model = None
+        if self._device == "cuda":
+            release_model()
         self._device = "cpu"
         self._model = _load_faster_model(self._model_path, self._device)
 
     def __exit__(self, *exc):
         self._model = None
+        if self._device == "cuda":
+            release_model()
         return False
 
     def probe(self, audio_path, language=None):
@@ -420,8 +459,11 @@ def choose_whisper_backend() -> str:
 
 
 def should_parallel_asr() -> bool:
-    """Unified memory (Apple Silicon) cannot truly parallelise two large models."""
-    return choose_whisper_backend() != "mlx"
+    """Apple Silicon 和显存不超过 8 GiB 的 CUDA 设备串行跑模型。"""
+    if choose_whisper_backend() == "mlx":
+        return False
+    memory = _cuda_memory_bytes()
+    return memory is None or memory > 8 * _GIB
 
 
 def resolve_whisper_model_path(model_size: str) -> str:
@@ -602,6 +644,8 @@ def transcribe_with_faster_whisper(
             return run("cuda", 1)
         except Exception as exc:
             _whisper_cuda_failed("全片识别", exc.__cause__ or exc)
+        finally:
+            release_model()
         # 离开异常处理后再重跑，失败的迭代器、模型和已产出的字幕一起释放。
         if progress_callback:
             progress_callback({"whisper_attempt": 2, "completed_segments": 0,
@@ -756,12 +800,7 @@ def detect_language_with_whisper(
 
 
 def release_model():
-    """Release mlx-whisper's cached model from memory.
-
-    mlx-whisper keeps the model in a class variable (ModelHolder.model) after
-    transcribe(). gc.collect() alone cannot free it. This function clears that
-    reference so the ~3 GB model memory is actually reclaimed.
-    """
+    """MLX 清掉缓存引用。faster-whisper 在调用处放掉模型后再清显存。"""
     backend = choose_whisper_backend()
     if backend == "mlx":
         try:
@@ -770,8 +809,9 @@ def release_model():
             ModelHolder.model_path = None
         except (ImportError, AttributeError):
             pass
-    import gc
     gc.collect()
+    if backend == "faster":
+        empty_cuda_cache()
     _log.info("Whisper 模型内存已释放")
 
 

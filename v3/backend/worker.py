@@ -4104,18 +4104,50 @@ def _land_no_replace(tmp_path: Path, target: Path) -> None:
         raise DeliveryError(f"落地失败: {exc}") from exc
 
 
+_DELIVERY_PART_RECORD = ".delivery-part.json"
+
+
+def _delivery_part_prefix(job_dir: Path) -> str:
+    job_key = hashlib.sha256(os.fsencode(job_dir.resolve())).hexdigest()[:32]
+    return f".video-subber-{job_key}-"
+
+
+def _cleanup_delivery_parts(directory: Path, prefix: str) -> bool:
+    cleared = True
+    for leftover in directory.glob(f"{prefix}*.part"):
+        try:
+            leftover.unlink(missing_ok=True)
+        except OSError as exc:
+            cleared = False
+            _log.warning("清理上次交付的临时文件失败: %s", exc)
+    return cleared
+
+
+def _cleanup_recorded_delivery_part(job_dir: Path) -> None:
+    """只在拿到任务独占锁后清理上次记录的半成品。"""
+    record = job_dir / _DELIVERY_PART_RECORD
+    data = read_json_archive(record)
+    if not isinstance(data, dict) or not isinstance(data.get("directory"), str):
+        return
+    directory = Path(data["directory"])
+    if not directory.is_absolute():
+        return
+    try:
+        if _cleanup_delivery_parts(directory, _delivery_part_prefix(job_dir)):
+            record.unlink(missing_ok=True)
+    except OSError as exc:
+        _log.warning("清理上次交付的临时文件失败: %s", exc)
+
+
 def _deliver_one(job_dir: Path, run_id: str, source: Path, target: Path, *, reuse_numbered=False):
     """§5.1 第 3–9 步。返回实际落地的路径；判定不是当前轮返回 None。"""
     tmp_path = None
+    record = job_dir / _DELIVERY_PART_RECORD
+    recorded = False
     try:
         # 同一任务的 Worker 已持有独占锁，这里只清理该任务的旧临时文件。
-        job_key = hashlib.sha256(os.fsencode(job_dir.resolve())).hexdigest()[:32]
-        part_prefix = f".video-subber-{job_key}-"
-        for leftover in target.parent.glob(f"{part_prefix}*.part"):
-            try:
-                leftover.unlink(missing_ok=True)
-            except OSError as exc:
-                _log.warning("清理上次交付的临时文件失败: %s", exc)
+        part_prefix = _delivery_part_prefix(job_dir)
+        _cleanup_delivery_parts(target.parent, part_prefix)
 
         size = source.stat().st_size
         digest = _sha256_of(source)
@@ -4132,8 +4164,11 @@ def _deliver_one(job_dir: Path, run_id: str, source: Path, target: Path, *, reus
                 if numbered.fullmatch(candidate.name) and files_match(source, candidate):
                     return candidate
 
-        fd, tmp_name = tempfile.mkstemp(
-            dir=str(target.parent), prefix=part_prefix, suffix=".part")
+        # 先刷盘记录目录，关窗时即使临时文件刚创建也能按任务标识找到。
+        recorded = write_json_archive(record, {"directory": str(target.parent.absolute())}, chmod=0o600)
+        if not recorded:
+            raise DeliveryError("无法记录本轮成品临时文件")
+        fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=part_prefix, suffix=".part")
         tmp_path = Path(tmp_name)
         os.close(fd)
         _copy_with_progress(source, tmp_path)                    # 第 3 步
@@ -4158,11 +4193,13 @@ def _deliver_one(job_dir: Path, run_id: str, source: Path, target: Path, *, reus
         raise DeliveryError(f"交付失败: {exc}") from exc
     finally:
         # 当前复制正常退出或报错时，清理这次创建的临时文件。
-        if tmp_path is not None:
-            try:
+        try:
+            if tmp_path is not None:
                 tmp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+            if recorded:
+                record.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _cleanup_after_delivery(job_dir: Path) -> None:
@@ -4808,6 +4845,7 @@ def main():
     user_log_path, debug_log_path = _setup_file_log(job_id)
     logging.getLogger("worker").info("Worker started — 用户日志: %s  调试日志: %s",
                                      user_log_path, debug_log_path)
+    _cleanup_recorded_delivery_part(job_dir)
     # ── 版本号写入日志 ──
     logging.getLogger("worker").info("版本: %s", read_app_version(pyproject_path()))
     if config.get("_export_only"):

@@ -59,10 +59,15 @@ def test_export_of_partial_result_is_not_blocked_by_missing_key(monkeypatch, tmp
 # ── K4：门口放行识别；拿 Key 指南移到确认需要翻译的任务卡。 ───────────
 
 def test_gate_without_key_allows_language_recognition():
-    data = _run_node(_gate_js(
-        "startGate(sbtn).then(r=>console.log(JSON.stringify({r,panels})));",
-        "{ok:false,translate_only:false,kind:'no_key'}"))
-    assert data == {"r": {}, "panels": []}
+    data = _run_node(_gate_js("""
+(async()=>{
+  const decision=startGate(sbtn);
+  await new Promise(resolve=>setImmediate(resolve));
+  panels[0]?.find(action=>action.text==='继续生成')?.onclick();
+  console.log(JSON.stringify({r:await decision,labels:panels[0]?.map(action=>action.text)}));
+})();
+""", "{ok:false,translate_only:false,kind:'no_key'}"))
+    assert data == {"r": {}, "labels": ["去设置 Key", "继续生成"]}
 
 
 def test_get_key_button_opens_the_guide():

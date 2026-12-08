@@ -251,7 +251,13 @@ def build_inventory() -> dict:
     install = _absolute(raw_install).resolve() if raw_install else paths.installation_dir()
     locations_file = paths.data_locations_path()
     locations = _read_object(locations_file) or {}
-    settings = _read_object(config_manager.CONFIG_PATH) or {}
+    home_config = Path.home() / ".tingmo" / "config.json"
+    installed_config = install / "config.json" if sys.platform == "win32" and install else None
+    settings = _read_object(installed_config) if installed_config else None
+    if settings is None and sys.platform == "win32":
+        settings = _read_object(home_config)
+    if settings is None:
+        settings = _read_object(config_manager.CONFIG_PATH) or {}
     root, roots = _configured_paths(locations, install)
     defaults = _read_history(locations, "default_outputs")
     outputs = {**defaults, **_read_history(settings, config_manager.OUTPUT_HISTORY)}
@@ -294,7 +300,9 @@ def build_inventory() -> dict:
 
     config_paths = (config_manager.CONFIG_PATH, locations_file,
                     paths.legacy_data_root() / "config.json", paths.legacy_data_root() / "data-paths.json",
-                    Path.home() / ".tingmo" / "config.json", Path.home() / ".tingmo" / "data-paths.json")
+                    home_config, Path.home() / ".tingmo" / "data-paths.json")
+    if installed_config and _available(installed_config, None, problems, directory=False):
+        targets.append(("settings", installed_config))
     for kind, candidates in (("settings", config_paths),
                              ("license", (license_store.default_license_path(), license_store.legacy_license_path()))):
         targets.extend((kind, path) for path in dict.fromkeys(candidates)

@@ -395,7 +395,7 @@ def test_torch_recognizers_retry_on_cpu(monkeypatch, engine, failure):
     from backend.core import qwen_aligner, qwen_asr_runner, sensevoice_runner
 
     monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(
-        cuda=SimpleNamespace(is_available=lambda: True)))
+        cuda=SimpleNamespace(is_available=lambda: True, empty_cache=lambda: None)))
     monkeypatch.setattr(model_registry, "resolve_model_path", lambda _: "local")
     devices = []
 
@@ -413,7 +413,7 @@ def test_torch_recognizers_retry_on_cpu(monkeypatch, engine, failure):
                 raise RuntimeError("CUDA load")
             self.device = device
 
-    def from_pretrained(path):
+    def from_pretrained(path, **_kwargs):
         inner = Model()
         return SimpleNamespace(model=inner, device=inner.device,
                                transcribe=lambda *a, **k: (recognize(inner.device) or []),

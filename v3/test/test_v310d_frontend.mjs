@@ -7,7 +7,7 @@ const html = readFileSync(new URL('../frontend/index.html', import.meta.url), 'u
 
 function page(functions, body, globals = {}) {
   const source = functions.map(name => {
-    const match = html.match(new RegExp('^(?:async )?function ' + name + '\\(.*?^}', 'ms'));
+    const match = html.match(new RegExp('^(?:async )?function ' + name + '\\([^\\n]*\\)\\{(?:[^\\n]*}$|.*?^})', 'ms'));
     assert.ok(match, '找不到页面函数 ' + name);
     return match[0];
   }).join('\n');
@@ -15,15 +15,296 @@ function page(functions, body, globals = {}) {
 }
 
 function element() {
+  const classes = new Set();
   return {
-    children: [], textContent: '', style: {},
-    classList: {add() {}, remove() {}, toggle() {}},
-    appendChild(child) { this.children.push(child); },
+    children: [], style: {}, offsetWidth: 120,
+    classList: {
+      add: (...names) => names.forEach(name => classes.add(name)),
+      remove: (...names) => names.forEach(name => classes.delete(name)),
+      contains: name => classes.has(name),
+      toggle(name, enabled) { enabled ? classes.add(name) : classes.delete(name); },
+    },
+    appendChild(child) { child.parentNode = this; this.children.push(child); },
     addEventListener(_, handler) { this.onclick = handler; },
     querySelectorAll() { return this.children.filter(c => c.className === 'job-error-action'); },
+    get textContent() { return this.text ?? ''; },
+    set textContent(value) { this.text = value; this.children.length = 0; },
     set innerHTML(markup) { this.markup = markup; this.children.length = 0; },
   };
 }
+
+const css = html.split('<style>', 2)[1].split('</style>', 1)[0];
+const compact = value => value.replace(/\s/g, '');
+
+function cssRule(selector) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = css.match(new RegExp('^' + escaped + '\\s*\\{([^}]+)\\}', 'm'));
+  assert.ok(match, '找不到样式 ' + selector);
+  return match[1];
+}
+
+test('第 3 项 五盏自检灯使用 Demo 灰点与 1.1 秒透明度呼吸', () => {
+  const bar = html.split('id="envPill"', 2)[1].split('id="envBanner"', 1)[0];
+  assert.equal(bar.match(/class="env-dot checking"/g).length, 5);
+  assert.equal(compact(cssRule('.env-dot.checking')),
+    'background:var(--border);box-shadow:none;animation:pulseDot1.1sease-in-outinfinite');
+  assert.ok(compact(css).includes('@keyframespulseDot{0%,100%{opacity:.4}50%{opacity:1}}'));
+});
+
+const configCode = html.split('// ============ Config Persistence ============', 2)[1]
+  .split('// ============ Job ============', 1)[0];
+const startupCode = html.split('// ============ Init ============', 2)[1]
+  .split('// ============ Desktop Lifecycle ============', 1)[0];
+const pageLoadCode = html.slice(html.indexOf("document.addEventListener('DOMContentLoaded'"))
+  .split('</script>', 1)[0];
+
+function runStartup(body) {
+  return page(['fetchWithTimeout', 'renderBackendUnreachable'], configCode + startupCode + `
+    let now=1000, healthy=true, stage='checking', healthDelay=0, _backendReachable=true;
+    Date.now=()=>now;
+    const timers=new Map(), nodes={};
+    const setTimeout=(fn,ms)=>{const id=Symbol();timers.set(id,{fn,due:now+ms});return id};
+    const clearTimeout=id=>timers.delete(id);
+    const $=id=>nodes[id]??={hidden:true,textContent:'',close(){},addEventListener(){}};
+    const sbtn={toggleAttribute(){},setAttribute(){}};
+    let desktopPort=0, desktopToken='', desktopLogPath='';
+    const desktopInvoke=async()=>[8766,'test-token','',''];
+    const envNeedsPrepare=()=>false, envRuntimeBlocked=()=>false, getSimulateParam=()=>'';
+    const renderEnv=()=>{}, updateBackendLists=()=>{}, loadActualOutputDirectory=()=>{};
+    const checkLicenseStatus=()=>{}, fetchModelStatus=()=>{}, restoreActiveJobsAtStartup=()=>{};
+    const showDesktopUpdateReady=()=>false, showToast=()=>{};
+    const State={settings:{model:'large-v2',outputMode:'burn',style:{size:72},apiKeys:[]}};
+    const DEFAULT_SUBTITLE_FONT='Sarasa UI SC', syncUI=()=>{}, updateSavePathDisplay=()=>{};
+    const storage=new Map();
+    const localStorage={getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)};
+    const savedKeys=[{platform:'deepseek',key:'fake-key-on-disk'}], writes=[];
+    let configReads=0, configFailures=0;
+    const response=data=>({ok:true,json:async()=>data});
+    const fetch=async(path,{method,body,signal})=>{
+      if(path.startsWith('/api/health')){
+        if(healthDelay){
+          await new Promise((resolve,reject)=>{
+            const timer=setTimeout(resolve,healthDelay);
+            signal.addEventListener('abort',()=>{clearTimeout(timer);reject(signal.reason)},{once:true});
+          });
+        }
+        if(!healthy)throw new Error('模拟掉线');
+        return response({ok:true,desktop:true,version:'3.10',startup:stage,environment:{}});
+      }
+      if(path==='/api/config'){
+        if(method==='PUT'){writes.push(JSON.parse(body));return response({});}
+        configReads++;
+        if(configReads<=configFailures)return {ok:false};
+        return response({model:'large-v2',outputMode:'burn',apiKeys:savedKeys,style:{size:68}});
+      }
+      return response({});
+    };
+    async function advance(ms){
+      const end=now+ms;
+      for(;;){
+        const [next]=[...timers].sort((a,b)=>a[1].due-b[1].due);
+        if(!next||next[1].due>end)break;
+        const [id,{fn,due}]=next;
+        now=due;timers.delete(id);void fn();
+        await new Promise(resolve=>setImmediate(resolve));
+      }
+      now=end;
+    }
+    async function tick(){
+      const next=timers.get(backendPollTimer);
+      assert.ok(next,'应继续轮询');
+      await advance(next.due-now);
+    }
+    function startPage(){
+      const showLicenseModal=()=>{}, submitLicense=()=>{}, mountSettingsDrawer=()=>{}, mountDesktopLifecycle=()=>{};
+      const document={addEventListener(event,handler){assert.equal(event,'DOMContentLoaded');handler()}};
+      ${pageLoadCode}
+    }
+    backendDeadline=now+SERVICE_START_LIMIT;
+    (async()=>{${body}})();
+  `, {AbortController, setImmediate});
+}
+
+test('第 4 项 冷启动 65 秒保护期覆盖最长 60 秒的显卡预检', () => runStartup(`
+  healthy=false;
+  startPage();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(startupPhase,'starting');
+  await advance(20000);
+  assert.equal($('backendReconnect').hidden,true,'第 20 秒仍在显卡预检窗口，不应报断连');
+  await advance(40000);
+  assert.equal($('backendReconnect').hidden,true,'完整 60 秒预检期间不应报断连');
+  await advance(4999);
+  assert.equal($('backendReconnect').hidden,true);
+  await advance(1);
+  assert.equal($('backendReconnect').hidden,false,'满 65 秒仍无法连接时显示提示');
+  healthy=true;stage='complete';
+  await tick();
+  assert.equal(startupPhase,'ready');
+  assert.equal($('backendReconnect').hidden,true);
+`));
+
+test('第 4 项 切进自检后健康接口用 2.5 秒恢复，不闪过断连提示', () => runStartup(`
+  await pollStartup();
+  assert.equal(startupPhase,'checking');
+  healthDelay=2500;stage='complete';
+  await tick();
+  await advance(1800);
+  assert.equal($('backendReconnect').hidden,true,'2.5 秒的健康响应不应在 1.8 秒时报断连');
+  await advance(700);
+  assert.equal(startupPhase,'ready');
+  assert.equal($('backendReconnect').hidden,true);
+`));
+
+test('第 4 项 自检期限内持续失败也不弹横幅，就绪后连续三次失败才提示', () => runStartup(`
+  await pollStartup();
+  healthy=false;
+  for(let i=0;i<3;i++)await tick();
+  assert.equal($('backendReconnect').hidden,true,'自检期限内隐藏断连提示');
+  stage='complete';healthy=true;
+  await tick();
+  assert.equal(startupPhase,'ready');
+  renderBackendUnreachable();
+  assert.equal($('backendReconnect').hidden,true,'单个其他请求不能报健康轮询掉线');
+  healthy=false;
+  await tick();await tick();
+  assert.equal($('backendReconnect').hidden,true,'连续只失败两次');
+  assert.equal(_backendReachable,true);
+  healthy=true;
+  await tick();
+  healthy=false;
+  await tick();await tick();
+  assert.equal($('backendReconnect').hidden,true,'成功一轮后连续次数从头累计');
+  await tick();
+  assert.equal($('backendReconnect').hidden,false);
+  assert.equal(_backendReachable,false);
+  healthy=true;
+  await tick();
+  assert.equal($('backendReconnect').hidden,true);
+`));
+
+test('第 5③ 项 配置连续两次拉取失败，轮询补拉时保留原有 Key', () => runStartup(`
+  loadLocalConfig();
+  stage='complete';configFailures=2;
+  await pollStartup();
+  assert.equal(startupPhase,'checking');
+  assert.equal(configReads,1);
+  State.settings.outputMode='srt';
+  assert.equal(await saveConfig(),false);
+  assert.deepEqual(writes,[],'配置失败时不可把空 Key 列表写到磁盘');
+  await tick();
+  assert.equal(configReads,2);
+  assert.equal(await saveConfig(),false);
+  assert.deepEqual(writes,[]);
+  assert.equal(_backendReachable,true,'配置失败时健康接口仍然在线');
+  assert.equal($('backendReconnect').hidden,true);
+  await tick();
+  assert.equal(startupPhase,'ready');
+  assert.equal(configReads,3);
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].outputMode,'srt');
+  assert.deepEqual(writes[0].apiKeys,savedKeys);
+  assert.doesNotMatch(storage.get('video-subber-config'),/fake-key-on-disk/);
+`));
+
+for (const {label, choice, card} of [
+  {label: '开始', choice: '继续生成', card: false},
+  {label: '继续', choice: '去设置 Key', card: true},
+  {label: '重试', choice: '继续生成', card: true},
+]) {
+  test(`第 6 项 无 Key 时点${label}，等用户点「${choice}」才结束检测`, async () => {
+    const nodes = {startBtn: element(), gatePanel: element(), infoModalOverlay: element()};
+    const holder = element();
+    const btn = card ? element() : nodes.startBtn;
+    holder.appendChild(btn);
+    btn.textContent = label;
+    const opened = [];
+    await page(['gatePanelFor', 'closeGatePanel', 'openGatePanel', 'startGate'], `
+      (async()=>{
+        let settled=false, pending=${card};
+        const run=startGate(btn,${card} ? ()=>{pending=false} : undefined);
+        void run.then(()=>{settled=true});
+        await new Promise(resolve=>setImmediate(resolve));
+        const panel=${card} ? holder.children[1] : $('gatePanel');
+        assert.ok(panel?.classList.contains('open'),'无 Key 时应展开提示条');
+        assert.equal(settled,false);
+        assert.equal(pending,false,'询问期间恢复卡片的挂起状态');
+        assert.equal(btn.textContent,${JSON.stringify(label)});
+        assert.equal(btn.style.width,'');
+        assert.equal(panel.children[0].textContent,'未配置 API Key：中文视频可直接生成；外语视频需要 Key 才能翻译。');
+        const buttons=panel.children[1].children;
+        assert.deepEqual(Array.from(buttons,b=>b.textContent),['去设置 Key','继续生成']);
+        assert.equal(buttons[0].className,'primary');
+        assert.notEqual(buttons[1].className,'primary');
+        const action=buttons.find(b=>b.textContent===${JSON.stringify(choice)});
+        if(${card})$('infoModalOverlay').classList.add('active');
+        action.onclick();
+        const result=await run;
+        assert.equal(panel.classList.contains('open'),false);
+        if(action===buttons[0]){
+          assert.equal(result,null);
+          assert.equal(btn.disabled,false);
+          assert.deepEqual(Array.from(opened),['api']);
+          assert.equal($('infoModalOverlay').classList.contains('active'),false);
+        }else{
+          assert.equal(JSON.stringify(result),'{}');
+          assert.deepEqual(Array.from(opened),[]);
+        }
+      })();
+    `, {btn, holder, opened, setImmediate, $: id => nodes[id], sbtn: nodes.startBtn,
+      document: {createElement: element}, testGate: async () => ({kind: 'no_key', translate_only: false}),
+      gateMark() {}, _gateMinShown: async () => {}, refreshStartBtn() {},
+      openSettingsDrawer: tab => opened.push(tab),
+      closeInfoModal: () => nodes.infoModalOverlay.classList.remove('active')});
+  });
+}
+
+test('第 7 项 进度条流动样式使用 Demo 的宽度、渐变和位移', () => {
+  assert.equal(compact(cssRule('.job-card .progress-fill.indeterminate')).replace(/;$/, ''),
+    'width:38%!important;background:linear-gradient(90deg,rgba(0,113,227,.35),var(--blue),rgba(0,113,227,.35));animation:slideLoop1.15sease-in-outinfinite');
+  assert.ok(compact(css).includes('@keyframesslideLoop{0%{transform:translateX(-110%)}100%{transform:translateX(280%)}}'));
+});
+
+test('第 7 项 在线视频排队及连接时流动，拿到下载进度后恢复普通进度条', () => {
+  const nodes = {'fill-job': element(), 'step-job': element(), 'pct-job': element()};
+  const cards = element();
+  page(['addJobCard', 'formatJobProgressText', 'normalizeJobPercent', 'applyWorkflowProgress', 'setJobProgress'], `
+    const copy='正在解析并连接视频，请稍候…';
+    addJobCard('job','在线视频',{},true);
+    assert.ok(cards.children[0].markup.includes(copy),'卡片首次显示即提供链接准备反馈');
+    assert.match(cards.children[0].markup,/class="progress-fill indeterminate"/);
+    const fill=$('fill-job');
+    for(const state of [{status:'queued'},{status:'running',phase:'download'}]){
+      setJobProgress('job',{...state,percent:0,run_id:'run',display_message:copy});
+      assert.equal(fill.classList.contains('indeterminate'),true);
+      assert.equal($('step-job').textContent,copy);
+    }
+    setJobProgress('job',{status:'running',phase:'download',percent:1,run_id:'run',display_message:'正在下载视频 3%'});
+    assert.equal(fill.classList.contains('indeterminate'),false);
+    assert.equal(fill.style.width,'1%');
+    assert.equal($('step-job').textContent,'正在下载视频 3%');
+  `, {cards, activeJobs: {}, $: id => id === 'jobCards' ? cards : nodes[id],
+    document: {createElement: element}, _MILESTONES: [], updateMilestones() {}});
+});
+
+test('第 8 项 开始处理时输入卡在 0.3 秒内收起，任务卡按 Demo 上浮', () => {
+  const collapsed = cssRule('.app.scene-processing.scene-locked #mainInputCard');
+  assert.doesNotMatch(collapsed, /display:\s*none/);
+  assert.match(collapsed, /opacity:\s*0\b/);
+  assert.match(collapsed, /transform:\s*translateY\(-\d+px\)/);
+  assert.match(collapsed, /grid-template-rows:\s*0fr/);
+  const input = cssRule('#mainInputCard');
+  assert.match(input, /grid-template-rows:\s*1fr/);
+  const transition = input.match(/transition:([^;}]+)/)?.[1] ?? '';
+  for (const property of ['opacity', 'transform', 'grid-template-rows']) {
+    const duration = Number(transition.match(new RegExp(`${property}\\s+(\\d*\\.\\d+)s`))?.[1]);
+    assert.ok(duration > 0 && duration <= 0.3, `应过渡 ${property}`);
+  }
+  const entry = cssRule('.app.scene-processing.scene-locked #jobCards');
+  assert.match(entry, /animation:\s*job-card-enter\s+\.2s ease-out/);
+  assert.ok(compact(css).includes('@keyframesjob-card-enter{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}'));
+  assert.doesNotMatch(collapsed + entry, /(?:box-shadow|filter)\s*:/);
+});
 
 test('任务卡的准备和修复按钮只认查询响应里的动作', () => {
   const error = element(), opened = [];
@@ -190,7 +471,7 @@ test('三种中断操作显示对应按钮，保存和补翻仍走各自入口',
        resumeInterruptedJob: (_, __, options) => resumed.push([options.exportOnly, options.recheck])});
 });
 
-test('任务恢复运行后，先前打开的删除确认走运行中取消', () => {
+test('第 11 项 任务恢复运行后，先前打开的删除确认走运行中取消', () => {
   const classes = new Set(['job-card-interrupted']);
   const card = {classList: {contains: name => classes.has(name)},
                 querySelector: () => ({textContent: '视频.mp4'})};
@@ -210,6 +491,26 @@ test('任务恢复运行后，先前打开的删除确认走运行中取消', ()
        discardInterruptedCard: jid => discarded.push(jid)});
   assert.deepEqual(cancelled, ['job']);
   assert.deepEqual(discarded, []);
+});
+
+test('第 11 项 继续后已生成成品，旧删除确认按最新卡片状态收起任务', async () => {
+  const card = element();
+  card.classList.add('job-card-interrupted');
+  card.querySelector = () => ({textContent: '视频.mp4'});
+  const activeJobs = {}, dismissed = [], writes = [];
+  let confirm;
+  await page(['cancelCard', 'requestCancelCard', 'discardInterruptedCard'], `
+    cancelCard('job');
+    card.classList.remove('job-card-interrupted');
+    card.classList.add('job-card-done');
+    confirmDelete();
+  `, {card, activeJobs, $: id => id === 'card-job' ? card : null,
+    setInfoModal: (_, __, actions) => { confirm = actions.find(action => action.danger).onClick; },
+    confirmDelete: () => confirm(),
+    dismissTerminalCard: jid => dismissed.push(jid),
+    fetchWithTimeout: async url => { writes.push(url); return {ok: false}; }});
+  assert.deepEqual(writes, []);
+  assert.deepEqual(dismissed, ['job']);
 });
 
 test('翻译检测使用 API Key，并区分账号和网络问题', () => {

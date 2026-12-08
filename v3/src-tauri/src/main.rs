@@ -871,6 +871,7 @@ mod windows_backend {
 
     const CREATE_SUSPENDED: u32 = 0x0000_0004;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
     const JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION: i32 = 1;
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
@@ -1038,7 +1039,7 @@ mod windows_backend {
     pub(super) fn spawn(command: &mut Command) -> io::Result<BackendChild> {
         let job = JobObject::new()?;
         let mut child = command
-            .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
+            .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED | BELOW_NORMAL_PRIORITY_CLASS)
             .spawn()?;
         // 先加入作业再放行，防止后台在被纳管前就启动 Python 或 FFmpeg。
         let started = check_call(unsafe {
@@ -1305,6 +1306,24 @@ mod tests {
     #[cfg(windows)]
     const WINDOWS_BACKEND_TEST_ROLE: &str = "TINGMO_TEST_WINDOWS_BACKEND_ROLE";
 
+    #[test]
+    fn windows_backend_spawns_at_below_normal_priority() {
+        let backend = include_str!("main.rs")
+            .split("mod windows_backend {")
+            .nth(1)
+            .unwrap()
+            .split("fn launch_backend")
+            .next()
+            .unwrap();
+        let flags = backend.split(".creation_flags(").nth(1).unwrap();
+        let flags = flags.split(')').next().unwrap();
+        assert_eq!(
+            flags, "CREATE_NO_WINDOW | CREATE_SUSPENDED | BELOW_NORMAL_PRIORITY_CLASS",
+            "后台启动时缺少 Windows 降优先级标志"
+        );
+        assert!(backend.contains("const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;"));
+    }
+
     #[cfg(windows)]
     fn backend_fixture_command(role: &str) -> Command {
         let mut command = Command::new(std::env::current_exe().unwrap());
@@ -1333,12 +1352,22 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_backend_shutdown_reaps_grandchild_after_root_exit() {
+        use std::os::windows::io::AsRawHandle;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetPriorityClass(process: std::os::windows::io::RawHandle) -> u32;
+        }
+
         let mut command = backend_fixture_command("root");
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         let mut backend = windows_backend::spawn(&mut command).unwrap();
+        assert_eq!(
+            unsafe { GetPriorityClass(backend.child.as_raw_handle()) },
+            0x0000_4000
+        );
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if let Some(status) = backend.child.try_wait().unwrap() {

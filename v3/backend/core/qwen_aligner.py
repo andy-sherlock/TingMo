@@ -7,9 +7,11 @@ Input: audio file + text → Output: per-word start/end timestamps.
 
 Model time-sharing: call close() to release model after use.
 """
+import gc
 import logging
 
 from backend.core.hardware_detector import torch_cuda_available
+from backend.core.whisper_runner import empty_cuda_cache
 
 _log = logging.getLogger("qwen_aligner")
 
@@ -66,8 +68,10 @@ class QwenAligner:
             except Exception as exc:
                 if not device.startswith("cuda"):
                     raise
-                _log.warning("Qwen3-ForcedAligner CUDA 加载失败，改用 CPU：%s", exc)
+                _log.warning("Qwen3-ForcedAligner CUDA 加载失败，改用 CPU：%s", str(exc))
             if self._model is None:
+                gc.collect()
+                empty_cuda_cache()
                 self._load_on_device("cpu")
             _log.info("Qwen3-ForcedAligner 加载完成")
         except ImportError as e:
@@ -79,9 +83,12 @@ class QwenAligner:
 
     def _load_on_device(self, device):
         from qwen_asr import Qwen3ForcedAligner
+        from backend.core.qwen_asr_runner import _prefer_cuda_float16
 
-        _log.info("加载 Qwen3-ForcedAligner: %s (device=%s)", self._model_id, device)
-        model = Qwen3ForcedAligner.from_pretrained(self._model_id)
+        options = {"dtype": "float16"} if _prefer_cuda_float16(device) else {}
+        _log.info("加载 Qwen3-ForcedAligner: %s (device=%s, dtype=%s)",
+                  self._model_id, device, options.get("dtype", "默认"))
+        model = Qwen3ForcedAligner.from_pretrained(self._model_id, **options)
         model.model.to(device)
         model.device = model.model.device
         self._model = model
@@ -123,9 +130,11 @@ class QwenAligner:
         except Exception as exc:
             if not self._device.startswith("cuda"):
                 raise
-            _log.warning("Qwen3-ForcedAligner CUDA 对齐失败，改用 CPU 重试：%s", exc)
+            _log.warning("Qwen3-ForcedAligner CUDA 对齐失败，改用 CPU 重试：%s", str(exc))
             self._model = None
         if self._model is None:
+            gc.collect()
+            empty_cuda_cache()
             self._load_on_device("cpu")
             align_results = self._model.align(**kwargs)
 
@@ -149,10 +158,9 @@ class QwenAligner:
     def close(self):
         """Release the model from memory. Idempotent."""
         if not self._closed and self._model is not None:
-            import gc
-            del self._model
             self._model = None
             gc.collect()
+            empty_cuda_cache()
             _log.info("Qwen3-ForcedAligner 模型已释放")
         self._closed = True
 
@@ -187,7 +195,7 @@ def is_qwen_aligner_available() -> bool:
 
 
 def align_segments(aligner: "QwenAligner", audio_path: str,
-                   segments: list, language: str = "zh") -> list[dict]:
+                   segments: list, language: str = "zh", *, preserve_punctuation=False) -> list[dict]:
     """Align text to audio in sentence-level chunks.
 
     Each Whisper segment (~5 seconds) is aligned individually to avoid
@@ -232,6 +240,13 @@ def align_segments(aligner: "QwenAligner", audio_path: str,
         try:
             sf.write(chunk_path, chunk, sr)
             result = aligner.align(chunk_path, txt, language=language)
+            if preserve_punctuation:
+                from backend.core.qwen_asr_runner import attach_full_text_punctuation_checked
+
+                _, result = attach_full_text_punctuation_checked(
+                    txt, [{**word, "text": word["word"]} for word in result])
+                for word in result:
+                    word["word"] = word.pop("text")
             # P224: FA returns timestamps relative to chunk start (0–5s).
             # Add the segment's absolute start offset to each word.
             offset = t_start

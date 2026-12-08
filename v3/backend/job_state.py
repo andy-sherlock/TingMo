@@ -217,6 +217,10 @@ def _quality(job):
 
 
 def _display(job, status, phase):
+    if status == "queued" or (status == "running" and phase == "download" and job.get("progress") == 0):
+        config = job.get("config")
+        if isinstance(config, dict) and config.get("source_url"):
+            return "正在解析并连接视频，请稍候…", None
     terminal = {
         "interrupted": "任务已中断，可以继续", "done": "处理完成",
         "partial": "部分字幕尚未完成", "cancelled": "任务已取消",

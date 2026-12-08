@@ -148,7 +148,18 @@ button.update-pill:hover{background:#0066ce}
 .app.scene-selected .url-input-row,.app.scene-processing .url-input-row,.app.scene-done .url-input-row{display:none}
 #videoBox{display:none;border:2px solid var(--border);border-radius:var(--r-lg);padding:38px 20px;text-align:center;min-height:178px;flex-direction:column;align-items:center;justify-content:center;gap:6px}
 .app.scene-selected #videoBox,.app.scene-processing #videoBox,.app.scene-done #videoBox{display:flex}
-.app.scene-processing.scene-locked #mainInputCard{display:none}
+#mainInputCard{
+  display:grid;grid-template-rows:1fr;overflow:hidden;
+  transition:grid-template-rows .2s ease-out,opacity .2s ease-out,transform .2s ease-out,
+    padding-block .2s ease-out,margin-bottom .2s ease-out,visibility .2s ease-out;
+}
+.main-input-content{min-height:0}
+.app.scene-processing.scene-locked #mainInputCard{
+  grid-template-rows:0fr;padding-block:0;margin-bottom:0;opacity:0;transform:translateY(-6px);
+  visibility:hidden;pointer-events:none;
+}
+.app.scene-processing.scene-locked #jobCards{animation:job-card-enter .2s ease-out}
+@keyframes job-card-enter{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
 .app.scene-processing .main-action-panel,.app.scene-done .main-action-panel{display:none}
 .app.scene-processing .video-change,.app.scene-processing .video-replace-hint{display:none}
 .video-thumb{width:56px;height:56px;border-radius:var(--r-md);background:var(--surface);display:grid;place-items:center;color:var(--blue);font-size:20px}
@@ -175,11 +186,8 @@ button.update-pill:hover{background:#0066ce}
 .env-item{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--sub);background:var(--card);border-radius:20px;padding:6px 14px;position:relative}
 .env-dot{width:7px;height:7px;border-radius:50%;flex-shrink:0}
 .env-dot.ok{background:var(--green)}.env-dot.warn{background:var(--yellow)}.env-dot.err{background:var(--red)}
-.env-dot.checking{background:var(--blue);animation:env-dot-checking 1.4s ease-in-out infinite}
-@keyframes env-dot-checking{
-  0%,100%{box-shadow:0 0 0 0 rgba(0,113,227,.24);opacity:.8}
-  50%{box-shadow:0 0 5px 4px rgba(0,113,227,.35);opacity:1}
-}
+.env-dot.checking{background:var(--border);box-shadow:none;animation:pulseDot 1.1s ease-in-out infinite}
+@keyframes pulseDot{0%,100%{opacity:.4}50%{opacity:1}}
 .env-status-line.env-first-result .env-dot{animation:env-dot-ready .3s ease-out}
 @keyframes env-dot-ready{from{background:var(--sub)}}
 .env-guide-btn{font-size:11px;background:none;border:none;color:var(--blue);cursor:pointer;padding:0}
@@ -413,6 +421,11 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 .job-card .progress-bar{height:4px;background:var(--surface);border-radius:2px;overflow:hidden;margin:6px 0}
 .job-card .progress-fill{height:100%;width:0;background:var(--blue);border-radius:2px;transition:width .3s}
 .job-card .progress-fill.working{animation:pulse 2s ease-in-out infinite}
+.job-card .progress-fill.indeterminate{
+  width:38%!important;background:linear-gradient(90deg,rgba(0,113,227,.35),var(--blue),rgba(0,113,227,.35));
+  animation:slideLoop 1.15s ease-in-out infinite;
+}
+@keyframes slideLoop{0%{transform:translateX(-110%)}100%{transform:translateX(280%)}}
 .job-card-status-row{display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:10px;margin-top:6px}
 .job-card-step{font-size:11px;color:var(--sub)}
 .job-card-percent{font-size:12px;color:var(--text);font-weight:600;min-width:38px;text-align:right}
@@ -509,6 +522,7 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 
 <!-- ═══════════════ Region 1: Upload ═══════════════ -->
 <div class="card main-input-card" id="mainInputCard">
+<div class="main-input-content">
   <div class="dropzone" id="dz">
     <div class="dz-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2v11z"/></svg></div>
     <div class="dz-title">拖视频到这里，或点击选择</div>
@@ -542,6 +556,7 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
       <strong>Windows：</strong><kbd>Shift</kbd> + 右键文件 →「复制为路径」→ 在此处粘贴
     </div>
   </div>
+</div>
 </div>
 
 <div class="main-action-panel" id="mainActionPanel">
@@ -825,11 +840,9 @@ function reloadEnv(){
   });
 }
 function renderBackendUnreachable(){
+  // 桌面端的断连提示由健康轮询统一判定。
+  if(typeof desktopInvoke!=='undefined'&&desktopInvoke)return;
   _backendReachable=false;
-  if(typeof desktopInvoke!=='undefined'&&desktopInvoke){
-    if(!cudaEnabling)setBackendReconnecting(true);
-    return;
-  }
   $('envPill').classList.remove('show');
   const b=$('envBanner');
   b.className='env-banner show err';
@@ -1768,7 +1781,18 @@ async function startGate(button,onChoice){
   await _gateMinShown(started);
   if(res.kind==='no_key'&&!res.translate_only){
     btn.style.width='';btn.textContent=label;
-    return {};
+    onChoice?.();
+    return await new Promise(resolve=>{
+      openGatePanel('未配置 API Key：中文视频可直接生成；外语视频需要 Key 才能翻译。',[
+        {text:'去设置 Key',primary:true,onclick:()=>{
+          closeGatePanel(panel);
+          btn.disabled=false;if(btn===sbtn)refreshStartBtn();
+          if($('infoModalOverlay')?.classList.contains('active'))closeInfoModal();
+          openSettingsDrawer('api');resolve(null);
+        }},
+        {text:'继续生成',onclick:()=>{closeGatePanel(panel);resolve({})}},
+      ],panel);
+    });
   }
   if(res.ok){
     gateMark($('startGateMk'),'ok');
@@ -2056,6 +2080,7 @@ function saveConfig(){
   // localStorage: strip key values, save metadata only
   const safeCfg={...cfg,apiKeys:(cfg.apiKeys||[]).map(k=>({platform:k.platform,name:k.name,model:k.model,api_endpoint:k.api_endpoint}))};
   localStorage.setItem('video-subber-config',JSON.stringify(safeCfg));
+  // 服务器配置未读到前，先保留本页改动，不能用默认空 Key 列表写盘。
   if(startupSettingsBaseline||startupPhase==='starting'||startupPhase==='failed'||
      (typeof cudaEnabling!=='undefined'&&cudaEnabling&&!desktopPort)){
     configNeedsSave=true;
@@ -2656,7 +2681,7 @@ async function startJob(){
     const current=box.videoChoice===choice;
     if(d.found){handleFoundJob(d,name,current)}
     else{
-      addJobCard(d.id,name,cfg);connectCard(d.id);saveActiveJobs();
+      addJobCard(d.id,name,cfg,Boolean(sourceUrl));connectCard(d.id);saveActiveJobs();
       if(current){
         State.doneJobConfig=null;
         showVideoBox(name,'处理中',d.id);setScene('processing');
@@ -2838,18 +2863,19 @@ function hasUserAdvice(raw){
   return ['请检查','请清理','请先','请查看','请关闭','请稍等','请切换','请重新','请提供','请确认','请尝试'].some(k=>raw.includes(k));
 }
 const _MILESTONES=['准备视频','识别语音','检查字幕','翻译','生成文件'];
-function addJobCard(jid,filename,config=State.settings){
+function addJobCard(jid,filename,config=State.settings,online=false){
   if(activeJobs[jid])return;
   const safeName=String(filename??'');
+  const initialStep=online?'正在解析并连接视频，请稍候…':'排队中…';
   const card=document.createElement('div');card.className='job-card';card.id='card-'+jid;
   card.innerHTML=
     '<div class="job-card-body">'+
     '<div class="job-card-header"><span class="job-card-name"></span></div>'+
-    `<div class="progress-bar"><div class="progress-fill" id="fill-${jid}"></div></div>`+
+    `<div class="progress-bar"><div class="progress-fill${online?' indeterminate':''}" id="fill-${jid}"></div></div>`+
     `<div class="milestones" id="ms-${jid}">`+
       _MILESTONES.map(m=>`<div class="milestone"><div class="milestone-dot"></div><span>${m}</span></div>`).join('')+
     `</div>`+
-    `<div class="job-card-status-row"><div class="job-card-step" id="step-${jid}">排队中…</div><div class="job-card-percent" id="pct-${jid}">0%</div><button class="job-card-stop" id="stop-${jid}" onclick="cancelCard('${jid}')">删除任务</button></div>`+
+    `<div class="job-card-status-row"><div class="job-card-step" id="step-${jid}">${initialStep}</div><div class="job-card-percent" id="pct-${jid}">0%</div><button class="job-card-stop" id="stop-${jid}" onclick="cancelCard('${jid}')">删除任务</button></div>`+
     `<p class="job-card-wait" id="wait-${jid}" hidden></p>`+
     `<div class="job-card-quality" id="quality-${jid}"></div>`+
     `<div class="job-card-result" id="result-${jid}"></div>`+
@@ -2879,12 +2905,13 @@ function applyWorkflowProgress(jid,workflowProgress,runId){
   if(pctEl)pctEl.textContent=pct+'%';
 }
 function setJobProgress(jid,state){
-  const {phase,percent,run_id,substage}=state;
+  const {status,phase,percent,run_id,substage}=state;
   const pct=normalizeJobPercent(percent);
   const fill=$('fill-'+jid),step=$('step-'+jid);
   applyWorkflowProgress(jid,percent,run_id);
   if(fill){
     fill.style.background='';
+    fill.classList.toggle('indeterminate',status==='queued'||(status==='running'&&phase==='download'&&pct===0));
     fill.classList.toggle('working',phase==='transcribe'&&pct>=10&&pct<35);
   }
   if(step){step.textContent=formatJobProgressText(state);step.style.color=''}
@@ -3023,7 +3050,7 @@ function renderCardError(jid,msg){
   const downloadFailed=msg.resume_action==='download';
   const box=$('vbSub');
   if(box?.videoChoice?.jobId===jid)box.textContent=terminalVideoSubtitle(msg.message);
-  if(fill){fill.style.width='100%';fill.style.background='var(--red)';fill.classList.remove('working')}
+  if(fill){fill.style.width='100%';fill.style.background='var(--red)';fill.classList.remove('working','indeterminate')}
   if(pct)pct.textContent=downloadFailed?'—':'100%';
   if(step){step.textContent=errorStageText(msg.stage,msg.failure_kind);step.style.color='var(--red)'}
   if(card)card.classList.add('job-card-error-terminal');
@@ -3088,7 +3115,7 @@ function renderInterruptedCard(jid,resumeAction){
   if(step){step.textContent='任务已中断';step.style.color='var(--yellow)'}
   const box=$('vbSub');
   if(step&&box?.videoChoice?.jobId===jid)box.textContent=step.textContent;
-  if(fill){fill.style.width='0%';fill.style.background='var(--yellow)';fill.classList.remove('working')}
+  if(fill){fill.style.width='0%';fill.style.background='var(--yellow)';fill.classList.remove('working','indeterminate')}
   if(pct)pct.textContent='—';
   if(err){
     const exportOnly=['accept','save'].includes(resumeAction);
@@ -3302,7 +3329,7 @@ function renderPartialCard(jid,msg){
     msg.output_ready?'字幕已保存，还剩 '+msg.failed_count+' 句没翻译':copy.title;
   const box=$('vbSub');
   if(step&&box?.videoChoice?.jobId===jid)box.textContent=step.textContent;
-  if(fill){fill.style.width='0%';fill.classList.remove('working')};if(pct)pct.textContent='—';if(stop)stop.textContent='关闭卡片';if(card){card.classList.remove('job-card-error-terminal');card.classList.remove('job-card-interrupted');card.classList.add('job-card-partial')}
+  if(fill){fill.style.width='0%';fill.classList.remove('working','indeterminate')};if(pct)pct.textContent='—';if(stop)stop.textContent='关闭卡片';if(card){card.classList.remove('job-card-error-terminal');card.classList.remove('job-card-interrupted');card.classList.add('job-card-partial')}
   if(err){err.classList.remove('job-retry-status');err.classList.add('show');err.innerHTML='';const text=document.createElement('div');text.textContent=terminalCountsValid?copy.body:'请查看任务日志。';if(!terminalCountsValid)console.error('terminal statistics invalid',msg);err.appendChild(text);if(terminalCountsValid&&(msg.failed_count||0)>0){const retry=document.createElement('button');retry.className='job-error-action';retry.textContent='重试未翻译的句子';retry.onclick=()=>requestPartialAction(jid,'retry',retry);err.appendChild(retry);const accept=document.createElement('button');accept.className='job-error-action';accept.textContent='保留未翻译字幕并生成文件';accept.onclick=()=>requestPartialAction(jid,'accept',accept);err.appendChild(accept)}}
   renderOutputFolder(jid,msg);
   if(typeof renderTranslationSummary==='function')renderTranslationSummary(jid,msg);
@@ -3509,7 +3536,7 @@ function renderCardDone(jid,msg){
   const fill=document.getElementById('fill-'+jid);const step=document.getElementById('step-'+jid);
   const pct=document.getElementById('pct-'+jid);const card=document.getElementById('card-'+jid);const result=document.getElementById('result-'+jid);
   const priorStatus=document.getElementById('err-'+jid);if(priorStatus){priorStatus.innerHTML='';priorStatus.classList.remove('show','job-retry-status')}
-  if(fill){fill.style.width='100%';fill.classList.remove('working')}
+  if(fill){fill.style.width='100%';fill.classList.remove('working','indeterminate')}
   if(pct)pct.textContent='100%';
   // B2：成品已交付到用户目录；能不能给「在文件夹中显示」只看后端的
   // can_show_output_folder，它只在本轮 delivery.delivered 存在时为真。
@@ -3630,7 +3657,8 @@ async function requestCancelCard(jid){
 function cancelCard(jid){
   const job=activeJobs[jid];
   const card=$('card-'+jid);
-  const stopped=card?.classList.contains('job-card-interrupted')||card?.classList.contains('job-card-error-terminal');
+  const isStopped=element=>element?.classList.contains('job-card-interrupted')||element?.classList.contains('job-card-error-terminal');
+  const stopped=isStopped(card);
   if(!stopped){
     if(job&&job.restoredStatus){dismissRestoredCard(jid);return}
     if(!job){dismissTerminalCard(jid);return}
@@ -3641,8 +3669,11 @@ function cancelCard(jid){
     stopped?{label:'保留',primary:true}:{label:'继续处理',primary:true},
     {label:'删除任务',danger:true,onClick:()=>{
       const current=activeJobs[jid];
-      const running=current&&!current.terminal&&!current.restoredStatus;
-      return stopped&&!running?discardInterruptedCard(jid):requestCancelCard(jid);
+      const currentCard=$('card-'+jid);
+      if(current&&!current.terminal&&!current.restoredStatus)return requestCancelCard(jid);
+      if(isStopped(currentCard))return discardInterruptedCard(jid);
+      if(current?.restoredStatus)return dismissRestoredCard(jid);
+      return requestCancelCard(jid);
     }}
   ],!stopped);
 }
@@ -3782,7 +3813,7 @@ async function submitLicense(event){
 // ============ Init ============
 const SERVICE_START_LIMIT=20000, STARTUP_CHECK_LIMIT=120000;
 let startupPhase='starting', backendDeadline=0, startupLicenseRequest=null;
-let backendFailureReason='', backendPollTimer, backendPollGeneration=0;
+let backendFailureReason='', backendPollTimer, backendPollGeneration=0, backendHealthFailures=0;
 let backendEverReady=false, backendsRequested=false;
 let cudaRestartChecking=false, cudaEnabling=false, cudaPreviousToken='', cudaActivationTimer;
 
@@ -3802,7 +3833,7 @@ function setStartupPhase(phase){
 function setBackendReconnecting(show,message='暂时连不上听墨的处理服务，正在重新连接…'){
   const hint=$('backendReconnect');
   if(!hint)return;
-  if(startupPhase==='starting'&&Date.now()<backendDeadline)show=false;
+  if((startupPhase==='starting'||startupPhase==='checking')&&Date.now()<backendDeadline)show=false;
   hint.hidden=!show;
   if(show&&hint.textContent!==message)hint.textContent=message;
 }
@@ -3840,17 +3871,20 @@ async function readDesktopStatus(generation){
 async function pollStartup(){
   const generation=backendPollGeneration;
   const current=()=>generation===backendPollGeneration;
+  let healthOK=false;
   try{
     const failure=desktopInvoke?await readDesktopStatus(generation):'';
     if(!current())return;
     if(failure){reportBackendFailure(failure);return}
     if(desktopInvoke&&(!(desktopPort>0)||!desktopToken))throw new Error('等待桌面后台启动');
     const wantEnv=startupPhase!=='ready';
-    const res=await fetchWithTimeout('/api/health'+(wantEnv?'?include_environment=true':''),{cache:'no-store'},1800);
+    const res=await fetchWithTimeout('/api/health'+(wantEnv?'?include_environment=true':''),{cache:'no-store'},4000);
     if(!res.ok)throw new Error('后台未响应');
     const status=await res.json();
     if(!current())return;
     if(!status.ok||(desktopInvoke&&!status.desktop))throw new Error('后台服务身份不符');
+    healthOK=true;
+    backendHealthFailures=0;
     _backendReachable=true;
     setBackendReconnecting(false);
     $('versionTag').textContent='v'+status.version;
@@ -3909,9 +3943,12 @@ async function pollStartup(){
       else if(!activated&&recover)showToast('后台已恢复，可以继续操作。');
     }
   }catch(error){
-    if(!current())return;
-    _backendReachable=false;
-    if(!cudaEnabling)setBackendReconnecting(true);
+    // 配置读取失败仍由下轮补拉，不能把配置请求算成健康接口掉线。
+    if(!current()||healthOK)return;
+    if(++backendHealthFailures>=3){
+      _backendReachable=false;
+      if(!cudaEnabling)setBackendReconnecting(true);
+    }
   }finally{
     if(current()&&startupPhase!=='failed'&&(desktopInvoke||startupPhase!=='ready')){
       clearTimeout(backendPollTimer);
@@ -3924,6 +3961,7 @@ function resetBackendPolling(phase){
   clearTimeout(backendPollTimer);
   clearTimeout(cudaActivationTimer);
   backendPollGeneration++;
+  backendHealthFailures=0;
   desktopPort=0;desktopToken='';
   startupLicenseRequest=null;
   setBackendReconnecting(false);
@@ -3938,8 +3976,8 @@ async function retryBackend(){
     if(desktopInvoke){
       await desktopInvoke('restart_desktop_backend');
     }
-    pollStartup();
-  }catch(error){setBackendReconnecting(true);void pollStartup()}
+  }catch(error){}
+  void pollStartup();
 }
 
 function renderCudaActivation(error=''){
@@ -4170,7 +4208,7 @@ document.addEventListener('DOMContentLoaded',()=>{
   loadLocalConfig();
   mountDesktopLifecycle();
   setStartupPhase('starting');
-  backendDeadline=Date.now()+SERVICE_START_LIMIT;
+  backendDeadline=Date.now()+65000;
   pollStartup();
 });
 </script>

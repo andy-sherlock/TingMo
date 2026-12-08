@@ -31,6 +31,7 @@ except ModuleNotFoundError:  # Python 3.10
 
 V3 = Path(__file__).resolve().parents[1]
 NO_WINDOW = 0x08000000
+BELOW_NORMAL = 0x00004000
 
 
 def test_development_paths_and_unchanged_path(monkeypatch):
@@ -274,12 +275,13 @@ def test_bundled_ffmpeg_first_and_platform_flags(tmp_path, monkeypatch, target, 
     monkeypatch.setenv("VSUB_BUNDLED_BIN_DIR", str(bundled))
     monkeypatch.setattr(sys, "platform", target)
     monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", NO_WINDOW, raising=False)
+    monkeypatch.setattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", BELOW_NORMAL, raising=False)
     run = Mock(return_value=subprocess.CompletedProcess([], 0, "configuration: --enable-libass", ""))
     monkeypatch.setattr(subprocess, "run", run)
     assert env_check.check_ffmpeg() == {"installed": True, "has_libass": True, "path": str(binary)}
     assert run.call_args.args[0] == [str(binary), "-version"]
     assert subtitler._find_ffmpeg() == str(binary)
-    flags = {"creationflags": NO_WINDOW} if target == "win32" else {}
+    flags = {"creationflags": NO_WINDOW | BELOW_NORMAL} if target == "win32" else {}
     assert runtime_paths.subprocess_no_window_kwargs() == flags
     assert {k: v for k, v in run.call_args.kwargs.items() if k == "creationflags"} == flags
 
@@ -296,6 +298,7 @@ def test_worker_commands_and_inherited_bin(tmp_path, monkeypatch, frozen):
         monkeypatch.setattr(sys, "_MEIPASS", str(internal), raising=False)
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", NO_WINDOW, raising=False)
+    monkeypatch.setattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", BELOW_NORMAL, raising=False)
     monkeypatch.setenv("VSUB_BUNDLED_BIN_DIR", str(tmp_path))
     system = tmp_path / "system"
     monkeypatch.setattr(worker_manager, "check_ffmpeg", lambda: {"path": str(system / "ffmpeg.exe")})
@@ -306,7 +309,7 @@ def test_worker_commands_and_inherited_bin(tmp_path, monkeypatch, frozen):
     prefix = ["--worker"] if frozen else ["-m", "backend.worker"]
     assert popen.call_args.args[0] == [sys.executable, *prefix, str(tmp_path / "config.json")]
     kwargs = popen.call_args.kwargs
-    assert kwargs["creationflags"] == NO_WINDOW
+    assert kwargs["creationflags"] == NO_WINDOW | BELOW_NORMAL
     assert kwargs["env"]["PATH"].split(os.pathsep)[:2] == [str(tmp_path), str(system)]
     assert Path(kwargs["cwd"]) == (internal if frozen else V3)
     assert kwargs["env"]["VIDEO_SUBBER_RUN_ID"] == "run1"
@@ -352,12 +355,13 @@ def test_windows_language_probe_starts_ffmpeg_without_console(tmp_path, monkeypa
 
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", NO_WINDOW, raising=False)
+    monkeypatch.setattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", BELOW_NORMAL, raising=False)
     run = Mock(return_value=subprocess.CompletedProcess([], 0))
     monkeypatch.setattr(subprocess, "run", run)
     clip = Path(whisper_runner._create_language_probe_clip(str(tmp_path / "普通话 片段.wav")))
     try:
         assert run.call_args.args[0][0] == "ffmpeg"
-        assert run.call_args.kwargs["creationflags"] == NO_WINDOW
+        assert run.call_args.kwargs["creationflags"] == NO_WINDOW | BELOW_NORMAL
         assert run.call_args.kwargs["stdin"] == subprocess.DEVNULL
     finally:
         clip.unlink()
@@ -385,7 +389,8 @@ def test_tauri_launches_the_bundled_backend_in_a_windows_job():
         assert item in rust
     assert 'windows_subsystem = "windows"' in rust
     assert "windows_backend::spawn(&mut command)" in rust
-    assert ".creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)" in rust
+    flags = rust.partition(".creation_flags(")[2].split(")", 1)[0]
+    assert {"CREATE_NO_WINDOW", "CREATE_SUSPENDED"} <= {flag.strip() for flag in flags.split("|")}
 
 
 def test_windows_cleans_up_the_backend_tree_even_if_the_root_pid_has_exited():

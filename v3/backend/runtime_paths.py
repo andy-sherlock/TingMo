@@ -1,6 +1,7 @@
 """定位程序只读资源及用户数据。"""
 
 from functools import lru_cache
+import errno
 import json
 import os
 from pathlib import Path
@@ -82,7 +83,7 @@ def prepend_bundled_bin_to_path(env: dict | None = None) -> dict:
 
 def subprocess_no_window_kwargs() -> dict:
     if sys.platform == "win32":
-        return {"creationflags": subprocess.CREATE_NO_WINDOW}
+        return {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS}
     return {}
 
 
@@ -110,6 +111,25 @@ def installation_dir() -> Path | None:
     if installed:
         return Path(installed).resolve()
     return Path(sys.executable).resolve().parent if is_frozen() else None
+
+
+def config_file_path() -> Path:
+    """Windows 安装版优先把个人设置放在软件目录。"""
+    install = installation_dir() if sys.platform == "win32" else None
+    if install is None:
+        return settings_root() / "config.json"
+    return _installed_config_file_path(install, Path.home())
+
+
+@lru_cache(maxsize=8)
+def _installed_config_file_path(install: Path, home: Path) -> Path:
+    try:
+        check_writable_directory(install)
+    except OSError as exc:
+        if not isinstance(exc, PermissionError) and exc.errno != errno.EROFS:
+            raise
+        return home / ".tingmo" / "config.json"
+    return install / "config.json"
 
 
 def check_writable_directory(path: Path) -> None:

@@ -180,17 +180,22 @@ mod cache {
     }
 
     pub(super) fn finish_install(
-        mut install: impl FnMut() -> Result<bool, String>,
+        lock: fs::File,
+        mut install: impl FnMut() -> Result<Option<bool>, String>,
         mut retry: impl FnMut() -> bool,
         reopen: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
-        loop {
-            if install()? {
-                return reopen();
+        let committed = loop {
+            match install()? {
+                Some(false) if retry() => continue,
+                outcome => break outcome == Some(true),
             }
-            if !retry() {
-                return Ok(());
-            }
+        };
+        drop(lock);
+        if committed {
+            reopen()
+        } else {
+            Ok(())
         }
     }
 }
@@ -211,6 +216,50 @@ fn install_committed(desktop: &std::path::Path, exited_successfully: bool) -> bo
         && desktop
             .parent()
             .is_some_and(|install| matches!(install_pending(install), Ok(false)))
+}
+
+#[cfg(any(windows, test))]
+fn update_window_may_close(elapsed: Option<std::time::Duration>) -> bool {
+    elapsed.is_some_and(|duration| duration >= std::time::Duration::from_secs(180))
+}
+
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct InstallWait(std::sync::Mutex<Option<std::time::Instant>>);
+
+#[cfg(any(windows, test))]
+impl InstallWait {
+    fn begin(&self, now: std::time::Instant) {
+        *self.0.lock().expect("install wait mutex poisoned") = Some(now);
+    }
+
+    fn cancel_if_timed_out(&self, now: std::time::Instant) {
+        let mut since = self.0.lock().expect("install wait mutex poisoned");
+        if update_window_may_close(since.map(|start| now.saturating_duration_since(start))) {
+            *since = None;
+        }
+    }
+
+    // poll 返回 None 表示安装器仍在运行。等待函数返回 None 表示用户取消等待。
+    fn wait_for_exit(&self, mut poll: impl FnMut() -> Option<bool>) -> Option<bool> {
+        loop {
+            let status = poll();
+            let mut since = self.0.lock().expect("install wait mutex poisoned");
+            since.as_ref()?;
+            if status.is_some() {
+                *since = None;
+                return status;
+            }
+            drop(since);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
+#[cfg(windows)]
+#[tauri::command]
+fn close_update_window(window: tauri::WebviewWindow) {
+    let _ = window.close();
 }
 
 #[cfg(windows)]
@@ -244,7 +293,9 @@ pub(crate) fn check_desktop_installation() -> Result<(), String> {
 
 #[cfg(windows)]
 mod windows {
-    use super::{cache, install_committed, setup_lease_held, Package, Status, Updates};
+    use super::{
+        cache, install_committed, setup_lease_held, InstallWait, Package, Status, Updates,
+    };
     use serde::Deserialize;
     use std::{
         env,
@@ -254,8 +305,9 @@ mod windows {
         path::{Path, PathBuf},
         process::{Command, Stdio},
         thread,
-        time::Duration,
+        time::{Duration, Instant},
     };
+    use tauri::Manager;
 
     const SOURCE_FILE: &str = "tingmo-test-update.json";
 
@@ -498,37 +550,46 @@ mod windows {
         }
         let lock = crate::wait_exclusive_instance(Duration::from_secs(30))
             .map_err(|_| "无法确认听墨和后台已退出。请退出听墨后再试。")?;
-        if let Some(window) = waiting {
-            let _ = window.show();
-        }
+        let headless_wait = InstallWait::default();
+        let window_wait = waiting.map(|window| window.state::<InstallWait>());
+        let wait = window_wait.as_deref().unwrap_or(&headless_wait);
         cache::finish_install(
+            lock,
             || {
                 let _verified = cache::verified_file(file, sha256)
                     .ok()
                     .flatten()
                     .ok_or("已保留的安装包无法通过校验。请使用已校验的完整安装包修复听墨。")?;
                 if !matches!(setup_lease_held(install), Ok(false)) {
-                    return Ok(false);
+                    return Ok(Some(false));
                 }
                 let mut directory = OsString::from("/D=");
                 directory.push(install);
-                let status = Command::new(file)
+                let Ok(mut child) = Command::new(file)
                     .args(["/S", "/UPDATE"])
                     .raw_arg(directory)
                     .current_dir(&dir)
                     .stdin(Stdio::null())
-                    .status();
-                Ok(install_committed(
-                    desktop,
-                    status.is_ok_and(|status| status.success()),
-                ))
+                    .spawn()
+                else {
+                    return Ok(Some(false));
+                };
+                wait.begin(Instant::now());
+                if let Some(window) = waiting {
+                    let _ = window.eval("window.beginInstallWait?.()");
+                    let _ = window.show();
+                }
+                let status = wait.wait_for_exit(|| match child.try_wait() {
+                    Ok(status) => status.map(|status| status.success()),
+                    Err(_) => Some(false),
+                });
+                Ok(status.map(|success| install_committed(desktop, success)))
             },
             || {
-                let message = format!("更新未完成。请检查安装目录是否可写，再点“重试”。\n安装包已保留，关闭后也可重新运行它。\n{}", file.display());
-                update_message(waiting, &message, 0x15) == 4
+                let message = "更新未完成。请检查安装目录是否可写，再点“重试”。\n安装包已保留，关闭后也可重新运行它。";
+                update_message(waiting, message, 0x15) == 4
             },
             || {
-                drop(lock);
                 let _ = fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
@@ -555,11 +616,7 @@ mod windows {
             // 隐藏请求从安装线程发出，等窗口线程处理后再弹出系统提示。
             let _ = window.is_visible();
         }
-        let choice = message_box("听墨更新", text, style);
-        if let (Some(window), 4) = (waiting, choice) {
-            let _ = window.show();
-        }
-        choice
+        message_box("听墨更新", text, style)
     }
 
     pub(super) fn message_box(title: &str, text: &str, style: u32) -> i32 {
@@ -587,7 +644,7 @@ mod windows {
 
 #[cfg(windows)]
 pub(crate) fn run_helper(args: &[std::ffi::OsString]) {
-    use tauri::{WebviewUrl, WebviewWindowBuilder};
+    use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
     let run = |args: &[std::ffi::OsString], waiting: Option<&tauri::WebviewWindow>| {
         if let Err(error) = windows::run(args, waiting) {
@@ -595,6 +652,17 @@ pub(crate) fn run_helper(args: &[std::ffi::OsString]) {
         }
     };
     let helper = tauri::Builder::default()
+        .manage(InstallWait::default())
+        .invoke_handler(tauri::generate_handler![close_update_window])
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                // 等安装等待流程放锁后，由更新助手退出并关闭窗口。
+                window
+                    .state::<InstallWait>()
+                    .cancel_if_timed_out(std::time::Instant::now());
+            }
+        })
         .build(crate::desktop_context())
         .and_then(|app| {
             let window = WebviewWindowBuilder::new(
@@ -608,7 +676,8 @@ pub(crate) fn run_helper(args: &[std::ffi::OsString]) {
             .resizable(false)
             .decorations(false)
             .visible(false)
-            .transparent(true)
+            .transparent(false)
+            .shadow(false)
             .on_navigation(|url| crate::local_desktop_page(url, "/desktop-updating.html"))
             .build()?;
             Ok((app, window))
@@ -617,11 +686,6 @@ pub(crate) fn run_helper(args: &[std::ffi::OsString]) {
         run(args, None);
         return;
     };
-    window.on_window_event(|event| {
-        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-            api.prevent_close();
-        }
-    });
     let args = args.to_vec();
     let handle = app.handle().clone();
     std::thread::spawn(move || {
@@ -666,6 +730,110 @@ mod tests {
             &cache::digest(SAMPLE),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn windows_update_window_has_an_opaque_edge_without_a_native_shadow() {
+        let helper = include_str!("update.rs")
+            .split("pub(crate) fn run_helper(")
+            .nth(1)
+            .unwrap()
+            .split("#[cfg(windows)]")
+            .next()
+            .unwrap();
+        assert!(
+            helper.contains(".shadow(false)"),
+            "无边框窗口仍有 Windows 系统阴影边线"
+        );
+        assert!(
+            helper.contains(".transparent(false)"),
+            "更新窗口仍有透明外缘"
+        );
+    }
+
+    #[test]
+    fn windows_update_window_closes_after_releasing_the_instance_lock() {
+        let updater = include_str!("update.rs");
+        let helper = updater
+            .split("pub(crate) fn run_helper(")
+            .nth(1)
+            .unwrap()
+            .split("#[cfg(windows)]")
+            .next()
+            .unwrap();
+        let close_event = helper.split("WindowEvent::CloseRequested").nth(1).unwrap();
+        assert!(
+            !close_event.contains("window.hide()"),
+            "超时关闭只隐藏窗口，更新助手仍在等待并占用单实例锁"
+        );
+        assert!(
+            close_event.contains("cancel_if_timed_out("),
+            "关闭事件没有通知安装等待流程退出"
+        );
+        let install = updater
+            .split("    pub(super) fn run(")
+            .nth(1)
+            .unwrap()
+            .split("    pub(super) fn update_message(")
+            .next()
+            .unwrap();
+        assert!(install.contains("child.try_wait()"), "安装等待必须可被取消");
+        assert!(
+            helper.contains("handle.exit(0)"),
+            "安装等待结束后必须关闭等候窗"
+        );
+        let elapsed = std::time::Duration::from_millis;
+        assert!(!super::update_window_may_close(None));
+        assert!(!super::update_window_may_close(Some(elapsed(179_999))));
+        assert!(super::update_window_may_close(Some(elapsed(180_000))));
+        assert!(!super::update_window_may_close(Some(elapsed(0))));
+    }
+
+    #[test]
+    fn timed_out_close_releases_instance_lock_while_installer_is_running() {
+        use std::{
+            fs::TryLockError,
+            time::{Duration, Instant},
+        };
+
+        let temp = Fixture::new();
+        let lock = crate::open_instance_lock(&temp.0).unwrap();
+        lock.try_lock().unwrap();
+        let next_instance = crate::open_instance_lock(&temp.0).unwrap();
+        fs::write(temp.0.join(".tingmo-install-pending"), b"").unwrap();
+
+        let wait = super::InstallWait::default();
+        let started = Instant::now();
+        let polls = Cell::new(0);
+        wait.begin(started);
+        cache::finish_install(
+            lock,
+            || {
+                Ok(wait.wait_for_exit(|| {
+                    assert!(matches!(
+                        next_instance.try_lock(),
+                        Err(TryLockError::WouldBlock)
+                    ));
+                    let elapsed = match polls.replace(polls.get() + 1) {
+                        0 => Duration::from_millis(179_999),
+                        1 => Duration::from_secs(180),
+                        _ => panic!("超时关窗后仍在等待安装器"),
+                    };
+                    wait.cancel_if_timed_out(started + elapsed);
+                    None
+                }))
+            },
+            || panic!("用户已退出等待，不应弹出重试"),
+            || panic!("安装器还在运行，不应登记成功或自动重开"),
+        )
+        .unwrap();
+
+        assert_eq!(polls.get(), 2);
+        next_instance
+            .try_lock()
+            .expect("更新助手退出等待后仍占用桌面实例锁");
+        assert!(wait.0.lock().unwrap().is_none());
+        assert!(super::install_pending(&temp.0).unwrap());
     }
 
     #[cfg(windows)]
@@ -758,6 +926,7 @@ mod tests {
             fs::write(&desktop, b"old program").unwrap();
             fs::write(&backend, b"old backend").unwrap();
             let user_data = [
+                ("模拟 安装/config.json", "old installed settings"),
                 ("TingMo-data/models/weights", "old model"),
                 ("TingMo-data/jobs/stage.json", "saved progress"),
                 ("TingMo-data/成品/字幕.srt", "old output"),
@@ -783,7 +952,10 @@ exit "$4"
             fs::write(&fake_setup, setup).unwrap();
             let attempts = Cell::new(0);
             let reopened = Cell::new(false);
+            let lock = crate::open_instance_lock(&temp.0).unwrap();
+            lock.try_lock().unwrap();
             cache::finish_install(
+                lock,
                 || {
                     attempts.set(attempts.get() + 1);
                     let status = std::process::Command::new("/bin/sh")
@@ -796,7 +968,7 @@ exit "$4"
                         .current_dir(&install)
                         .status()
                         .map_err(|error| error.to_string())?;
-                    Ok(super::install_committed(&desktop, status.success()))
+                    Ok(Some(super::install_committed(&desktop, status.success())))
                 },
                 || {
                     assert_eq!(fs::read(&desktop).unwrap(), b"new program");

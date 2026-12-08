@@ -430,16 +430,14 @@ def test_txt_validation_and_delivery_reject_wrong_files(tmp_path):
     assert not output_artifacts.is_valid_txt_file(outside, root)
 
 
-@pytest.mark.parametrize("kind", ["no_key", "invalid_key", "auth", "insufficient_balance",
+@pytest.mark.parametrize("kind", ["invalid_key", "auth", "insufficient_balance",
                                   "model_retired", "unknown", "translate_only"])
-def test_start_gate_only_allows_missing_key_through_automatically(kind):
+def test_start_gate_keeps_failures_and_the_translate_only_choice(kind):
     reply = json.dumps({"ok": False, "kind": kind, "translate_only": kind == "translate_only"})
     script = _gate_js(
         "startGate(sbtn).then(r=>console.log(JSON.stringify({r,panels:panels.length})));", reply)
     data = _run_node(script)
-    if kind == "no_key":
-        assert data == {"r": {}, "panels": 0}
-    elif kind == "translate_only":
+    if kind == "translate_only":
         assert data["r"] == {"aiTranslateOnly": True}  # 原有人工选择，替身选「继续」
     else:
         assert data == {"r": None, "panels": 1}

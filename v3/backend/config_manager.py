@@ -8,11 +8,13 @@ import threading
 from pathlib import Path
 
 from . import runtime_paths
-from .core.safe_archive import write_json_archive
+from .core.safe_archive import read_json_archive, write_json_archive
 from .global_logs import user_log
 from .output_artifacts import CUSTOM_OUTPUT_NAME, ensure_output_folder, output_folder_identity
 
-CONFIG_PATH = runtime_paths.settings_root() / "config.json"
+# 逐句项目档仍用这个旧路径的父目录。个人设置的实际位置由 _config_file_path 决定。
+_PROJECT_SETTINGS_PATH = runtime_paths.settings_root() / "config.json"
+CONFIG_PATH = _PROJECT_SETTINGS_PATH
 OUTPUT_HISTORY = "_outputHistory"
 _SETTINGS_LOCK = threading.RLock()
 _log = logging.getLogger(__name__)
@@ -67,9 +69,42 @@ _LEGACY_DEFAULT_SIZE = 42
 _MISSING = object()
 
 
+def _config_file_path() -> Path:
+    if sys.platform != "win32" or CONFIG_PATH != _PROJECT_SETTINGS_PATH:
+        return CONFIG_PATH
+    return runtime_paths.config_file_path()
+
+
+def _migrate_config(path: Path) -> dict:
+    if path == CONFIG_PATH:
+        return {}
+    with _SETTINGS_LOCK:
+        if path.exists():
+            current = read_json_archive(path)
+            return current if isinstance(current, dict) else {}
+        # 曾从只读安装目录回退时，后续保存都在 .tingmo，旧版副本不应盖回去。
+        for source in (Path.home() / ".tingmo" / "config.json",
+                       runtime_paths.legacy_data_root() / "config.json"):
+            if source == path:
+                continue
+            data = read_json_archive(source)
+            if isinstance(data, dict):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if write_json_archive(path, data, chmod=0o600, indent=2,
+                                      before_replace=lambda: not path.exists()):
+                    return data
+                current = read_json_archive(path)
+                return current if isinstance(current, dict) else data
+    return {}
+
+
 def _read_config_data() -> dict:
     try:
-        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        path = _config_file_path()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            data = _migrate_config(path)
     except (OSError, ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -139,8 +174,9 @@ def save_config(config: dict):
             _remember_output(history, new_value, root, dedicated=dedicated)
         if history:
             data[OUTPUT_HISTORY] = history
-        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        if not write_json_archive(CONFIG_PATH, data, chmod=0o600, indent=2):
+        path = _config_file_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not write_json_archive(path, data, chmod=0o600, indent=2):
             raise OSError("无法保存设置，请检查磁盘空间和文件权限。")
         if new_value != old_value:
             user_log.info("已更改成品保存位置：%s", new_value or "数据目录内的默认成品文件夹")
