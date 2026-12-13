@@ -84,7 +84,11 @@ jobs:
       - name: 构建独立后端
         run: .\.venv\Scripts\python.exe scripts\build_backend.py
       - name: 隔离启动包内后端并检查依赖
-        run: python -I -X utf8 scripts/check_bundled_backend.py src-tauri/resources
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $report = Join-Path $env:RUNNER_TEMP 'tingmo-windows-backend-check.txt'
+          & python -I -X utf8 scripts/check_bundled_backend.py src-tauri/resources 2>&1 | Tee-Object -FilePath $report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: 安装桌面构建依赖
         run: npm ci
       - name: 生成保留数据的 NSIS 安装包
@@ -94,6 +98,15 @@ jobs:
           name: TingMo-Windows-x64
           path: v3/src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
+          retention-days: 30
+      - name: 保留 Windows 验包日志
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: TingMo-Windows-Test-Logs
+          path: ${{ runner.temp }}/tingmo-windows-backend-check.txt
+          if-no-files-found: ignore
           retention-days: 30
 
   draft:
