@@ -1,6 +1,8 @@
 name: 构建听墨 Windows 64 位安装包
 
 "on":
+  push:
+    branches: [dot/tingmo-windows-build-20261213]
   workflow_dispatch:
     inputs:
       create_draft_release:
@@ -29,6 +31,29 @@ jobs:
         with:
           python-version: "3.12"
           architecture: x64
+      - name: 预检 Windows 私有任务的文件夹和文件归属
+        run: |
+          @'
+          import os, pathlib, subprocess, sys, tempfile
+          from scripts import check_bundled_backend as check
+          from backend import runtime_paths as p
+          check._use_current_user_as_windows_smoke_owner()
+          with tempfile.TemporaryDirectory(prefix="tingmo-acl-preflight-") as tmp:
+              home = pathlib.Path(tmp)
+              install = home / "听墨 测试安装" / "App"
+              install.mkdir(parents=True)
+              env = dict(check.isolated_env(home, home, 18966), VSUB_INSTALL_DIR=str(install))
+              check._create_private_data(home, env)
+              data = install.parent / "Data"
+              os.environ["VSUB_INSTALL_DIR"] = str(install)
+              task = data / "jobs" / "parent"
+              p.check_installed_directory(task, create=True)
+              with tempfile.NamedTemporaryFile(dir=task) as sample:
+                  assert p.windows_path_is_private(pathlib.Path(sample.name)), "host fixture file owner"
+              child_code = "from pathlib import Path; from backend import runtime_paths as p; d=p.installed_data_dir()/'jobs'/'child'; p.check_installed_directory(d, create=True); f=d/'test.txt'; f.write_text('test'); assert p.windows_path_is_private(f), 'child fixture file owner'"
+              subprocess.run([sys.executable, "-X", "utf8", "-c", child_code], check=True)
+              print("Verified current-user ownership and strict private ACL for fresh parent and child files.")
+          '@ | python -X utf8 -
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
