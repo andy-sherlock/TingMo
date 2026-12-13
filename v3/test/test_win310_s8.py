@@ -37,8 +37,15 @@ def test_windows_bundle_invokes_real_delivery_before_server(tmp_path, monkeypatc
     for name in ("check_windows_cuda_files", "prepare_mlx_check"):
         monkeypatch.setattr(smoke, name, Mock())
     media = tmp_path / "合成音.m4a"
-    monkeypatch.setattr(smoke, "check_sound_map", Mock(return_value=media))
     calls = []
+
+    def sound(*_args):
+        assert calls == ["inventory", "private", "owner", "entry"]
+        calls.append("sound")
+        return media
+
+    monkeypatch.setattr(smoke, "check_sound_map", sound)
+    monkeypatch.setattr(smoke, "_use_current_user_as_windows_smoke_owner", lambda: calls.append("owner"))
 
     def inventory(backend, install, env):
         data = install.parent / "Data"
@@ -78,7 +85,7 @@ def test_windows_bundle_invokes_real_delivery_before_server(tmp_path, monkeypatc
     monkeypatch.setattr(smoke, "_stop_process_tree", Mock())
     monkeypatch.setattr(smoke, "check_server", lambda *a, **kw: calls.append("server"))
     smoke.main()
-    assert calls == ["inventory", "private", "entry", "delivery", "server"]
+    assert calls == ["inventory", "private", "owner", "entry", "sound", "delivery", "server"]
 
 
 @pytest.mark.parametrize("reason", ["existing", "outside", "shared"])
@@ -255,3 +262,29 @@ def test_bundle_rejects_untrusted_worker_input_before_launch(tmp_path, monkeypat
         assert config.read_bytes() == b"keep"
     elif reason == "shared":
         assert not list(job.iterdir())
+
+
+def test_installed_worker_rejects_untrusted_log_parent_before_creating_task_log(tmp_path, monkeypatch):
+    data = tmp_path / "Data"
+    logs = data / "logs"
+    logs.mkdir(parents=True)
+    original = logs / "keep.txt"
+    original.write_text("keep", encoding="utf-8")
+    _private_access(monkeypatch, data)
+    access = runtime_paths._windows_path_access
+
+    def windows_access(path):
+        owner, allowed = access(path)
+        return (owner, allowed | {"S-1-1-0"}) if path == logs else (owner, allowed)
+
+    monkeypatch.setattr(runtime_paths, "installed_data_dir", lambda: data)
+    monkeypatch.setattr(runtime_paths, "_windows_path_access", windows_access)
+    monkeypatch.setattr(worker, "LOG_DIR", logs)
+    monkeypatch.setattr(worker, "_file_handler_user", None)
+    monkeypatch.setattr(worker, "_file_handler_debug", None)
+
+    with pytest.raises(PermissionError, match="当前 Windows 账户"):
+        worker._setup_file_log("new-task")
+
+    assert list(logs.iterdir()) == [original]
+    assert original.read_text(encoding="utf-8") == "keep"
