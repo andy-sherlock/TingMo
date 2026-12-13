@@ -39,6 +39,7 @@ jobs:
           from backend import runtime_paths as p
           with tempfile.TemporaryDirectory(prefix="tingmo-acl-preflight-") as tmp:
               home = pathlib.Path(tmp)
+              print("Windows temporary path has an alias:", str(home) != str(home.resolve(strict=True)), flush=True)
               install = home / "听墨 测试安装" / "App"
               install.mkdir(parents=True)
               env = dict(check.isolated_env(home, home, 18966), VSUB_INSTALL_DIR=str(install))
@@ -50,7 +51,10 @@ jobs:
               task = data / "jobs" / "parent"
               p.check_installed_directory(task, create=True)
               with tempfile.NamedTemporaryFile(dir=task) as sample:
-                  assert p.windows_path_is_private(pathlib.Path(sample.name)), "host fixture file owner"
+                  file = pathlib.Path(sample.name)
+                  assert p.windows_path_is_private(file), "host fixture file owner"
+                  a, b = file.stat(), file.lstat()
+                  print("stat and lstat identities match:", (a.st_dev, a.st_ino, a.st_mtime_ns) == (b.st_dev, b.st_ino, b.st_mtime_ns), flush=True)
               child_code = "from pathlib import Path; from backend import runtime_paths as p; d=p.installed_data_dir()/'jobs'/'child'; p.check_installed_directory(d, create=True); f=d/'test.txt'; f.write_text('test'); assert p.windows_path_is_private(f), 'child fixture file owner'"
               print("Private test task and file created by the parent.", flush=True)
               subprocess.run([sys.executable, "-X", "utf8", "-c", child_code], check=True, timeout=45, stdin=subprocess.DEVNULL)
@@ -111,7 +115,11 @@ jobs:
       - name: 构建独立后端
         run: .\.venv\Scripts\python.exe scripts\build_backend.py
       - name: 隔离启动包内后端并检查依赖
-        run: python -I -X utf8 scripts/check_bundled_backend.py src-tauri/resources
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $report = Join-Path $env:RUNNER_TEMP 'tingmo-windows-backend-check.txt'
+          & python -I -X utf8 scripts/check_bundled_backend.py src-tauri/resources 2>&1 | Tee-Object -FilePath $report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: 安装桌面构建依赖
         run: npm ci
       - name: 生成保留数据的 NSIS 安装包
@@ -121,6 +129,15 @@ jobs:
           name: TingMo-Windows-x64
           path: v3/src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
+          retention-days: 30
+      - name: 保留 Windows 验包日志
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: TingMo-Windows-Test-Logs
+          path: ${{ runner.temp }}/tingmo-windows-backend-check.txt
+          if-no-files-found: ignore
           retention-days: 30
 
   draft:

@@ -328,15 +328,27 @@ def _check_document_records(home, job, meta, result, target, draft):
         raise RuntimeError(f"包内文稿交付未成功，{result.get('failure_kind')}")
     if target.read_bytes() != draft.read_bytes() or list(target.parent.glob("*.part")):
         raise RuntimeError("包内文稿交付内容不符或临时文件未清理")
-    info = target.stat()
+    info = target.lstat()
     receipt = json.loads((job / "delivered-output.json").read_text(encoding="utf-8"))
     expected = dict(path=str(target), device=info.st_dev, file_id=info.st_ino, size=info.st_size,
                     mtime_ns=info.st_mtime_ns, sha256=hashlib.sha256(draft.read_bytes()).hexdigest())
     item = receipt["files"]["txt"]
-    if (receipt["job_id"] != job.name or receipt["run_id"] != meta["run_id"]
-            or receipt["output_mode"] != "txt" or Path(receipt["folder"]) != target.parent
-            or item["created"] is not True or any(item[k] != v for k, v in expected.items())):
-        raise RuntimeError("包内文稿逐文件凭据与真实落地文件不符")
+    fields = {
+        "job_id": (receipt.get("job_id"), job.name),
+        "run_id": (receipt.get("run_id"), meta["run_id"]),
+        "output_mode": (receipt.get("output_mode"), "txt"),
+        "folder": (Path(receipt["folder"]), target.parent),
+        **{key: (item.get(key), value) for key, value in expected.items()},
+    }
+    differences = [f"{key}: 实际 {actual!s}, 期望 {want!s}"
+                   for key, (actual, want) in fields.items() if actual != want]
+    if item.get("created") is not True:
+        differences.append(f"created: 实际 {item.get('created')!r}, 期望 True")
+    if runtime_paths.is_link_or_reparse_point(info) or info.st_nlink != 1:
+        differences.append("交付文件包含链接或不是独占文件")
+    if differences:
+        raise RuntimeError(f"包内文稿逐文件凭据与真实落地文件不符（{meta['run_kind']}）："
+                           + "\n" + "\n".join(differences))
     cache = job / "cache" / meta["file_hash"][:12]
     checkpoint = json.loads((cache / "checkpoint.json").read_text(encoding="utf-8"))
     local = draft if meta["run_kind"] == "save" else job / draft.name
@@ -565,25 +577,28 @@ def main():
         except OSError as exc:
             raise SystemExit(f"无法监听测试端口 127.0.0.1:{args.port}（{exc}）") from exc
     with tempfile.TemporaryDirectory(prefix="tingmo-smoke-") as tmp:
-        env = isolated_env(resources, Path(tmp), args.port)
+        # Windows TEMP 可以使用 8.3 短目录名；用户选取的交付目录会被解析为实际路径。
+        # 从起点固定同一个绝对路径，仍对文件、目录和逐字段凭据做严格核对。
+        home = Path(tmp).resolve(strict=True)
+        env = isolated_env(resources, home, args.port)
         if os.name == "nt":
-            install = Path(tmp) / "听墨 测试安装" / "App"
+            install = home / "听墨 测试安装" / "App"
             install.mkdir(parents=True)
             env["VSUB_INSTALL_DIR"] = str(install)
             check_uninstall_inventory(backend, install, env)
-            _create_private_data(Path(tmp), env)
+            _create_private_data(home, env)
             # 在启动任何包内进程之前模拟普通用户拥有新资料，避免早期预检
             # 留下管理员组拥有的目录，干扰后面的完整文稿测试。
             _use_current_user_as_windows_smoke_owner()
-        worker = subprocess.run([backend, "--worker"], cwd=tmp, env=env, capture_output=True, timeout=120)
+        worker = subprocess.run([backend, "--worker"], cwd=home, env=env, capture_output=True, timeout=120)
         if worker.returncode != 1 or b"backend.worker <config.json>" not in worker.stderr:
             raise RuntimeError(f"worker 入口异常 ({worker.returncode}): {worker.stderr.decode(errors='replace')}")
-        media = check_sound_map(backend, resources, Path(tmp), env)
+        media = check_sound_map(backend, resources, home, env)
         if os.name == "nt":
-            check_document_delivery(backend, Path(tmp), env, media)
+            check_document_delivery(backend, home, env, media)
         with _start_isolated_popen(
             [backend, "--host", "127.0.0.1", "--port", str(args.port), "--no-reload"],
-            cwd=tmp, env=env, stdin=subprocess.DEVNULL,
+            cwd=home, env=env, stdin=subprocess.DEVNULL,
         ) as server:
             try:
                 check_server(server, args.port, resources, require_mlx=require_mlx)

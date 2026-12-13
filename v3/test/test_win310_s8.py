@@ -30,6 +30,11 @@ def _private_access(monkeypatch, data):
 def test_windows_bundle_invokes_real_delivery_before_server(tmp_path, monkeypatch):
     resources = tmp_path / "资源"
     resources.mkdir()
+    home = tmp_path / "真实临时目录"
+    home.mkdir()
+    alias = tmp_path / "短路径"
+    alias.symlink_to(home, target_is_directory=True)
+    monkeypatch.setattr(smoke.tempfile, "TemporaryDirectory", lambda **_: nullcontext(str(alias)))
     monkeypatch.setattr(sys, "argv", ["check_bundled_backend.py", str(resources)])
     monkeypatch.setattr(smoke, "os", SimpleNamespace(name="nt", environ={"SystemRoot": "C:\\Windows"},
                                                      pathsep=";"))
@@ -75,6 +80,7 @@ def test_windows_bundle_invokes_real_delivery_before_server(tmp_path, monkeypatc
     def check(backend, home, env, sample):
         assert backend == resources / "backend-dist/tingmo-backend.exe"
         assert home == Path(env["USERPROFILE"]) == Path(env["HOME"])
+        assert home.name == "真实临时目录"
         assert Path(env["VSUB_INSTALL_DIR"]) == home / "听墨 测试安装" / "App"
         assert env["HF_HUB_OFFLINE"] == env["TRANSFORMERS_OFFLINE"] == "1"
         assert sample == media
