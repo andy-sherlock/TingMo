@@ -294,8 +294,12 @@ def _run_document_worker(backend, env, job, meta, config):
     events = [json.loads(line) for line in stdout.splitlines() if line.lstrip().startswith(b"{")]
     terminal = [e for e in events if e.get("type") in {"done", "error", "partial"}]
     if child.returncode or len(terminal) != 1 or terminal[0] is not events[-1]:
+        # 只使用此轮隔离验包的合成输入，记录去除密钥后的末尾诊断。
+        from backend.key_manager import scrub_logs
+        detail = scrub_logs(stderr.decode("utf-8", errors="replace").strip())[-3500:]
         raise RuntimeError(f"包内文稿检查未正常结束，退出码 {child.returncode}，"
-                           f"错误输出共 {len(stderr)} 字节")
+                           f"错误输出共 {len(stderr)} 字节；{_document_event_summary(events)}"
+                           f"\n{detail}")
     if any(e.get("percent") == 100
            or (e.get("stage") == "copy" and e.get("detail") == "100%") for e in events):
         raise RuntimeError("包内程序在任务确认完成前报告了 100%")
@@ -305,6 +309,14 @@ def _run_document_worker(backend, env, job, meta, config):
             e.get("stage") in {"extract", "transcribe", "translate"} for e in events):
         raise RuntimeError("包内续存重复处理了原素材")
     return terminal[0]
+
+
+def _document_event_summary(events):
+    from backend.key_manager import scrub_logs
+
+    fields = ("type", "stage", "failure_kind", "message")
+    recent = [{key: item[key] for key in fields if key in item} for item in events[-3:]]
+    return scrub_logs(json.dumps(recent, ensure_ascii=False))[-1200:]
 
 
 def _check_document_records(home, job, meta, result, target, draft):
@@ -377,6 +389,8 @@ def check_document_delivery(backend, home, env, media):
                     status="running", config=config, file_hash=digest, source_path=str(source))
         result = _run_document_worker(backend, env, job, meta, config)
         draft = job / ".exports" / first_run / existing.name
+        if not draft.is_file():
+            raise RuntimeError("包内文稿检查未生成定稿：" + _document_event_summary([result]))
         if (draft.read_text(encoding="utf-8") != _DOCUMENT_TEXT + "\n"
                 or draft.read_bytes() != (job / existing.name).read_bytes()):
             raise RuntimeError("包内首次处理未生成可验证的文稿定稿")
