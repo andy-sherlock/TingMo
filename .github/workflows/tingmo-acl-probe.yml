@@ -1,0 +1,47 @@
+name: TingMo Windows ACL diagnosis
+"on":
+  push:
+    branches: [dot/tingmo-windows-20261213]
+    paths: [.github/workflows/tingmo-acl-probe.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: v3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Compare actual Windows ownership of isolated test paths
+        run: |
+          @'
+          import pathlib, tempfile
+          from scripts.check_bundled_backend import isolated_env, _create_private_data
+          from backend import runtime_paths as p
+          with tempfile.TemporaryDirectory(prefix='tingmo-acl-probe-') as directory:
+              home = pathlib.Path(directory)
+              app = home / 'TingMo test' / 'App'
+              app = home / '听墨 测试安装' / 'App'
+              app.mkdir(parents=True)
+              env = dict(isolated_env(home, home, 18966), VSUB_INSTALL_DIR=str(app))
+              _create_private_data(home, env)
+              data = app.parent / 'Data'
+              inherited = data / 'inherited'
+              inherited.mkdir()
+              mode700 = data / 'mode700'
+              mode700.mkdir(mode=0o700)
+              fd, file = tempfile.mkstemp(dir=inherited)
+              import os
+              os.close(fd)
+              for label, path in [('root', data), ('inherited', inherited), ('mode700', mode700), ('file', pathlib.Path(file))]:
+                  info = p._windows_path_access(path)
+                  print(label, 'security_readable=', info is not None, 'owner_matches_token=', bool(info and info[0] == p._windows_account_sid()), 'accounts_allowed=', len(info[1]) if info else None, 'passes=', p.windows_path_is_private(path), flush=True)
+          '@ | python -X utf8 -
