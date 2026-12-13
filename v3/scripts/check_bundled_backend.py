@@ -95,6 +95,38 @@ $acl.SetSecurityDescriptorSddlForm(('O:{0}D:P(A;OICI;FA;;;{0})(A;OICI;FA;;;SY)(A
         raise RuntimeError("无法确认验包资料目录仅供当前账户使用")
 
 
+def _use_current_user_as_windows_smoke_owner():
+    """让隔离验包模拟按用户安装：只调整本测试进程及其子进程的新建对象归属。"""
+    import ctypes
+    from ctypes import wintypes
+
+    security, kernel = runtime_paths._windows_security_api()
+    pointer = ctypes.c_void_p
+    security.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(pointer)]
+    security.ConvertStringSidToSidW.restype = wintypes.BOOL
+    security.SetTokenInformation.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, pointer, wintypes.DWORD,
+    ]
+    security.SetTokenInformation.restype = wintypes.BOOL
+
+    token, sid = pointer(), pointer()
+    token_adjust_default = 0x0080
+    token_owner = 4
+    if not security.OpenProcessToken(kernel.GetCurrentProcess(), token_adjust_default, ctypes.byref(token)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if not security.ConvertStringSidToSidW(runtime_paths._windows_account_sid(), ctypes.byref(sid)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            # TOKEN_OWNER 只有一个 SID 指针。不给进程添加任何权限，也不修改现有 ACL。
+            if not security.SetTokenInformation(token, token_owner, ctypes.byref(sid), ctypes.sizeof(sid)):
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            kernel.LocalFree(sid)
+    finally:
+        kernel.CloseHandle(token)
+
+
 def _start_isolated_popen(command, **kwargs):
     new_session = os.name != "nt"
     if new_session:
@@ -508,6 +540,8 @@ def main():
     resources = args.resources.resolve(strict=True)
     if os.name == "nt":
         check_windows_cuda_files(resources)
+    if sys.platform == "win32":
+        _use_current_user_as_windows_smoke_owner()
     require_mlx = prepare_mlx_check(resources, force=args.require_mlx)
     backend = resources / "backend-dist" / ("tingmo-backend.exe" if os.name == "nt" else "tingmo-backend")
     # 已有服务占着端口时直接报错，避免从另一份程序取得假阳性。

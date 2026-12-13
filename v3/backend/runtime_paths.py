@@ -290,7 +290,9 @@ def check_installed_directory(folder: Path, *, create=False) -> None:
         for part in ("", *parts):
             current = current / part
             if create and part:
-                current.mkdir(exist_ok=True, mode=0o700)
+                # 上一级已经确认私有；继承安装器给当前账户设置的权限。
+                # Windows 的 0o700 会改为使用 Owner Rights 规则，不能替代这里的显式账户授权。
+                current.mkdir(exist_ok=True)
             info = direct_path_stat(current)
             if not stat.S_ISDIR(info.st_mode) or not windows_path_is_private(current):
                 raise PermissionError("资料目录只允许当前 Windows 账户使用，请检查文件夹权限。")
