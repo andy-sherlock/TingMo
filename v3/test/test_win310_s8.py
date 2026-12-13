@@ -122,6 +122,26 @@ def test_bundle_script_generates_and_resumes_from_the_workers_own_final(tmp_path
     data.mkdir()
     env["VSUB_INSTALL_DIR"] = str(app)
     _private_access(monkeypatch, data)
+    # 让模拟权限同样拒绝 Python 3.12 Windows 的 0o700：它用 Owner Rights，
+    # 而非安装器给当前账户的显式规则。项目档和定稿目录也走正式私有目录创建。
+    mkdir = Path.mkdir
+    access = runtime_paths._windows_path_access
+    owner_rights_paths = set()
+
+    def track_mkdir(path, mode=0o777, **kwargs):
+        existed = path.exists()
+        mkdir(path, mode, **kwargs)
+        if not existed and mode == 0o700:
+            owner_rights_paths.add(path)
+
+    def windows_access(path):
+        sid, allowed = access(path)
+        if path in owner_rights_paths:
+            allowed = (allowed - {sid}) | {"S-1-3-4"}
+        return sid, allowed
+
+    monkeypatch.setattr(Path, "mkdir", track_mkdir)
+    monkeypatch.setattr(runtime_paths, "_windows_path_access", windows_access)
     monkeypatch.setattr(runtime_paths, "installed_data_dir", lambda: data)
     original = str(tmp_path / "原始环境")
     monkeypatch.setenv("VSUB_INSTALL_DIR", original)

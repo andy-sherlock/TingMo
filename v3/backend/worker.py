@@ -4521,7 +4521,10 @@ def _final_export_dir(job_dir, export_id, *, create=False):
     target = root / export_id
     ensure_no_symlink(job_dir, root, target)
     if create:
-        target.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if runtime_paths.installed_data_dir() is None:
+            target.mkdir(parents=True, exist_ok=True, mode=0o700)
+        else:
+            runtime_paths.check_installed_directory(target, create=True)
     return target
 
 
