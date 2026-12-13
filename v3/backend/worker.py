@@ -221,7 +221,6 @@ def looks_like_batch_pollution(cache_obj) -> bool:
 
 # ── 0) Setup logging BEFORE anything else ──
 LOG_DIR = legacy_data_root() / "logs"
-LOG_DIR.mkdir(parents=True, exist_ok=True)
 _log = logging.getLogger("worker")
 # P384：用户日志专用 logger。只有明确写给普通用户的事件才用它。
 # 它默认向 root 传播，因此这些事件同时也留在 debug.log（开发者排查不丢）。
@@ -257,7 +256,10 @@ def _setup_file_log(job_id: str):
         _file_handler_debug.close()
 
     log_dir = LOG_DIR / job_id
-    log_dir.mkdir(parents=True, exist_ok=True)
+    if runtime_paths.installed_data_dir() is None:
+        log_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        runtime_paths.check_installed_directory(log_dir, create=True)
 
     class _ScrubFormatter(logging.Formatter):
         def format(self, record):

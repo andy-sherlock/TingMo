@@ -97,6 +97,8 @@ $acl.SetSecurityDescriptorSddlForm(('O:{0}D:P(A;OICI;FA;;;{0})(A;OICI;FA;;;SY)(A
 
 def _use_current_user_as_windows_smoke_owner():
     """让隔离验包模拟按用户安装：只调整本测试进程及其子进程的新建对象归属。"""
+    if sys.platform != "win32":
+        return
     import ctypes
     from ctypes import wintypes
 
@@ -570,13 +572,14 @@ def main():
             env["VSUB_INSTALL_DIR"] = str(install)
             check_uninstall_inventory(backend, install, env)
             _create_private_data(Path(tmp), env)
+            # 在启动任何包内进程之前模拟普通用户拥有新资料，避免早期预检
+            # 留下管理员组拥有的目录，干扰后面的完整文稿测试。
+            _use_current_user_as_windows_smoke_owner()
         worker = subprocess.run([backend, "--worker"], cwd=tmp, env=env, capture_output=True, timeout=120)
         if worker.returncode != 1 or b"backend.worker <config.json>" not in worker.stderr:
             raise RuntimeError(f"worker 入口异常 ({worker.returncode}): {worker.stderr.decode(errors='replace')}")
         media = check_sound_map(backend, resources, Path(tmp), env)
         if os.name == "nt":
-            if sys.platform == "win32":
-                _use_current_user_as_windows_smoke_owner()
             check_document_delivery(backend, Path(tmp), env, media)
         with _start_isolated_popen(
             [backend, "--host", "127.0.0.1", "--port", str(args.port), "--no-reload"],
