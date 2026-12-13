@@ -1,0 +1,75 @@
+name: Attach verified Windows build 49103646904 to an unpublished draft
+
+"on":
+  push:
+    branches:
+      - dot/tingmo-draft-49103646904
+    paths:
+      - .github/workflows/attach-windows-draft-49103646904.yml
+
+concurrency:
+  group: tingmo-windows-draft-49103646904
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  draft:
+    if: github.repository == 'andy-sherlock/TingMo' && github.ref == 'refs/heads/dot/tingmo-draft-49103646904'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Verify the existing installer and save it to a release draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo='andy-sherlock/TingMo'
+          run=49103646904
+          artifact=16672842070
+          source='ca373cad82d13479f38c01fe9e3c3788469ece23'
+          tag="windows-build-$run-1"
+          filename='TingMo_3.10.0_x64-setup.exe'
+          archive_sha='46bf8310963979d1107b4d9482f8f61ebf50aa08b1929a77c2867c4c459609d4'
+          box="$(mktemp -d "$RUNNER_TEMP/tingmo-draft.XXXXXX")"
+          trap 'rm -rf "$box"' EXIT
+
+          writers="$(gh api --paginate "repos/$repo/collaborators?affiliation=all&per_page=100" --jq '.[] | select(.permissions.admin != true and .permissions.push != false) | .login')"
+          if [[ -n "$writers" ]]; then
+            echo 'Draft access is not limited to administrators. Stopping without uploading.'
+            exit 1
+          fi
+          gh api "repos/$repo/actions/runs/$run" |
+            jq -e --arg sha "$source" --argjson id "$run" '.id == $id and .head_sha == $sha and .run_attempt == 1 and .status == "completed" and .conclusion == "success"' >/dev/null
+          gh api "repos/$repo/actions/artifacts/$artifact" |
+            jq -e --arg sha "$source" --arg digest "sha256:$archive_sha" --argjson id "$artifact" --argjson run "$run" '.id == $id and .name == "TingMo-Windows-x64" and .expired == false and .digest == $digest and .workflow_run.id == $run and .workflow_run.head_sha == $sha' >/dev/null
+          gh api "repos/$repo/actions/artifacts/$artifact/zip" > "$box/installer.zip"
+          printf '%s  %s\n' "$archive_sha" "$box/installer.zip" | sha256sum --check
+          [[ "$(unzip -Z1 "$box/installer.zip")" == "$filename" ]]
+          unzip -p "$box/installer.zip" "$filename" > "$box/$filename"
+          exe_size="$(stat -c '%s' "$box/$filename")"
+          exe_digest="sha256:$(sha256sum "$box/$filename" | cut -d' ' -f1)"
+          [[ "$exe_size" -gt 0 ]]
+          echo "Verified existing installer: $filename, $exe_size bytes, $exe_digest"
+
+          find_release() {
+            gh api --paginate "repos/$repo/releases?per_page=100" |
+              jq -s -c --arg tag "$tag" '[.[][] | select(.tag_name == $tag)] | if length > 1 then error("duplicate tag") elif length == 0 then null else .[0] end'
+          }
+          draft="$(find_release)"
+          if [[ "$draft" == 'null' ]]; then
+            gh release create "$tag" "$box/$filename" --repo "$repo" --target "$source" --draft --prerelease \
+              --title '听墨 3.10.0 Windows x64 内测（2026-12-13）' \
+              --notes "未发布的内测草稿。此安装包来自已通过检查的 Windows 构建 #20（https://github.com/$repo/actions/runs/$run），未重新打包。下载下方的 .exe 文件即可安装。"
+            draft="$(find_release)"
+          elif jq -e --arg sha "$source" '.draft == true and .target_commitish == $sha and (.assets | length) == 0' <<< "$draft" >/dev/null; then
+            gh release upload "$tag" "$box/$filename" --repo "$repo"
+            draft="$(find_release)"
+          fi
+          jq -e --arg sha "$source" --arg name "$filename" --arg digest "$exe_digest" --argjson size "$exe_size" '
+            .draft == true and .prerelease == true and .target_commitish == $sha and
+            ([.assets[] | select(.name == $name and .state == "uploaded" and .size == $size and .digest == $digest)] | length == 1)
+          ' <<< "$draft" >/dev/null
+          jq -c '{id, html_url, tag_name, draft, assets: [.assets[] | {name,size,state,digest}]}' <<< "$draft"
