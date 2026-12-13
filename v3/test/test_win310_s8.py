@@ -58,17 +58,16 @@ def test_windows_bundle_invokes_real_delivery_before_server(tmp_path, monkeypatc
         _private_access(monkeypatch, data)
         calls.append("inventory")
 
+    def create_private(data):
+        assert calls == ["inventory"] and not data.exists()
+        assert data == home / "听墨 测试安装" / "Data"
+        data.mkdir()
+        calls.append("private")
+
+    monkeypatch.setattr(smoke, "_create_windows_private_test_directory", create_private)
+
     def run(command, *, env, **kwargs):
         data = Path(env["VSUB_INSTALL_DIR"]).parent / "Data"
-        if Path(command[0]).name == "powershell.exe":
-            assert calls == ["inventory"] and not data.exists()
-            assert Path(env["TINGMO_SETUP_DATA"]) == data
-            assert "-NoProfile" in command and "-NonInteractive" in command
-            assert str(data) not in command[-1]
-            assert "O:{0}D:P(A;OICI;FA;;;{0})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" in command[-1]
-            data.mkdir()
-            calls.append("private")
-            return SimpleNamespace(returncode=0)
         assert command[1:] == ["--worker"]
         assert data.is_dir()
         calls.append("entry")
@@ -106,12 +105,11 @@ def test_bundle_private_data_refuses_untrusted_directory(tmp_path, monkeypatch, 
     elif reason == "outside":
         env["VSUB_INSTALL_DIR"] = str(tmp_path.parent / "App")
 
-    def run(*args, **kwargs):
-        assert reason == "shared"
+    def create_private(path):
+        assert reason == "shared" and path == data
         data.mkdir()
-        return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(smoke.subprocess, "run", run)
+    monkeypatch.setattr(smoke, "_create_windows_private_test_directory", create_private)
     monkeypatch.setattr(runtime_paths, "_windows_account_sid", lambda: "S-1-5-21-1")
     monkeypatch.setattr(runtime_paths, "_windows_path_access",
                         lambda _: ("S-1-5-21-1", {"S-1-5-21-1", "S-1-1-0"}))
