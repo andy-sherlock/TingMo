@@ -123,6 +123,8 @@ def test_old_done_receipt_cannot_reuse_unverified_previous_kept_count(tmp_path, 
     checkpoint.save("done", meta=meta["config"], run_id=meta["run_id"], result_srt=str(job / "clip.srt"),
                     output_mode="srt", translation_counts={"api_success_count": 1, "api_total_count": 1},
                     sentence_result={"segment_count": 2, "success_count": 2, "failed_count": 0, "failed_keys": []})
+    from test import record_test_delivery
+    record_test_delivery(job, meta["run_id"], job / "clip.srt")
     assert main._reconcile_job_status_on_disk(job, meta) == "done"
     summary = meta["translation_summary"]
     assert (summary.get("api_success_count"), summary.get("api_total_count")) == (1, 1)

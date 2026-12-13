@@ -717,7 +717,8 @@ def test_factory_uses_packaged_tools_and_checks_sound_map(smoke_script, tmp_path
     monkeypatch.setattr(smoke_script, "time", SimpleNamespace(
         monotonic=Mock(side_effect=[100.0, 100.0 + waited]),
     ))
-    for name in ("prepare_mlx_check", "check_windows_cuda_files", "check_uninstall_inventory", "check_server"):
+    for name in ("prepare_mlx_check", "check_windows_cuda_files", "check_uninstall_inventory",
+                 "_create_private_data", "check_document_delivery", "check_server"):
         monkeypatch.setattr(smoke_script, name, Mock())
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(subprocess, "Popen", popen)
@@ -905,6 +906,7 @@ def test_mlx_smoke_uses_host_device_and_explicit_requirement(
     check = Mock()
     monkeypatch.setattr(smoke_script, "check_server", check)
     monkeypatch.setattr(smoke_script, "check_sound_map", Mock(), raising=False)
+    monkeypatch.setattr(smoke_script, "check_document_delivery", Mock())
     smoke_script.main()
     check.assert_called_once_with(server, 18966, tmp_path.resolve(), require_mlx=required)
     assert probe.called == (apple and not force)

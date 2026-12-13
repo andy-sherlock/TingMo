@@ -1,11 +1,12 @@
 """定位程序只读资源及用户数据。"""
 
+from contextlib import contextmanager
 from functools import lru_cache
-import errno
+import hashlib
 import json
 import os
 from pathlib import Path
-from tempfile import TemporaryFile
+from tempfile import TemporaryFile, mkstemp
 import stat
 import subprocess
 import sys
@@ -91,10 +92,13 @@ LEGACY_OUTPUT = "~/Downloads/TingMo"
 
 
 def legacy_data_root() -> Path:
-    return Path.home() / ".video-subber"
+    return installed_data_dir() or Path.home() / ".video-subber"
 
 
 def settings_root() -> Path:
+    installed = installed_data_dir()
+    if installed is not None:
+        return installed
     legacy = legacy_data_root()
     # 项目档与设置共用父目录。已有任何一种数据就沿用原位置。
     if any(os.path.lexists(legacy / name) for name in ("config.json", "data-paths.json", "projects")):
@@ -109,27 +113,31 @@ def data_locations_path() -> Path:
 def installation_dir() -> Path | None:
     installed = os.environ.get("VSUB_INSTALL_DIR")
     if installed:
-        return Path(installed).resolve()
-    return Path(sys.executable).resolve().parent if is_frozen() else None
+        # 保留原路径，避免先跟随 Windows 目录联接再把目标当成程序目录。
+        return Path(installed).absolute()
+    if not is_frozen():
+        return None
+    parent = Path(sys.executable).absolute().parent
+    if sys.platform == "win32" and parent.name.casefold() == "backend-dist":
+        return parent.parent
+    return parent
+
+
+def installed_data_dir() -> Path | None:
+    """仅新 Windows 安装版在同一总目录下使用 App 和 Data。"""
+    install = installation_dir() if sys.platform == "win32" else None
+    if install and install.name.casefold() == "app":
+        if install.parent.name.casefold() in {"", "app", "data"} or ".." in install.parts:
+            raise ValueError("请选择一个总目录，程序和资料会分别放入 App 和 Data。")
+        return install.parent / "Data"
+    return None
 
 
 def config_file_path() -> Path:
-    """Windows 安装版优先把个人设置放在软件目录。"""
-    install = installation_dir() if sys.platform == "win32" else None
-    if install is None:
-        return settings_root() / "config.json"
-    return _installed_config_file_path(install, Path.home())
-
-
-@lru_cache(maxsize=8)
-def _installed_config_file_path(install: Path, home: Path) -> Path:
-    try:
-        check_writable_directory(install)
-    except OSError as exc:
-        if not isinstance(exc, PermissionError) and exc.errno != errno.EROFS:
-            raise
-        return home / ".tingmo" / "config.json"
-    return install / "config.json"
+    installed = installed_data_dir()
+    if installed is not None:
+        return installed / "settings" / "config.json"
+    return settings_root() / "config.json"
 
 
 def check_writable_directory(path: Path) -> None:
@@ -269,35 +277,139 @@ def windows_path_is_private(path: Path) -> bool:
     return owner == account and account in allowed and allowed <= system_accounts | {account}
 
 
-def windows_data_candidates(install: Path, legacy: Path, local_app_data) -> tuple[Path, Path]:
-    adjacent = install.parent / "TingMo-data"
-    fallback = (Path(local_app_data) / "TingMo") if local_app_data else legacy
+def check_installed_directory(folder: Path, *, create=False) -> None:
+    """从 Data 逐级核对实目录和当前账户权限，禁止链接及共享目录。"""
+    root = installed_data_dir()
+    if root is None:
+        return
     try:
-        if fallback.resolve().is_relative_to(install):
-            fallback = legacy
-    except (OSError, RuntimeError, ValueError):
-        fallback = legacy
-    return adjacent, fallback
+        parts = folder.relative_to(root).parts
+        if ".." in parts:
+            raise ValueError
+        current = root
+        for part in ("", *parts):
+            current = current / part
+            if create and part:
+                current.mkdir(exist_ok=True, mode=0o700)
+            info = direct_path_stat(current)
+            if not stat.S_ISDIR(info.st_mode) or not windows_path_is_private(current):
+                raise PermissionError("资料目录只允许当前 Windows 账户使用，请检查文件夹权限。")
+    except ValueError as exc:
+        raise PermissionError("资料目录不能使用链接或目录联接。") from exc
+
+
+def check_private_file(path: Path, *, writing=False) -> None:
+    """敏感资料写在私有目录；只有确认属于当前安装的旧文件才可替换。"""
+    root = installed_data_dir()
+    if root is None or not path.is_relative_to(root):
+        return
+    check_installed_directory(path.parent, create=writing)
+    try:
+        info = direct_path_stat(path)
+    except FileNotFoundError:
+        return
+    except ValueError as exc:
+        raise PermissionError("个人资料不能使用链接。") from exc
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or not windows_path_is_private(path) or (writing and not owned_data_file(path))):
+        raise PermissionError("无法确认个人资料的归属或权限，已保留现有文件。")
+
+
+def private_write_guard(path: Path):
+    """写临时文件前和替换前都核对归属，保留写入途中被替换或改动的文件。"""
+    root = installed_data_dir()
+    if root is None or not path.is_relative_to(root):
+        return None
+    check_private_file(path, writing=True)
+
+    def still_owned():
+        check_private_file(path, writing=True)
+        return True
+
+    return still_owned
+
+
+def _check_job_file(path: Path, root: Path, sources):
+    """安装版工作文件必须位于本次安装的独占任务目录内，不能是输入文件。"""
+    from .core.safe_archive import read_json_archive
+    jobs = root / "jobs"
+    if not path.is_relative_to(jobs) or len(path.relative_to(jobs).parts) < 2:
+        raise PermissionError("无法核实任务文件，已保留原位置。")
+    check_installed_directory(path.parent)
+    job = jobs / path.relative_to(jobs).parts[0]
+    meta = read_json_archive(job / "meta.json")
+    if isinstance(meta, dict):
+        sources = (*sources, meta.get("source_path"))
+    for source in sources:
+        if source and (Path(source) == path or (
+                path.exists() and Path(source).exists() and os.path.samefile(path, source))):
+            raise PermissionError("任务内文件与输入文件重名，已保留原片。")
+    check_private_file(path, writing=True)
+
+
+def remove_cache_file(path: Path, *sources) -> bool:
+    """自动清理、恢复和重试共用同一规则。共享、改动、无凭据时均保留。"""
+    root = installed_data_dir()
+    if root is not None:
+        try:
+            if not os.path.lexists(path):
+                return False
+            _check_job_file(path, root, sources)
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return False
+    path.unlink(missing_ok=True)
+    return True
+
+
+@contextmanager
+def task_output(filename, *, video=False, sources=()):
+    """在任务内写完再改名。生成期间出现新占位文件或原文件变化时不覆盖。"""
+    root = installed_data_dir()
+    if root is None:
+        if video:
+            Path(filename).unlink(missing_ok=True)
+        yield filename
+        return
+    path = Path(filename)
+    _check_job_file(path, root, sources)
+    previous = direct_path_stat(path) if os.path.lexists(path) else None
+    fd, name = mkstemp(prefix=".tingmo-task-", suffix=path.suffix, dir=path.parent)
+    try:
+        created = os.fstat(fd)
+    finally:
+        os.close(fd)
+    tmp = Path(name)
+    try:
+        yield name
+        info = direct_path_stat(tmp)
+        if not os.path.samestat(created, info) or info.st_nlink != 1 or not info.st_size:
+            raise PermissionError("生成期间临时文件发生变化，已保留原文件。")
+        _check_job_file(path, root, sources)
+        if previous is not None:
+            if not os.path.samestat(previous, direct_path_stat(path)):
+                raise PermissionError("任务文件已被替换，已保留原文件。")
+            os.replace(tmp, path)
+        elif os.name == "nt":
+            os.rename(tmp, path)
+        else:
+            os.link(tmp, path)
+            tmp.unlink()
+        # 视频在记录定稿时使用同一份内容摘要，避免再次通读整部影片。
+        if not video:
+            record_managed_file(path)
+    finally:
+        # 中断且无法确认内容的临时件宁可保留，不能凭名称清理。
+        if os.path.lexists(tmp):
+            try:
+                info = direct_path_stat(tmp)
+                if os.path.samestat(created, info) and not info.st_size and info.st_nlink == 1:
+                    tmp.unlink()
+            except (OSError, ValueError):
+                pass
 
 
 def default_data_location() -> tuple[Path, str]:
-    return _default_data_location(
-        sys.platform, installation_dir(), legacy_data_root(),
-        os.environ.get("LOCALAPPDATA"),
-    )
-
-
-@lru_cache(maxsize=8)
-def _default_data_location(platform, install, legacy, local_app_data) -> tuple[Path, str]:
-    if platform == "win32" and install:
-        adjacent, fallback = windows_data_candidates(install, legacy, local_app_data)
-        try:
-            adjacent = validate_data_root(str(adjacent))
-            check_writable_directory(adjacent)
-            return adjacent, ""
-        except (OSError, ValueError, RuntimeError):
-            return fallback.resolve(), f"无法保存到安装位置旁的 {adjacent}，已改用你的个人文件夹。"
-    return legacy.resolve(), ""
+    return installed_data_dir() or legacy_data_root().resolve(), ""
 
 
 def validate_data_root(value: str) -> Path:
@@ -314,6 +426,8 @@ def validate_data_root(value: str) -> Path:
 
 
 def _data_locations() -> dict:
+    if installed_data_dir() is not None:
+        return {}
     try:
         data = json.loads(data_locations_path().read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
@@ -322,6 +436,9 @@ def _data_locations() -> dict:
 
 
 def data_root() -> Path:
+    installed = installed_data_dir()
+    if installed is not None:
+        return installed
     configured = _data_locations().get("root")
     if configured:
         try:
@@ -332,6 +449,8 @@ def data_root() -> Path:
 
 
 def previous_data_roots() -> tuple[Path, ...]:
+    if installed_data_dir() is not None:
+        return ()
     previous = _data_locations().get("previous", ())
     candidates = [legacy_data_root()]
     if isinstance(previous, list):
@@ -352,5 +471,118 @@ def cuda_runtime_roots() -> tuple[Path, ...]:
 
 def output_directory(save_path=None, *, root: Path | None = None) -> Path:
     if isinstance(save_path, str) and save_path.strip() and save_path.strip() != LEGACY_OUTPUT:
-        return Path(save_path.strip()).expanduser().resolve()
+        folder = Path(save_path.strip()).expanduser()
+        installed = installed_data_dir()
+        if installed is not None:
+            try:
+                direct_path_stat(folder)
+            except FileNotFoundError:
+                pass
+            folder = validate_data_root(str(folder))
+            if folder.is_relative_to(installed) and folder != installed / "成品":
+                raise ValueError("请选择默认成品目录，或在听墨资料目录以外另选成品位置。")
+        return folder.resolve()
     return (data_root() if root is None else root) / "成品"
+
+
+# 只在听墨自己完成写入时调用。绝不扫描目录给现有文件补认归属。
+# 默认成品使用单独的交付凭据，外部成品和用户选择的原片均不走这里。
+def data_owner_path(path: Path) -> Path | None:
+    root = installed_data_dir()
+    if root is None or not path.is_relative_to(root) or ".." in path.parts:
+        return None
+    parts = path.relative_to(root).parts
+    if not parts or parts[0] not in {
+        "jobs", "projects", "logs", "models", "cuda-runtime", "updates", "temp",
+        "settings", "license",
+        "config.json", "data-paths.json", "license.json", ".version", "hash-index.json",
+    }:
+        return None
+    key = hashlib.sha256(os.fsencode(os.path.normcase(str(path)))).hexdigest()
+    return root / ".file-owners" / (key + ".json")
+
+
+def _read_owner(marker: Path, path: Path) -> dict | None:
+    from .core.safe_archive import read_json_archive
+    info = direct_path_stat(marker)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        return None
+    data = read_json_archive(marker, max_bytes=32768)
+    if (isinstance(data, dict) and data.get("created") is True and data.get("path") == str(path)
+            and all(type(data.get(k)) is int for k in ("size", "mtime_ns", "file_id", "device"))
+            and isinstance(data.get("sha256"), str) and len(data["sha256"]) == 64):
+        return data
+    return None
+
+
+def managed_receipt(path: Path, digest: str | None = None) -> dict:
+    """沿用成品凭据格式。组件包允许空的 Python 包标记文件。"""
+    from .output_artifacts import output_file_receipt
+    info = direct_path_stat(path)
+    if not info.st_ino or info.st_nlink != 1 or not stat.S_ISREG(info.st_mode):
+        raise ValueError("不是单独的常规资料文件")
+    if info.st_size:
+        return output_file_receipt(path, created=True, digest=digest)
+    return dict(path=str(path), created=True, device=info.st_dev, file_id=info.st_ino,
+                size=0, mtime_ns=info.st_mtime_ns, sha256=hashlib.sha256(b"").hexdigest())
+
+
+def verified_data_receipt(path, record: dict) -> bool:
+    try:
+        path = Path(path)
+        if managed_receipt(path) != record:
+            return False
+        # 大模型读取可能耗时，摘要完成后还须确认同一份文件仍在原处且未共享。
+        info = direct_path_stat(path)
+        return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                and (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+                == (record["device"], record["file_id"], record["size"], record["mtime_ns"]))
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return False
+
+
+def record_managed_file(path: Path, *, digest: str | None = None) -> bool:
+    """资料已写完才记身份。不保存资料内容。登记失败时卸载必须保留文件。"""
+    try:
+        path = Path(path)
+        marker = data_owner_path(path)
+        if marker is None:
+            return False
+        from .core.safe_archive import write_json_archive
+        receipt = managed_receipt(path, digest)
+        marker.parent.mkdir(mode=0o700, exist_ok=True)
+        direct_path_stat(marker.parent)
+        if os.path.lexists(marker) and _read_owner(marker, path) is None:
+            return False
+        return write_json_archive(marker, receipt, chmod=0o600)
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return False
+
+
+def owned_data_file(path: Path) -> dict | None:
+    """目录名只限制范围，核实上次写入的逐文件身份和内容才允许列入清理。"""
+    try:
+        marker = data_owner_path(path)
+        if marker is None:
+            return None
+        record = _read_owner(marker, path)
+        if record and verified_data_receipt(path, record):
+            return record
+    except (OSError, RuntimeError, TypeError, ValueError):
+        pass
+    return None
+
+
+def runtime_file_receipts(manifest: Path) -> dict:
+    """只接受写入后未变化的显卡包清单。逐个使用前仍需 verified_data_receipt。"""
+    from .core.safe_archive import read_json_archive
+    if not owned_data_file(manifest):
+        return {}
+    payload = read_json_archive(manifest, max_bytes=64 * 1024 * 1024)
+    records = payload.get("files") if isinstance(payload, dict) else None
+    if not isinstance(records, list):
+        return {}
+    root = manifest.parent / "site-packages"
+    return {entry["path"]: entry for entry in records
+            if isinstance(entry, dict) and isinstance(entry.get("path"), str)
+            and Path(entry["path"]).is_relative_to(root) and ".." not in Path(entry["path"]).parts}

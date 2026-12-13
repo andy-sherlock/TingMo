@@ -1,173 +1,463 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>听墨维护</title>
-  <style>
-    *{box-sizing:border-box}
-    :root{color-scheme:light dark;--page:#f5f5f7;--card:#fff;--ink:#1d1d1f;--muted:#555960;--edge:#d9dce1;--blue:#0865bd;--red:#b42318;--warning:#fff4e1;--warning-text:#71390c}
-    @media(prefers-color-scheme:dark){:root{--page:#1c1c1e;--card:#2c2c2e;--ink:#f5f5f7;--muted:#bcbec4;--edge:#4b4d52;--blue:#0a6bcb;--red:#a82b25;--warning:#45321e;--warning-text:#ffcc89}}
-    body{margin:0;background:var(--page);color:var(--ink);font:15px/1.6 system-ui,"Segoe UI","Microsoft YaHei UI",sans-serif}
-    main{max-width:670px;margin:auto;padding:22px 26px}
-    h1{margin:0 0 4px;font-size:23px;line-height:1.4}
-    h2{margin:0;font-size:16px}
-    p{margin:0 0 10px;color:var(--muted)}
-    p:last-child{margin-bottom:0}
-    fieldset{min-inline-size:0;margin:14px 0;padding:12px 14px;background:var(--card);border:1px solid var(--edge);border-radius:12px}
-    legend{padding:0 5px;font-weight:600}
-    label{display:flex;align-items:center;gap:8px;width:fit-content;cursor:pointer}
-    input{width:18px;height:18px;flex:none;margin:0}
-    .actions{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 10px}
-    button{min-height:40px;padding:6px 15px;border:1px solid var(--edge);border-radius:9px;background:var(--card);color:var(--ink);font:inherit;cursor:pointer}
-    button:disabled{opacity:.5;cursor:default}
-    .primary,.danger{color:#fff;border-color:transparent}
-    .primary{background:var(--blue)}
-    .danger{background:var(--red)}
-    .warning{background:var(--warning);color:var(--warning-text);border-radius:8px;padding:8px 10px;margin:8px 0}
-    .paths{max-height:125px;overflow:auto;overflow-wrap:anywhere;margin:6px 0 0;padding-inline-start:25px}
-    #error{max-height:125px;overflow:auto;white-space:pre-line;overflow-wrap:anywhere}
-    .footnote{font-size:13px}
-    a{color:inherit;text-decoration:underline;text-underline-offset:3px}
-    [hidden]{display:none!important}
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>听墨维护</title>
+<style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+:root{color-scheme:light;--page:#f5f5f7;--card:#fff;--ink:#1d1d1f;--mut:#555960;--edge:#d9dce1;--blue:#0865bd;--cta:#0865bd;--highlight:#ebf4ff;--red:#b42318;--danger:#b42318;--teal:#086749;--subtle:#f6f7f9;--positive:#e6f7ee;--negative:#feeeed;--yellow:#885016;--warm:#fff3dd;--eng:"Avenir Next","Helvetica Neue",sans-serif}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--page:#1c1c1e;--card:#2c2c2e;--ink:#f5f5f7;--mut:#bcbec4;--edge:#4b4d52;--blue:#82bcff;--cta:#0864c5;--teal:#83dbb6;--red:#ffab9a;--highlight:#1e3651;--subtle:#252528;--positive:#183e36;--negative:#482a2f;--yellow:#ffcc89;--warm:#46362a}}
+body{height:100vh;margin:0;display:flex;flex-direction:column;min-height:0;color:var(--ink);background:var(--page);font:14px/1.55 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif}
+h1,h2,h3,p{margin:0}h1,h2,h3,b,strong{font-weight:650}h1,h2{font-size:19px;line-height:1.45}
+button,input{font:inherit;color:inherit;cursor:pointer}
+button{display:inline-flex;align-items:center;justify-content:center;background:none;border:0;gap:7px;padding:0;line-height:1.38;text-align:left;border-radius:8px}
+button:disabled{opacity:.5;cursor:default}
+button:focus-visible,input:focus-visible{outline:3px solid #6299f9;outline-offset:2px}
+input{margin:0;flex:none;accent-color:var(--cta);width:17px;height:17px}
+.ic{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round;flex:none}
+.bodyScroll{padding:18px 22px 14px;min-height:0;flex:1;overflow:auto;scrollbar-width:thin}
+.compactHead,.buttons,.wfoot,.pickItem,.micro,.tinyTools,.groupRow,.groupTitle,.callout,.askRow{display:flex;align-items:center;gap:10px}
+.compactHead,.tinyTools,.wfoot{justify-content:space-between}
+.compactHead p{font-size:13px;color:var(--mut);margin-top:4px}
+.link{color:var(--blue);font-size:12.5px;font-weight:550;white-space:nowrap}
+.link:hover{text-decoration:underline;text-underline-offset:3px}
+.pickStack{display:grid;gap:10px;margin:16px 0 0}
+.pickItem{gap:12px;padding:12px 15px 12px 13px;min-height:72px;border:1px solid var(--edge);border-radius:10px;background:var(--card)}
+.mark{display:grid;place-items:center;background:var(--subtle);border-radius:9px;color:var(--mut);height:36px;width:36px;flex:none}
+.mark .ic{width:21px;height:21px;stroke-width:1.65}
+.pickItem.critical{border-color:color-mix(in srgb,var(--red) 35%,var(--edge))}
+.critical .mark{color:var(--red);background:var(--negative)}
+.optText{flex:1;min-width:0}.optText strong{font-size:14px;font-weight:600}
+.optText small,.groupTitle small,.iCopy small,.path{display:block;color:var(--mut);font-size:12px;line-height:1.58;margin-top:3px}
+.wbtn{min-height:37px;padding:7px 15px;font-size:14px;font-weight:520;background:var(--card);border:1px solid var(--edge);border-radius:8px;white-space:nowrap}
+.wbtn:hover{background:var(--subtle)}.wbtn .ic{width:14px;height:14px}
+.wbtn.blue,.wbtn.danger{background:var(--cta);border-color:transparent;color:white}
+.wbtn.danger{background:var(--danger)}.wbtn.blue:hover,.wbtn.danger:hover{filter:brightness(1.08)}
+.pickItem .wbtn{min-width:106px;padding:8px 13px;min-height:35px;font-size:13px;flex-shrink:0}
+.callout{margin:12px 0 0;gap:7px;border-radius:8px;padding:9px 11px;line-height:1.62;font-size:12px;align-items:flex-start;background:var(--positive);color:var(--teal);overflow-wrap:anywhere;white-space:pre-line}
+.callout .ic{width:16px;height:16px;margin-top:1px}.callout.warning{color:var(--yellow);background:var(--warm)}
+#choices>.warning{position:sticky;bottom:0;z-index:1}
+#error,.askRow:has(input:checked){color:var(--red);background:var(--negative)}
+.wfoot{padding:11px 24px;background:var(--card);border-top:1px solid var(--edge);min-height:62px;flex-shrink:0}
+.buttons{gap:8px}.size{font-size:13px;color:var(--mut)}.size b{color:var(--ink);margin-left:3px;font:650 15px var(--eng)}
+.micro{gap:7px;font-size:12.5px;color:var(--mut)}.micro .ic{color:var(--teal);width:16px}
+.cm{padding:13px 18px 11px}.modeCluster{margin-top:10px;border:1px solid var(--blue);background:var(--card);border-radius:9px;overflow:hidden}
+.modeCluster .pickItem{padding:6px 12px;min-height:42px;gap:9px;border-radius:0;background:var(--highlight);border:0;border-bottom:1px solid var(--edge)}
+.modeCluster .pickItem strong{font-size:13px}.modeCluster .mark{width:22px;height:22px;color:var(--blue);background:var(--card)}
+.modeCluster .mark .ic{width:16px;height:16px}.modeCluster .wbtn{padding:4px 10px;min-height:26px;font-size:12px}
+.tinyTools{gap:6px;font-size:12px;padding:5px 12px;color:var(--mut)}
+.category,.kids,.askRow,.fileRow+.fileRow{border-top:1px solid var(--edge)}
+.groupRow{align-items:stretch;gap:0}.checkHit{display:flex;align-items:center;justify-content:center;width:39px;flex:none;cursor:pointer}
+.groupTitle{flex:1;gap:8px;padding:5px 13px 5px 0;border-radius:0;min-height:41px}
+.groupTitle strong{font-size:13px;font-weight:600}.groupTitle small{margin-top:1px;font-size:12px}
+.meta,.fileSize{font-size:12px;white-space:nowrap;color:var(--mut)}.meta{margin-left:auto}
+.groupRow:hover,.kids{background:var(--subtle)}.kids{padding-left:19px}
+.fileRow{display:flex;gap:10px;align-items:flex-start;padding:10px 13px;font-size:13px;overflow-wrap:anywhere}
+label.fileRow{cursor:pointer}label.fileRow:hover{background:var(--highlight)}
+.fileRow>input{margin-top:2px}.iCopy{flex:1;min-width:0}.iCopy small,.path{margin:1px 0;font-size:11.5px}
+.path{overflow-wrap:anywhere;word-break:break-word;unicode-bidi:plaintext}
+.modeCluster .callout{border-radius:0;margin:0}.askRow{padding:8px 12px;align-items:flex-start;font-size:12.5px;font-weight:550;cursor:pointer;overflow-wrap:anywhere}
+.askRow input{margin-top:1px;accent-color:var(--danger)}.askRow small{display:block;font-weight:400}
+dialog{width:min(94vw,540px);max-height:88vh;color:inherit;background:var(--card);border:1px solid var(--edge);border-radius:12px;padding:16px}
+dialog::backdrop{background:#0005}dialog h3{font-size:14px;margin:12px 0 2px}.loss{color:var(--red)}.save{color:var(--teal)}
+#busy{flex:1;display:grid;place-content:center;text-align:center;gap:12px;padding:28px}#busy p{color:var(--mut)}
+progress{width:min(76vw,330px);margin:auto;accent-color:var(--cta)}
+@media(max-width:540px){.bodyScroll{padding:12px 10px}.pickItem{padding-inline:10px;gap:9px}.wfoot{padding:10px 11px}.wbtn{font-size:12px;padding-inline:8px}.micro{font-size:11.5px}.buttons{gap:6px}.fileRow{padding-inline:7px}.kids{padding-left:6px}}
+@media(max-height:465px){
+  .bodyScroll:not(.cm){padding:8px 10px 6px}
+  h1{font-size:17px;line-height:1.25}.compactHead p{font-size:12px;margin-top:2px}
+  .pickStack{gap:5px;margin-top:6px}.pickItem{min-height:50px;padding:4px 8px;gap:8px}
+  .pickItem .mark{width:30px;height:30px}.pickItem .wbtn{min-height:32px;padding:5px 10px}
+  .optText small{font-size:11.5px;line-height:1.35;margin-top:1px}
+  #choices>.warning{margin-top:6px;padding:6px 9px;line-height:1.45}
+  .wfoot{min-height:46px;padding:5px 11px}.wfoot .wbtn{min-height:33px;padding-block:5px}
+}
+</style>
 </head>
 <body>
-  <main>
-    <h1>听墨维护</h1>
-    <section id="options">
-      <p>更新后会重新打开听墨。卸载会清理已核实的模型、任务缓存、数据目录记录和本机激活信息。</p>
-      <label><input id="deleteSettings" type="checkbox" disabled>同时删除个人设置（API Key 等）</label>
-      <fieldset>
-        <legend>成品</legend>
-        <label><input id="deleteOutputs" type="checkbox" disabled>同时删除听墨成品</label>
-        <p id="inventoryStatus" role="status">正在读取本机目录清单…</p>
-        <section id="outputDetails" hidden>
-          <p class="warning" id="outputWarning">以下文件夹会整个删除，包括里面的所有文件和子文件夹，也包括你放进去的原片和其他个人文件。</p>
-          <ul class="paths" id="outputPaths" aria-label="将删除的专用成品文件夹"></ul>
-        </section>
-      </fieldset>
-      <div class="actions" id="mainActions">
-        <button class="primary" id="update" type="button">一键更新</button>
-        <button class="danger" id="uninstall" type="button" disabled>卸载</button>
-        <button id="cancel" type="button">取消</button>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute">
+  <symbol id="appIcon" viewBox="0 0 24 24"><path d="M3 5H21V18H3ZM8 21H16M12 18V21M10 9L15 11.5 10 14Z"/></symbol>
+  <symbol id="settingsIcon" viewBox="0 0 24 24"><path d="M3 6H7M12 6H21M3 12H13M18 12H21M3 18H7M12 18H21"/><circle cx="9.5" cy="6" r="2.5"/><circle cx="15.5" cy="12" r="2.5"/><circle cx="9.5" cy="18" r="2.5"/></symbol>
+  <symbol id="trashIcon" viewBox="0 0 24 24"><path d="M3 6H21M8 6V3H16V6M5 6L6 21H18L19 6M10 10V17M14 10V17"/></symbol>
+  <symbol id="shield" viewBox="0 0 24 24"><path d="M12 3L20 6V11Q20 18 12 21Q4 18 4 11V6ZM8 12L11 15L16 9"/></symbol>
+</svg>
+<main class="bodyScroll" id="main">
+  <div class="compactHead">
+    <div><h1 id="title">卸载听墨</h1><p id="subtitle">点击卸载按钮会立即执行，只有自定义清理会展开。</p></div>
+    <div class="buttons">
+      <button id="update" class="link">一键更新</button>
+      <button id="feedback" class="link" hidden>反馈</button>
+      <button id="details" class="link" disabled>清理明细</button>
+    </div>
+  </div>
+  <section id="choices">
+    <div class="pickStack">
+      <div class="pickItem">
+        <span class="mark"><svg class="ic" aria-hidden="true"><use href="#appIcon"/></svg></span>
+        <span class="optText"><strong>保留所有资料</strong><small>模型、任务、设置和成品都保留。</small></span>
+        <button class="wbtn blue" id="program" disabled>仅卸载程序</button>
       </div>
-      <section id="confirm" hidden>
-        <h2>确认卸载听墨</h2>
-        <p id="confirmText"></p>
-        <div class="actions">
-          <button class="danger" id="confirmUninstall" type="button">确认卸载</button>
-          <button id="back" type="button">返回</button>
-        </div>
-      </section>
-      <p class="footnote" id="feedbackLine">遇到问题可以<span id="feedback">向我们反馈</span>。</p>
-    </section>
-    <section id="report" hidden>
-      <h2>请查看保留的用户数据</h2>
-      <p id="reportText"></p>
-      <ul class="paths" id="reportPaths" aria-label="未清理的数据位置"></ul>
-      <div class="actions"><button class="primary" id="done" type="button">继续卸载</button></div>
-    </section>
-    <p id="error" role="alert" class="warning" hidden></p>
-  </main>
-  <script>
-    const $=id=>document.getElementById(id);
-    const invoke=window.__TAURI_INTERNALS__?.invoke;
-    let panel=null;
-    let processing=false;
-
-    function error(message){
-      $('error').textContent=typeof message==='string'?message:'操作失败，请重新打开维护面板再试。';
-      $('error').hidden=false;
+      <div class="pickItem">
+        <span class="mark"><svg class="ic" aria-hidden="true"><use href="#settingsIcon"/></svg></span>
+        <span class="optText"><strong>选择要清理的资料</strong><small>按类别或文件选择，未选的保留。</small></span>
+        <button class="wbtn" id="custom" aria-expanded="false" aria-controls="customPanel" disabled>自定义清理<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9L12 16L19 9"/></svg></button>
+      </div>
+      <div class="pickItem critical">
+        <span class="mark"><svg class="ic" aria-hidden="true"><use href="#trashIcon"/></svg></span>
+        <span class="optText"><strong>永久删除所有听墨资料</strong><small>删除程序、模型、任务、设置、激活信息和默认成品。</small></span>
+        <button class="wbtn danger" id="full" aria-describedby="inventoryStatus" disabled>完全卸载</button>
+      </div>
+    </div>
+    <div class="callout warning" role="status">
+      <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3L22 20H2ZM12 9V13M12 16V16.5"/></svg>
+      <span id="inventoryStatus">正在核对文件归属、空间和未保存的文稿。模型较大时可能需要一些时间。</span>
+    </div>
+  </section>
+  <section id="customPanel" hidden>
+    <div class="modeCluster">
+      <div class="pickItem">
+        <span class="mark"><svg class="ic" aria-hidden="true"><use href="#settingsIcon"/></svg></span>
+        <span class="optText"><strong>选择要清理的资料</strong></span>
+        <button class="wbtn" id="back">返回卸载方式 ‹</button>
+      </div>
+      <div class="tinyTools">勾选要清理的内容，点分类可展开。<button id="selectAll" class="link">全选</button></div>
+      <div id="groups"></div>
+      <div id="risks"></div>
+    </div>
+    <div class="callout">只清理你选择的资料。没有勾选的文件和设置会保留。</div>
+  </section>
+  <div class="callout" role="alert" id="error" hidden></div>
+  <button class="link" id="retry" hidden>重新核对资料</button>
+</main>
+<footer id="foot" class="wfoot">
+  <div class="micro" id="protected"><svg class="ic" aria-hidden="true"><use href="#shield"/></svg>保留个人文件、原片和另存到外部的成品</div>
+  <div id="estimate" hidden><div class="size">选中资料约 <b id="size"></b></div><button id="riskLink" class="link" hidden></button></div>
+  <div class="buttons">
+    <button class="wbtn" id="cancel">取消</button>
+    <button class="wbtn" id="run" hidden>卸载并清理</button>
+    <button class="wbtn" id="finish" hidden>关闭维护窗口</button>
+  </div>
+</footer>
+<section role="status" id="busy" hidden><h2>正在卸载听墨</h2><p id="busyText"></p><progress aria-label="正在处理"></progress></section>
+<dialog id="dialog" aria-labelledby="detailTitle">
+  <div class="compactHead"><h2 id="detailTitle">清理明细</h2><button class="wbtn" id="closeDetails">关闭</button></div>
+  <div id="detailList"></div>
+</dialog>
+<script>
+const $=id=>document.getElementById(id);
+const invoke=window.__TAURI_INTERNALS__?.invoke;
+let panel=null, processing=false, customizing=false, loading=0;
+const selected=new Set(), consent=new Set(), groups=[];
+const categories=[
+  ['模型与运行组件',['models','runtime'],'删除后，再次使用时需要重新下载。'],
+  ['任务与项目资料',['jobs','projects'],'删除后，任务无法继续，项目的逐句记录也会丢失。'],
+  ['个人设置与激活',['settings','keys','license'],'重装后可能需要重新设置或输入激活码。'],
+  ['日志与临时文件',['logs','updates','temp','records'],'删除后无法查看原有日志，更新包需要重新下载。'],
+  ['已生成的成品',['output'],'仅清理听墨创建、未修改的默认成品。']
+];
+const descriptions={
+  runtime:['显卡加速组件','删除后，需重新下载才能使用显卡加速。'],
+  jobs:['任务','包含任务副本和处理记录，删除后无法继续。'],
+  projects:['项目资料','用于查看原文、译文和时间信息，删除后无法查阅。'],
+  settings:['个人偏好','重装后需重新设置识别模式和成品位置等偏好。'],
+  keys:['翻译服务密钥（API Key）','仅清除本机保存的密钥，之后需要重新填写。'],
+  license:['本机激活信息','重装时可能需要重新激活，账号绑定不变。'],
+  logs:['运行日志','用于排查故障，删除后无法查看。'],
+  updates:['更新缓存','已下载的更新包或安装记录，需要时可重新下载。'],
+  temp:['临时处理文件','听墨创建的中间资料，删除后需重新生成。'],
+  records:['失效的归属记录','记录的文件已不存在。删除后，听墨不再保留它的来源记录。'],
+  output:['默认成品','听墨生成，内容未修改。删除后此位置不再有这份成品。']
+};
+const models={
+  whisper:['Whisper 语音识别','自动判断语言，也用于部分视频听写。'],
+  qwen_asr:['千问语音识别','用于中文等语言的听写。'],
+  qwen_fa:['逐词对齐','确定每个字词的时间。'],
+  sensevoice:['声音分类','区分人声、音乐等声音。']
+};
+function basename(path){return path.split(/[\\/]/).pop()}
+function shortName(path){
+  const chars=Array.from(basename(path));
+  return chars.length<=17?chars.join(''):chars.slice(0,10).join('')+'…'+chars.slice(-6).join('');
+}
+function describe(item){
+  const name=basename(item.path);
+  if(item.kind==='models'){
+    const [label,purpose]=Object.hasOwn(models,name)?models[name]:[name,'用于听写或生成字幕。'];
+    return [label,purpose+'删除后需重新下载。'];
+  }
+  const [label,purpose]=descriptions[item.kind];
+  const title=['keys','license','settings'].includes(item.kind)?label:label+' · '+name;
+  return [title,item.kind==='jobs'&&item.risks.length?'含未保存或无法核实另存副本的文件，删除后可能无法恢复。':purpose];
+}
+function node(tag,cls='',text=''){
+  const el=document.createElement(tag);
+  el.className=cls;
+  el.textContent=text;
+  return el;
+}
+function fmt(n){
+  if(n<1024)return n+' B';
+  const unit=n<1048576?1:n<1073741824?2:3;
+  return +(n/(1024**unit)).toFixed(unit===3?2:1)+' '+['','KB','MB','GB'][unit];
+}
+function sum(items){return items.reduce((size,item)=>size+item.size,0)}
+function checkbox(name,change){
+  const input=node('input');
+  input.type='checkbox';input.setAttribute('aria-label',name);
+  input.onchange=()=>change(input.checked);
+  return input;
+}
+function row(item,check){
+  const line=node(check?'label':'div','fileRow');
+  const [title,why]=describe(item);
+  const copy=node('span','iCopy');
+  copy.append(node('b','',title),node('small','',why),node('span','path',item.path));
+  for(const risk of item.risks)if(risk.path!==item.path)copy.append(node('span','path',risk.path));
+  if(check)line.append(check);
+  line.append(copy,node('span','fileSize',fmt(item.size)));
+  return line;
+}
+function plan(){
+  const chosen=panel.cleanup_targets.filter(i=>selected.has(i.id));
+  const risks=chosen.filter(i=>i.risks.some(r=>!r.peer||selected.has(r.peer)));
+  const removed=chosen.filter(i=>!risks.includes(i)||consent.has(i.id));
+  return {risks,removed};
+}
+function refreshSelection(){
+  for(const group of groups){
+    const n=group.items.filter(i=>selected.has(i.id)).length;
+    group.check.checked=n===group.items.length;
+    group.check.indeterminate=n>0&&!group.check.checked;
+    group.count.textContent=n?n+'/'+group.items.length+' 项':fmt(sum(group.items));
+    for(const [id,input] of group.inputs)input.checked=selected.has(id);
+  }
+  $('selectAll').textContent=selected.size===panel.cleanup_targets.length?'全不选':'全选';
+  const {risks,removed}=plan();
+  $('risks').replaceChildren();
+  if(risks.length)$('risks').append(node('div','callout warning','以下最后一份文件默认保留，需另行勾选。'));
+  for(const item of risks){
+    const names=item.risks.map(r=>'「'+basename(r.path)+'」').join('、');
+    const text=item.kind!=='jobs'?'同时删除'+names+'最后一份成品':
+      item.risks.some(r=>r.uncertain)?'同时删除'+names+'，无法核实另存副本':'同时删除尚未保存成功的'+names;
+    const line=node('label','askRow');
+    const input=checkbox(text,on=>{
+      if(on)consent.add(item.id);else consent.delete(item.id);
+      updateEstimate();
+    });
+    input.checked=consent.has(item.id);
+    const copy=node('span','',text);
+    for(const r of item.risks)copy.append(node('span','path',r.path));
+    copy.append(node('small','',item.kind==='jobs'?'这项任务及其文稿将无法恢复。':'一旦删除将无法找回。'));
+    line.append(input,copy);
+    $('risks').append(line);
+  }
+  updateEstimate();
+}
+function updateEstimate(){
+  const {risks,removed}=plan();
+  $('riskLink').hidden=!risks.length;
+  $('riskLink').textContent='最后副本 · 已选 '+consent.size+'/'+risks.length+' 项 ›';
+  $('size').textContent=fmt(sum(removed));
+  $('run').className='wbtn '+(removed.length?'danger':'blue');
+  $('run').textContent=removed.length?'卸载并清理':'仅卸载程序';
+}
+function select(items,on){
+  for(const item of items){if(on)selected.add(item.id);else selected.delete(item.id)}
+  consent.clear();
+  refreshSelection();
+}
+function drawGroups(){
+  $('groups').replaceChildren();
+  groups.length=0;
+  for(const [name,kinds,impact] of categories){
+    const items=panel.cleanup_targets.filter(item=>kinds.includes(item.kind));
+    if(!items.length)continue;
+    const box=node('section','category'),head=node('div','groupRow'),hit=node('label','checkHit');
+    const check=checkbox('删除'+name,on=>select(items,on));
+    const open=node('button','groupTitle'),title=node('span'),description=node('small','',impact);
+    const count=node('span','meta'),arrow=node('span','','⌄'),list=node('div','kids');
+    const inputs=new Map();
+    list.hidden=description.hidden=true;
+    open.setAttribute('aria-expanded','false');
+    open.onclick=()=>{
+      list.hidden=description.hidden=!list.hidden;
+      open.setAttribute('aria-expanded',String(!list.hidden));
+      arrow.textContent=list.hidden?'⌄':'⌃';
+    };
+    title.append(node('strong','',name),description);
+    hit.append(check);open.append(title,count,arrow);head.append(hit,open);
+    for(const item of items){
+      const input=checkbox('删除'+describe(item)[0],on=>select([item],on));
+      inputs.set(item.id,input);list.append(row(item,input));
     }
-
-    function fillPaths(id,items){
-      const list=$(id);
-      list.replaceChildren();
-      for(const text of items){const item=document.createElement('li');item.textContent=text;list.append(item)}
+    groups.push({items,check,count,inputs});
+    box.append(head,list);$('groups').append(box);
+  }
+  refreshSelection();
+}
+function setCustom(on){
+  if(processing||on&&!panel?.available)return;
+  customizing=on;selected.clear();consent.clear();
+  $('main').classList.toggle('cm',on);
+  $('title').textContent=on?'自定义清理':'卸载听墨';
+  $('choices').hidden=$('subtitle').hidden=$('protected').hidden=$('update').hidden=on;
+  $('feedback').hidden=on||!panel?.feedback_email;
+  $('customPanel').hidden=$('run').hidden=$('estimate').hidden=!on;
+  $('custom').setAttribute('aria-expanded',String(on));
+  if(on)drawGroups();
+  $('main').scrollTop=0;
+}
+function showDetails(){
+  const removed=new Set(customizing?plan().removed:panel.cleanup_targets);
+  $('detailTitle').textContent=customizing?'当前清理范围':'完全卸载的范围';
+  const list=$('detailList');
+  list.replaceChildren();
+  for(const [title,gone] of [['将移除',true],['保留',false]]){
+    const items=panel.cleanup_targets.filter(i=>removed.has(i)===gone);
+    if(!items.length)continue;
+    list.append(node('h3',gone?'loss':'save',title+' · '+items.length+' 项 · '+fmt(sum(items))));
+    for(const item of items)list.append(row(item));
+  }
+  if(panel.unresolved.length){
+    list.append(node('h3','save','保留原位'));
+    for(const notice of panel.unresolved)list.append(node('div','fileRow',notice.path+'　'+notice.reason));
+  }
+  $('dialog').showModal();$('dialog').scrollTop=0;
+}
+function error(reason){
+  $('error').textContent=typeof reason==='string'?reason:'操作未完成，请重新核对。';
+  $('error').hidden=false;
+  $('main').scrollTop=$('main').scrollHeight;
+}
+async function loadInventory(){
+  if(processing)return;
+  const attempt=++loading;
+  panel=null;setCustom(false);
+  $('program').disabled=$('custom').disabled=$('full').disabled=$('details').disabled=true;
+  $('error').hidden=$('retry').hidden=true;
+  $('inventoryStatus').textContent='正在核对文件归属、空间和未保存的文稿。模型较大时可能需要一些时间。';
+  try{
+    const data=await invoke('maintenance_inventory');
+    if(attempt!==loading)return;
+    panel=data;
+    $('feedback').hidden=!panel.feedback_email;
+    $('details').disabled=!panel.cleanup_targets.length&&!panel.unresolved.length;
+    if(!panel.available){
+      $('inventoryStatus').textContent='资料未核实完整，只能卸载程序。所有资料都会保留。';
+      $('retry').hidden=false;
+      return;
     }
-
-    function showOutputDetails(){
-      $('outputDetails').hidden=!$('deleteOutputs').checked;
-      fillPaths('outputPaths',$('deleteOutputs').checked?panel.output_dirs:[]);
+    const drafts=panel.cleanup_targets.filter(i=>i.kind==='jobs').flatMap(i=>i.risks);
+    const count=drafts.filter(r=>!r.uncertain).length;
+    const warnings=[];
+    if(count)warnings.push(count+' 份未保存的文稿或成品');
+    if(count<drafts.length)warnings.push((drafts.length-count)+' 份无法核实另存副本的文件');
+    const warning=drafts.length?'完全卸载会永久删除 '+warnings.join('、')+'。\n'+
+      '「'+shortName(drafts[0].path)+'」'+(drafts.length>1?'等文件':'')+'可能只剩这一份，删除后无法恢复。':
+      '完全卸载后，听墨管理的资料和默认成品无法恢复。';
+    $('inventoryStatus').textContent=warning+(panel.unresolved.length?' 另有 '+panel.unresolved.length+' 处保留，见清理明细。':'');
+    $('custom').disabled=!panel.cleanup_targets.length;
+    $('full').disabled=false;
+  }catch(e){
+    if(attempt!==loading)return;
+    $('inventoryStatus').textContent='未能核实资料。仅卸载程序将保留所有资料。';
+    $('retry').hidden=false;error(e);
+  }finally{
+    if(attempt===loading)$('program').disabled=false;
+  }
+}
+function clearInterfaceData(mode,items){
+  // 仅限当前应用写过的键。主界面和维护页共用 WebView 本地存储。
+  const full=mode==='full';
+  if(full||items.some(i=>i.kind==='settings')){
+    for(const key of ['video-subber-config','resumeSavePathChoice','tingmo-cuda-ignored-version'])localStorage.removeItem(key);
+  }else if(items.some(i=>i.kind==='keys')){
+    const raw=localStorage.getItem('video-subber-config');
+    if(raw){
+      const config=JSON.parse(raw);
+      delete config.apiKeys;
+      localStorage.setItem('video-subber-config',JSON.stringify(config));
     }
-
-    async function loadInventory(){
-      $('deleteSettings').checked=false;
-      $('deleteSettings').disabled=true;
-      $('deleteOutputs').checked=false;
-      $('deleteOutputs').disabled=true;
-      $('uninstall').disabled=true;
-      showOutputDetails();
-      try{
-        panel=await invoke('maintenance_inventory');
-        $('inventoryStatus').textContent=panel.available
-          ? (panel.output_dirs.length?'默认保留成品。':'默认保留成品，目前没有可整删的专用成品文件夹。')
-          : '无法核对卸载清单。继续卸载只会移除程序，用户数据会保留。';
-        $('deleteSettings').disabled=!panel.available;
-        $('deleteOutputs').disabled=!panel.available||panel.output_dirs.length===0;
-        $('uninstall').disabled=false;
-        if(panel.feedback_email&&$('feedback').tagName!=='A'){
-          const link=document.createElement('a');
-          link.id='feedback';link.textContent='向我们反馈';link.href='mailto:'+panel.feedback_email;
-          link.addEventListener('click',event=>{event.preventDefault();invoke('maintenance_feedback').catch(error)});
-          $('feedback').replaceWith(link);
-        }
-      }catch(e){$('inventoryStatus').textContent='无法读取卸载状态。';error(e)}
+  }
+  const ids=items.filter(i=>i.kind==='jobs').map(i=>basename(i.path)).filter(id=>/^[0-9a-f]{10}$/.test(id));
+  if(full){
+    localStorage.removeItem('activeJobs');
+    localStorage.removeItem('partialJobIgnores');
+    for(let n=localStorage.length-1;n>=0;n--){
+      const key=localStorage.key(n);
+      if(/^partialPrompt:[0-9a-f]{10}$/.test(key))localStorage.removeItem(key);
     }
-
-    function confirmation(open){
-      $('confirm').hidden=!open;
-      $('mainActions').hidden=open;
-      $('deleteSettings').disabled=open||!panel.available;
-      $('deleteOutputs').disabled=open||!panel.available||panel.output_dirs.length===0;
-      if(!open)return;
-      const outputs=$('deleteOutputs').checked?'已勾选删除上方列出的整个成品文件夹。':'成品将保留。';
-      const settings=$('deleteSettings').checked?'个人设置（API Key 等）将删除。':'个人设置将保留。';
-      $('confirmText').textContent=panel.available?outputs+settings:'无法核对目录，用户数据将保留。';
-      $('back').focus();
+  }else if(ids.length){
+    const jobs=localStorage.getItem('activeJobs'),ignores=localStorage.getItem('partialJobIgnores');
+    if(jobs)localStorage.setItem('activeJobs',JSON.stringify(JSON.parse(jobs).filter(id=>!ids.includes(id))));
+    if(ignores){
+      const kept=JSON.parse(ignores);
+      for(const id of ids)delete kept[id];
+      localStorage.setItem('partialJobIgnores',JSON.stringify(kept));
     }
-
-    async function performCleanup(){
-      if(processing)return;
-      processing=true;
-      $('confirmUninstall').disabled=true;
-      $('back').disabled=true;
-      $('error').hidden=true;
-      $('confirmText').textContent='正在重新核对目录并清理…';
-      try{
-        const result=await invoke('maintenance_cleanup',{
-          deleteOutputs:$('deleteOutputs').checked,
-          deleteSettings:$('deleteSettings').checked
-        });
-        if(result.available){
-          try{localStorage.clear()}catch(e){}
-        }
-        if(result.available&&result.notices.length===0){await invoke('maintenance_finish');return}
-        $('options').hidden=true;
-        $('report').hidden=false;
-        $('reportText').textContent=result.available?'下列位置已保留或清理未完成。':'无法核对卸载清单，用户数据已保留。';
-        fillPaths('reportPaths',result.notices.map(item=>`${item.path}　${item.reason}`));
-        $('done').focus();
-      }catch(e){
-        error(e);
-        confirmation(false);
-        await loadInventory();
-      }finally{
-        processing=false;
-        $('confirmUninstall').disabled=false;
-        $('back').disabled=false;
-      }
+    for(const id of ids)localStorage.removeItem('partialPrompt:'+id);
+  }
+}
+function showBusy(on){
+  $('busy').hidden=!on;
+  $('main').hidden=$('foot').hidden=on;
+}
+async function execute(mode){
+  if(processing||mode!=='program'&&!panel?.available)return;
+  if(mode==='full'&&customizing||mode==='custom'&&!customizing)return;
+  const items=mode==='custom'?plan().removed:[];
+  if(mode==='custom'&&!items.length)mode='program';
+  processing=true;
+  $('busyText').textContent=mode==='program'?'移除程序，保留全部资料。':'正在重新核对文件并清理，请稍候。';
+  showBusy(true);
+  let cleaned=false;
+  try{
+    if(mode==='program'){await invoke('maintenance_program');return}
+    const result=await invoke('maintenance_cleanup',{
+      mode,selected:mode==='custom'?[...selected]:[],consent:mode==='custom'?[...consent]:[]
+    });
+    if(result.changed||result.notices.length){
+      const note=result.changed?'清单变化，未开始清理。':'部分资料未清理完成，程序仍保留。';
+      throw note+'\n'+result.notices.map(n=>n.path+'　'+n.reason).join('\n');
     }
-
-    $('deleteOutputs').onchange=showOutputDetails;
-    $('uninstall').onclick=()=>confirmation(true);
-    $('back').onclick=()=>confirmation(false);
-    $('confirmUninstall').onclick=performCleanup;
-    $('cancel').onclick=()=>invoke('maintenance_cancel').catch(error);
-    $('update').onclick=()=>invoke('maintenance_update').catch(error);
-    $('done').onclick=()=>invoke('maintenance_finish').catch(error);
-    loadInventory();
-  </script>
+    cleaned=true;
+    try{clearInterfaceData(mode,items)}catch(e){throw '所选资料已清理，但听墨窗口的本地记录未能全部清理。'}
+    await invoke('maintenance_finish');
+  }catch(e){
+    showBusy(false);
+    if(cleaned){
+      $('choices').hidden=$('customPanel').hidden=$('run').hidden=$('cancel').hidden=true;
+      $('subtitle').hidden=$('update').hidden=$('feedback').hidden=$('details').hidden=true;
+      $('estimate').hidden=$('protected').hidden=true;
+      $('finish').hidden=false;
+    }else{
+      processing=false;
+      setCustom(false);
+      $('custom').disabled=$('full').disabled=$('details').disabled=true;
+      $('retry').hidden=false;
+      $('inventoryStatus').textContent='可重新核对资料，或选择仅卸载程序。';
+      panel=null;
+    }
+    error(e);
+  }
+}
+$('program').onclick=()=>execute('program');
+$('full').onclick=()=>execute('full');
+$('custom').onclick=()=>setCustom(true);
+$('back').onclick=()=>setCustom(false);
+$('selectAll').onclick=()=>select(panel.cleanup_targets,selected.size!==panel.cleanup_targets.length);
+$('riskLink').onclick=()=>$('risks').scrollIntoView({block:'start'});
+$('run').onclick=()=>execute('custom');
+$('details').onclick=showDetails;
+$('closeDetails').onclick=()=>$('dialog').close();
+$('retry').onclick=loadInventory;
+$('feedback').onclick=()=>invoke('maintenance_feedback').catch(error);
+$('cancel').onclick=()=>invoke('maintenance_cancel').catch(error);
+$('update').onclick=()=>invoke('maintenance_update').catch(error);
+$('finish').onclick=()=>invoke('maintenance_finish').catch(error);
+loadInventory();
+</script>
 </body>
 </html>

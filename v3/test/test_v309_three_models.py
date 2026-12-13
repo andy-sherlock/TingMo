@@ -504,11 +504,21 @@ class TestFrontendModelList(unittest.TestCase):
         for phrase in ["请检查", "请稍等", "请确认", "请尝试"]:
             self.assertIn(phrase, body)
 
-    def test_burn_complete_progress_keeps_done_copy(self):
-        """C2 review: 视频输出达到完成状态时，文案显示处理完成。"""
-        m = re.search(r"function formatJobProgressText\([^)]*\)\{(?P<body>.*?)\n\}", self.html, re.S)
-        self.assertIsNotNone(m, "找不到 formatJobProgressText 函数")
-        self.assertIn("if(percent===100)return '处理完成'", m.group("body"))
+    def test_burn_only_confirms_completion_after_delivery(self):
+        """视频步骤即使收到 100，完成文案也要等本轮正式交付。"""
+        from test.test_d1b_frontend import _function_source, _run_node
+        from test.test_p388_frontend_result_ownership import _done_harness
+
+        running = _run_node(_function_source("formatJobProgressText") + """
+console.log(JSON.stringify(formatJobProgressText({phase:'burn',output_mode:'burn',percent:100})))
+""")
+        self.assertIn("正在生成带字幕的视频", running)
+        saved = _run_node(_done_harness(
+            "{status:'done',output_mode:'burn',progress:100,delivery_status:'delivered',"
+            "output_ready:true,can_show_output_folder:true}"
+        ))
+        self.assertEqual(saved["step"], "已完成，成品已保存到目标文件夹")
+        self.assertEqual(saved["percent"], "100%")
 
     def test_model_status_copy_uses_text_content_not_inner_html(self):
         """C2 review: 模型状态文案应用 textContent 写入，避免未来动态字段变复杂时引入 HTML 通道。"""

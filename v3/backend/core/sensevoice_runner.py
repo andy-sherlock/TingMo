@@ -16,6 +16,7 @@ import time
 import traceback
 
 from backend.core.hardware_detector import torch_cuda_available
+from backend.core.stage_timing import measure
 from backend.core.whisper_runner import empty_cuda_cache
 
 _log = logging.getLogger(__name__)
@@ -28,7 +29,8 @@ _LONG_AUDIO_THRESHOLD_S = 1200  # 20 minutes
 
 def is_sensevoice_available() -> bool:
     try:
-        import funasr  # noqa: F401
+        with measure("sensevoice.import"):
+            import funasr  # noqa: F401
         return True
     except ImportError:
         return False
@@ -137,10 +139,11 @@ def _run_sensevoice_chunked(audio_path: str, device: str,
             except OSError:
                 pass
 
-    del model
-    gc.collect()
-    if device.startswith("cuda"):
-        empty_cuda_cache()
+    with measure("sensevoice.release"):
+        del model
+        gc.collect()
+        if device.startswith("cuda"):
+            empty_cuda_cache()
     _log.info("SenseVoice 模型已释放")
 
     tag_counts = {}
@@ -162,14 +165,16 @@ def _load_sensevoice_model(device: str):
     两边都没有 → 返回 None 跳过，绝不在任务运行时静默联网下载。
     """
     try:
-        from funasr import AutoModel
+        with measure("sensevoice.prepare"):
+            from funasr import AutoModel
     except ImportError:
         _log.warning("SenseVoice 未安装 (funasr import failed)")
         return None
 
     try:
-        from backend.model_registry import resolve_model_path
-        model_path = resolve_model_path("sensevoice")
+        with measure("sensevoice.resolve"):
+            from backend.model_registry import resolve_model_path
+            model_path = resolve_model_path("sensevoice")
     except Exception:
         _log.warning("SenseVoice 模型未就绪，请先执行一键准备", exc_info=True)
         return None
@@ -177,12 +182,14 @@ def _load_sensevoice_model(device: str):
     _log.info("加载 SenseVoice 模型 (device=%s) ...", device)
     t0 = time.time()
     try:
-        model = AutoModel(
-            model=model_path,
-            trust_remote_code=True,
-            device=device,
-            disable_pbar=True,     # P238: 关闭 tqdm 进度条，避免 stderr BrokenPipe
-        )
+        # FunASR 在一个构造函数内读取、建立并放置模型。
+        with measure("sensevoice.read_build_place", device=device):
+            model = AutoModel(
+                model=model_path,
+                trust_remote_code=True,
+                device=device,
+                disable_pbar=True,     # P238: 关闭 tqdm 进度条，避免 stderr BrokenPipe
+            )
     except Exception:
         _log.warning("SenseVoice 模型加载失败：%s", traceback.format_exc())
         return None
@@ -193,28 +200,36 @@ def _load_sensevoice_model(device: str):
 
 
 class _SenseVoiceCudaFallback:
-    def __init__(self, model):
+    def __init__(self, model, *, cuda=True):
         self._model = model
-        self._cuda = True
+        self._cuda = cuda
+        self._calls = 0
+
+    def _generate(self, kwargs):
+        self._calls += 1
+        with measure("sensevoice.infer", device="cuda" if self._cuda else "cpu", call=self._calls):
+            return self._model.generate(**kwargs)
 
     def generate(self, **kwargs):
         if self._model is None:
             raise RuntimeError("SenseVoice CPU 重试模型未能加载")
         try:
-            return self._model.generate(**kwargs)
+            return self._generate(kwargs)
         except Exception as exc:
             if not self._cuda:
                 raise
             _log.warning("SenseVoice CUDA 推理失败，改用 CPU 重试当前音频：%s", str(exc))
         self._cuda = False
-        self._model = None
-        gc.collect()
-        empty_cuda_cache()
+        with measure("sensevoice.release", device="cuda"):
+            self._model = None
+            gc.collect()
+            empty_cuda_cache()
+        self._calls = 0
         self._model = _load_sensevoice_model("cpu")
         if self._model is None:
             raise RuntimeError("SenseVoice CPU 重试模型未能加载")
         kwargs["cache"] = {}
-        return self._model.generate(**kwargs)
+        return self._generate(kwargs)
 
 
 def _sensevoice_model_for_device(device):
@@ -223,10 +238,11 @@ def _sensevoice_model_for_device(device):
         if model is not None:
             return _SenseVoiceCudaFallback(model)
         _log.warning("SenseVoice CUDA 模型加载失败，改用 CPU")
-        gc.collect()
-        empty_cuda_cache()
-        return _load_sensevoice_model("cpu")
-    return model
+        with measure("sensevoice.release", device="cuda"):
+            gc.collect()
+            empty_cuda_cache()
+        model = _load_sensevoice_model("cpu")
+    return _SenseVoiceCudaFallback(model, cuda=False) if model is not None else None
 
 
 def _sensevoice_generate(model, audio_path: str):
@@ -325,10 +341,11 @@ def run_sensevoice(audio_path: str, device: str | None = None,
 
     res = _sensevoice_generate(model, audio_path)
 
-    del model
-    gc.collect()
-    if device.startswith("cuda"):
-        empty_cuda_cache()
+    with measure("sensevoice.release"):
+        del model
+        gc.collect()
+        if device.startswith("cuda"):
+            empty_cuda_cache()
     # 注：generate 失败（res is None）保持原行为——不打印"已释放"日志，直接返回 None。
     if res is None:
         _whole_failed()

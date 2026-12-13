@@ -23,6 +23,7 @@ from pathlib import Path
 
 from backend.core.checkpoint import UnsafeCachePath, ensure_no_symlink
 from backend.core.hardware_detector import torch_cuda_available
+from backend.core.stage_timing import measure
 from backend.core.whisper_runner import empty_cuda_cache
 
 from backend.core.safe_archive import write_json_archive
@@ -53,7 +54,8 @@ try:
 except Exception:
     pass
 try:
-    from qwen_asr import Qwen3ASRModel  # noqa: F401
+    with measure("qwen.import", early=bool(os.environ.get("VIDEO_SUBBER_RUN_ID"))):
+        from qwen_asr import Qwen3ASRModel  # noqa: F401
     _USE_PYTORCH = True
 except Exception:
     pass
@@ -145,12 +147,17 @@ class _TorchQwenRecognizer:
 
         generation_options = {"max_new_tokens": max_new_tokens} if max_new_tokens is not None else {}
         self._load = partial(Qwen3ASRModel.from_pretrained, model_path, **generation_options)
-        self._cuda = torch_cuda_available()
+        self._calls = 0
+        with measure("qwen.device_check"):
+            self._cuda = torch_cuda_available()
         if self._cuda:
             try:
                 options = {"dtype": "float16"} if _prefer_cuda_float16() else {}
-                self._model = self._load(**options)
-                self._model.model.to("cuda")
+                # from_pretrained 内部读取权重和建立模型，不能算成纯磁盘时间。
+                with measure("qwen.read_build", device="cuda"):
+                    self._model = self._load(**options)
+                with measure("qwen.place", device="cuda"):
+                    self._model.model.to("cuda")
                 self._model.device = self._model.model.device
                 _log.info("Qwen3-ASR 使用 CUDA（加载精度=%s）", options.get("dtype", "默认"))
                 return
@@ -158,27 +165,35 @@ class _TorchQwenRecognizer:
                 _log.warning("Qwen3-ASR CUDA 加载失败，改用 CPU：%s", str(exc))
             self._reload_on_cpu()
         else:
-            self._model = self._load()
+            with measure("qwen.read_build", device="cpu"):
+                self._model = self._load()
 
     def _reload_on_cpu(self):
         self._cuda = False
-        self.close()
-        gc.collect()
-        empty_cuda_cache()
-        self._model = self._load()
+        with measure("qwen.release", device="cuda"):
+            self.close()
+            gc.collect()
+            empty_cuda_cache()
+        self._calls = 0
+        with measure("qwen.read_build", device="cpu"):
+            self._model = self._load()
 
     def close(self):
         self._model = None
 
     def transcribe(self, *args, **kwargs):
         try:
-            return self._model.transcribe(*args, **kwargs)
+            self._calls += 1
+            with measure("qwen.infer", device="cuda" if self._cuda else "cpu", call=self._calls):
+                return self._model.transcribe(*args, **kwargs)
         except Exception as exc:
             if not self._cuda:
                 raise
             _log.warning("Qwen3-ASR CUDA 推理失败，改用 CPU 重试当前音频：%s", str(exc))
         self._reload_on_cpu()
-        return self._model.transcribe(*args, **kwargs)
+        self._calls += 1
+        with measure("qwen.infer", device="cpu", call=self._calls):
+            return self._model.transcribe(*args, **kwargs)
 
 
 def _load_qwen_model(*, for_external_alignment=False):
@@ -188,8 +203,9 @@ def _load_qwen_model(*, for_external_alignment=False):
     first, legacy cache read-only fallback. Missing everywhere raises, so
     the runner never silently downloads at task time.
     """
-    from backend.model_registry import resolve_model_path
-    model_path = resolve_model_path("qwen_asr")
+    with measure("qwen.resolve"):
+        from backend.model_registry import resolve_model_path
+        model_path = resolve_model_path("qwen_asr")
     if _USE_MLX:
         # P515/Z6：交「目录」给识别包，由它按目录加载并缓存。交已加载的对象时，
         # 识别包的分词表一律按默认 repo 名去公共缓存找、找不到就联网。
@@ -1258,6 +1274,14 @@ def _finished_qwen_chunks(chunks, language, plan, precise):
     )
 
 
+def _report_progress(callback, **update):
+    if callback:
+        try:
+            callback(update)
+        except Exception:
+            _log.debug("无法报告千问听写进度", exc_info=True)
+
+
 def _run_qwen_asr_chunked(audio_path: str, total_duration: float,
                            segments: list = None, language=None,
                            cache_dir: str = None,
@@ -1297,16 +1321,8 @@ def _run_qwen_asr_chunked(audio_path: str, total_duration: float,
     padding = _USE_MLX or not (precise or alignment_chunk_seconds)
     qwen_chunks, resume_idx = _load_qwen_chunk_ckpt(ckpt_path, time_chunks, **({"precise": True} if precise else {}))
 
-    if progress_callback and resume_idx > 0:
-        try:
-            progress_callback({
-                "completed_segments": resume_idx,
-                "processed_duration": float(time_chunks[resume_idx - 1][1]),
-            })
-        except Exception:
-            pass
-
     if resume_idx >= len(time_chunks):
+        _report_progress(progress_callback, phase="organizing")
         _log.info("Qwen3-ASR 全部 chunks 已有缓存，跳过转录")
         _write_qwen_raw_diagnostic(
             cache_dir,
@@ -1356,6 +1372,10 @@ def _run_qwen_asr_chunked(audio_path: str, total_duration: float,
     # （曾经为「失败块不推进 done_idx」写过一套前缀判断 + 保存截断，
     #  在失败即中止之后它没有任何输入能触发，已删除。）
     try:
+        _report_progress(progress_callback, phase="recognizing_speech")
+        if resume_idx > 0:
+            _report_progress(progress_callback, completed_segments=resume_idx,
+                             processed_duration=float(time_chunks[resume_idx - 1][1]))
         for idx in range(resume_idx, len(time_chunks)):
             t_start, t_end = time_chunks[idx]
             result = _transcribe_chunk(
@@ -1369,19 +1389,15 @@ def _run_qwen_asr_chunked(audio_path: str, total_duration: float,
                                        failure_reason="有文字的分段缺少可定位的正文")
             qwen_chunks.append(result)
             _save_qwen_chunk_ckpt(ckpt_path, time_chunks, qwen_chunks, idx + 1)
-            if progress_callback:
-                try:
-                    progress_callback({
-                        "completed_segments": idx + 1,
-                        "processed_duration": float(t_end),
-                    })
-                except Exception:
-                    pass
+            _report_progress(progress_callback, completed_segments=idx + 1,
+                             processed_duration=float(t_end))
+        _report_progress(progress_callback, phase="organizing")
     finally:
-        if isinstance(model, _TorchQwenRecognizer):
-            model.close()
-        del model
-        _release_recognizer_cache()
+        with measure("qwen.release"):
+            if isinstance(model, _TorchQwenRecognizer):
+                model.close()
+            del model
+            _release_recognizer_cache()
 
     _log.info("Qwen3-ASR 分段交叉验证完成: %d chunks 有文字",
               sum(1 for c in qwen_chunks if c.get("text", "").strip()))
@@ -1508,10 +1524,14 @@ def run_qwen_asr(audio_path: str, segments: list = None, language=None,
     _log.info("Qwen3-ASR 模型加载耗时 %.1fs", time.time() - t0)
 
     try:
+        _report_progress(progress_callback, phase="recognizing_speech")
         out = _qwen_transcribe(model, audio_path, language, **({"precise": True} if precise else {}))
+        if out is not None:
+            _report_progress(progress_callback, phase="organizing")
     finally:
-        del model
-        _release_recognizer_cache()
+        with measure("qwen.release"):
+            del model
+            _release_recognizer_cache()
     if out is None:
         return QwenAsrOutcome(chunks=[], complete=False,
                               completed_until=0.0,
@@ -1543,14 +1563,6 @@ def run_qwen_asr(audio_path: str, segments: list = None, language=None,
 
     _log.info("Qwen3-ASR 交叉验证完成: %d 字, %d segments",
               len(full_text), len(ts_segments))
-    if progress_callback:
-        try:
-            progress_callback({
-                "completed_segments": 1,
-                "processed_duration": float(total_duration),
-            })
-        except Exception:
-            pass
     return QwenAsrOutcome(
         chunks=[{"text": full_text, "segments": ts_segments,
                  "t_start": 0.0, "t_end": total_duration,

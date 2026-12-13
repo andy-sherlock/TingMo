@@ -1,5 +1,6 @@
 """Use the desktop page's actual lifecycle code with isolated, simulated replies."""
 
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -315,65 +316,218 @@ def test_install_success_waits_for_the_normal_desktop_ready_state():
 
 
 def run_maintenance_panel(scenario):
+    """只执行维护页自身的脚本。用内存数据模拟界面、桌面调用和本地存储。"""
     page = (Path(__file__).resolve().parents[1] / "frontend/desktop-maintenance.html").read_text(encoding="utf-8")
-    source = page.split("<script>", 1)[1].split("</script>", 1)[0]
+    markup, source = page.split("<script>", 1)
     script = r"""
 const assert=require('node:assert/strict');
 const elements={}, calls=[];
-const node=()=>({tagName:'SPAN',children:[],hidden:true,checked:false,textContent:'',addEventListener(){},
-    focus(){},replaceChildren(){this.children=[]},append(el){this.children.push(el)}});
-const document={getElementById:id=>elements[id]??=node(),createElement:node};
-const localStorage={clear:()=>calls.push(['clear-isolated-page-state'])};
-const plan={available:true,output_dirs:['D:\\用户目录\\听墨成品'],feedback_email:null};
+function element(tag){
+  const attrs={}, classes=new Set();
+  let value='';
+  return {tagName:tag.toUpperCase(),children:[],checked:false,disabled:false,hidden:false,scrollTop:0,
+    get textContent(){return value+this.children.map(item=>item.textContent).join('')},
+    set textContent(text){value=String(text);this.children=[]},
+    set innerHTML(_){throw Error('文件名和路径只能按文本显示')},
+    setAttribute(k,v){attrs[k]=String(v)},getAttribute(k){return attrs[k]},
+    classList:{toggle(k,on){if(on)classes.add(k);else classes.delete(k)}},
+    append(...children){this.children.push(...children)},
+    replaceChildren(...children){this.textContent='';this.append(...children)},
+    showModal(){this.open=true}, close(){this.open=false}, scrollIntoView(){}, focus(){}};
+}
+for(const [,tag,attrs,id] of MARKUP.matchAll(/<(\w+)([^>]*\bid="([^"]+)"[^>]*)>/g)){
+  const el=elements[id]=element(tag);
+  el.disabled=/\bdisabled\b/.test(attrs);
+  el.hidden=/\bhidden\b/.test(attrs);
+}
+const document={getElementById:id=>elements[id],createElement:element};
+const root='D:\\听墨\\Data\\', draft=root+'jobs\\0123456789\\访谈文稿.txt';
+const product=root+'成品\\听写稿.txt', config=root+'settings\\config.json';
+const item=(key,kind,path,size,risks=[])=>({id:key.repeat(64),kind,path,size,risks});
+const job=item('a','jobs',root+'jobs\\0123456789',1024,[{path:draft,peer:null}]);
+const output=item('b','output',product,2048,[{path:product,peer:null}]);
+const settings=item('c','settings',config,40), keys=item('d','keys',config,20);
+const inventory={available:true,cleanup_targets:[job,output,settings,keys],
+  unresolved:[{path:root+'成品\\个人文件.txt',reason:'归属不明'}],feedback_email:null};
+const storage=new Map([
+  ['activeJobs','["0123456789","aaaaabbbbb"]'],['partialJobIgnores','{"0123456789":{},"aaaaabbbbb":{}}'],
+  ['partialPrompt:0123456789','0'],['partialPrompt:aaaaabbbbb','2'],['partialPrompt:unrelated','3'],
+  ['video-subber-config','{"model":"large-v2","apiKeys":["offline"]}'],
+  ['resumeSavePathChoice','D:\\用户成品'],['tingmo-cuda-ignored-version','3.10'],['foreign','keep']
+]);
+const before=new Map(storage);
+const localStorage={get length(){return storage.size},key:i=>[...storage.keys()][i],
+  getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,String(v)),removeItem:k=>storage.delete(k)};
+let cleanup={changed:false,notices:[]}, finishFailure=false;
 const window={__TAURI_INTERNALS__:{invoke:async(command,args)=>{
   calls.push([command,args]);
-  if(command==='maintenance_inventory')return plan;
-  if(command==='maintenance_cleanup')return {available:true,notices:[{path:'D:\\任务\\唯一成品',reason:'已保留'}]};
+  if(command==='maintenance_inventory')return inventory;
+  if(command==='maintenance_cleanup')return cleanup;
+  if(command==='maintenance_finish'&&finishFailure)throw '尚未退出';
 }}};
-""" + source + "\nsetImmediate(async()=>{\n" + scenario + "\n});\n"
-    result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=15)
-    assert result.returncode == 0, result.stderr
+const commands=()=>calls.map(([name])=>name);
+function check(input,checked=true){input.checked=checked;input.onchange()}
+function inputs(parent){return parent.children.flatMap(el=>el.tagName==='INPUT'?[el]:inputs(el))}
+function click(id){
+  const button=elements[id];
+  assert.ok(button&&!button.disabled&&!button.hidden,'按钮不可点击 '+id);
+  return button.onclick();
+}
+""".replace("MARKUP", json.dumps(markup)) + source.split("</script>", 1)[0] + """
+setImmediate(async()=>{try{
+""" + scenario + """
+console.log("ok");
+}catch(error){console.error(error);process.exitCode=1}});
+"""
+    result = subprocess.run(["node", "-"], input=script, capture_output=True, encoding="utf-8", timeout=15)
+    assert result.returncode == 0 and result.stdout.strip() == "ok", result.stderr
 
 
-def test_maintenance_lists_paths_only_after_opt_in_and_requires_confirmation():
+def test_maintenance_only_removes_program_when_inventory_cannot_be_verified():
     run_maintenance_panel(r"""
-    assert.equal($('outputDetails').hidden,true);
-    assert.equal($('outputPaths').children.length,0);
-    assert.equal($('feedback').tagName,'SPAN');
-    $('update').onclick();
-    $('cancel').onclick();
-    assert.deepEqual(calls.map(call=>call[0]),['maintenance_inventory','maintenance_update','maintenance_cancel']);
-    $('deleteOutputs').checked=true;
-    $('deleteOutputs').onchange();
-    assert.equal($('outputDetails').hidden,false);
-    assert.equal($('outputPaths').children[0].textContent,plan.output_dirs[0]);
-    $('uninstall').onclick();
-    assert.equal($('confirm').hidden,false);
-    assert.equal(calls.length,3);
-    await $('confirmUninstall').onclick();
-    assert.deepEqual(calls[3],['maintenance_cleanup',{deleteOutputs:true,deleteSettings:false}]);
-    assert.equal($('report').hidden,false);
-    assert.match($('reportPaths').children[0].textContent,/唯一成品.*已保留/);
-    assert.equal(calls.some(call=>call[0]==='maintenance_finish'),false);
-    $('done').onclick();
-    assert.equal(calls.at(-1)[0],'maintenance_finish');
+    inventory.available=false;inventory.cleanup_targets=[];
+    await loadInventory();
+    assert.ok($('custom').disabled&&$('full').disabled);
+    assert.match($('inventoryStatus').textContent,/保留/);
+    assert.equal($('feedback').hidden,true);
+    await click('update');await click('cancel');await click('program');
+    assert.deepEqual(commands(),['maintenance_inventory','maintenance_inventory',
+      'maintenance_update','maintenance_cancel','maintenance_program']);
+    assert.deepEqual(storage,before);
 """)
 
 
-def test_maintenance_can_delete_personal_settings_even_without_outputs():
+def test_maintenance_full_warns_before_the_single_click_and_keeps_foreign_storage():
     run_maintenance_panel(r"""
-    plan.output_dirs=[];
-    await loadInventory();
-    assert.equal($('deleteOutputs').disabled,true);
-    assert.equal($('deleteSettings').disabled,false);
-    assert.equal($('deleteSettings').checked,false);
-    $('deleteSettings').checked=true;
-    $('uninstall').onclick();
-    assert.equal($('deleteSettings').disabled,true);
-    assert.match($('confirmText').textContent,/个人设置.*删除/);
-    await $('confirmUninstall').onclick();
-    assert.deepEqual(calls.find(call=>call[0]==='maintenance_cleanup'),
-        ['maintenance_cleanup',{deleteOutputs:false,deleteSettings:true}]);
+    assert.equal($('customPanel').hidden,true);
+    assert.match($('inventoryStatus').textContent,/永久删除 1 份未保存.*\n.*访谈文稿.*无法恢复/);
+    assert.deepEqual(commands(),['maintenance_inventory']);
+    await click('full');
+    assert.deepEqual(calls[1],['maintenance_cleanup',{mode:'full',selected:[],consent:[]}]);
+    assert.deepEqual(commands(),['maintenance_inventory','maintenance_cleanup','maintenance_finish']);
+    assert.deepEqual(storage,new Map([['partialPrompt:unrelated','3'],['foreign','keep']]));
+""")
+
+
+def test_custom_select_all_protects_last_copies_without_separate_consent():
+    run_maintenance_panel(r"""
+    click('custom');
+    assert.equal($('choices').hidden,true);
+    assert.equal($('customPanel').hidden,false);
+    assert.equal($('size').textContent,'0 B');
+    click('selectAll');
+    assert.equal($('size').textContent,'60 B');
+    assert.equal(inputs($('risks')).length,2);
+    assert.ok(inputs($('risks')).every(input=>!input.checked));
+    assert.ok($('risks').textContent.includes(draft)&&$('risks').textContent.includes(product));
+    click('details');
+    assert.equal($('dialog').open,true);
+    assert.match($('detailList').textContent,/将移除.*2 项.*保留.*2 项.*个人文件.*归属不明/);
+    click('closeDetails');
+    assert.deepEqual(commands(),['maintenance_inventory']);
+    await click('run');
+    assert.deepEqual(calls[1],['maintenance_cleanup',{mode:'custom',
+      selected:inventory.cleanup_targets.map(item=>item.id),consent:[]}]);
+    assert.equal(commands().at(-1),'maintenance_finish');
+    assert.equal(storage.get('activeJobs'),before.get('activeJobs'));
+    assert.equal(storage.get('partialPrompt:0123456789'),'0');
+    assert.ok(!storage.has('video-subber-config')&&storage.has('foreign'));
+""")
+
+
+def test_custom_last_copy_consent_changes_only_the_selected_jobs_interface_data():
+    run_maintenance_panel(r"""
+    click('custom');
+    const group=$('groups').children[0];
+    const expand=group.children[0].children[1];
+    assert.equal(group.children[1].hidden,true);
+    expand.onclick();
+    assert.equal(group.children[1].hidden,false);
+    check(inputs(group)[0]);
+    assert.equal($('size').textContent,'0 B');
+    check(inputs($('risks'))[0]);
+    assert.equal($('size').textContent,'1 KB');
+    click('back');click('custom');
+    assert.equal(inputs($('risks')).length,0);
+    check(inputs($('groups'))[0]);
+    assert.equal(inputs($('risks'))[0].checked,false);
+    check(inputs($('risks'))[0]);
+    await click('run');
+    assert.deepEqual(calls[1],['maintenance_cleanup',{mode:'custom',selected:[job.id],consent:[job.id]}]);
+    assert.deepEqual(JSON.parse(storage.get('activeJobs')),['aaaaabbbbb']);
+    assert.deepEqual(JSON.parse(storage.get('partialJobIgnores')),{aaaaabbbbb:{}});
+    assert.equal(storage.has('partialPrompt:0123456789'),false);
+    assert.equal(storage.get('partialPrompt:aaaaabbbbb'),'2');
+    assert.equal(storage.get('video-subber-config'),before.get('video-subber-config'));
+""")
+
+
+def test_custom_cleanup_rechecks_last_copy_when_its_other_copy_is_selected():
+    run_maintenance_panel(r"""
+    inventory.cleanup_targets=[job,output];
+    job.risks=[];output.risks[0].peer=job.id;
+    await loadInventory();click('custom');
+    const [jobGroup,outputGroup]=$('groups').children;
+    check(inputs(outputGroup)[0]);
+    assert.equal($('size').textContent,'2 KB');
+    assert.equal(inputs($('risks')).length,0);
+    check(inputs(jobGroup)[0]);
+    assert.equal($('size').textContent,'1 KB');
+    assert.equal(inputs($('risks')).length,1);
+    check(inputs($('risks'))[0]);
+    assert.equal($('size').textContent,'3 KB');
+    check(inputs(jobGroup)[0],false);
+    check(inputs(jobGroup)[0]);
+    assert.equal(inputs($('risks'))[0].checked,false);
+    assert.equal($('size').textContent,'1 KB');
+    await click('run');
+    assert.deepEqual(calls[2],['maintenance_cleanup',{mode:'custom',selected:[output.id,job.id],consent:[]}]);
+""")
+
+
+def test_maintenance_can_remove_only_keys_without_outputs_or_other_preferences():
+    run_maintenance_panel(r"""
+    inventory.cleanup_targets=[settings,keys];
+    await loadInventory();click('custom');
+    const section=$('groups').children[0];
+    section.children[0].children[1].onclick();
+    check(inputs(section).find(el=>el.getAttribute('aria-label').includes('API Key')));
+    assert.equal($('size').textContent,'20 B');
+    assert.equal(inputs(section)[0].indeterminate,true);
+    await click('run');
+    assert.deepEqual(calls[2],['maintenance_cleanup',{mode:'custom',selected:[keys.id],consent:[]}]);
+    assert.deepEqual(JSON.parse(storage.get('video-subber-config')),{model:'large-v2'});
+    assert.equal(storage.get('resumeSavePathChoice'),before.get('resumeSavePathChoice'));
+""")
+
+
+def test_maintenance_changes_or_cleanup_errors_block_exit_and_allow_a_new_review():
+    run_maintenance_panel(r"""
+    for(const changed of [true,false]){
+      cleanup={changed,notices:[{path:product,reason:'已修改，保留原位'}]};
+      await click('full');
+      assert.ok($('full').disabled&&$('custom').disabled);
+      assert.equal($('error').hidden,false);
+      assert.ok($('error').textContent.includes(product));
+      assert.match($('error').textContent,/已修改，保留原位/);
+      assert.equal(commands().includes('maintenance_finish'),false);
+      assert.deepEqual(storage,before);
+      await click('retry');
+    }
+    assert.equal(commands().filter(c=>c==='maintenance_cleanup').length,2);
+""")
+
+
+def test_maintenance_finish_retry_does_not_repeat_cleanup():
+    run_maintenance_panel(r"""
+    finishFailure=true;
+    await click('full');
+    assert.equal($('choices').hidden,true);
+    assert.equal($('finish').hidden,false);
+    finishFailure=false;
+    await click('finish');
+    assert.deepEqual(commands(),['maintenance_inventory','maintenance_cleanup',
+      'maintenance_finish','maintenance_finish']);
 """)
 
 
@@ -383,8 +537,9 @@ def test_output_display_uses_the_directory_reported_by_the_backend():
     )[0]
     script = r"""
 const assert=require('node:assert/strict');
-const display={textContent:'',addEventListener(){}};
-const $=()=>display;
+const controls={};
+const $=id=>controls[id]??={textContent:'',addEventListener(){}};
+const display=$('savePathDisplay');
 const State={settings:{savePath:''}};
 const localStorage={getItem:()=>null};
 const requests=[];
@@ -394,11 +549,15 @@ const fetchWithTimeout=path=>{assert.equal(path,'/api/data-directory');return ne
   updateSavePathDisplay();
   assert.equal(display.textContent,'默认成品文件夹');
   const old=loadActualOutputDirectory(), current=loadActualOutputDirectory();
-  requests[1]({ok:true,json:async()=>({output:'D:\\选择的文件夹\\听墨成品'})});
+  requests[1]({ok:true,json:async()=>({fixed_root:true,root:'D:\\听墨\\Data',
+    models:'D:\\听墨\\Data\\models',output:'D:\\选择的文件夹\\听墨成品'})});
   await current;
-  requests[0]({ok:true,json:async()=>({output:'C:\\TingMo-data\\成品'})});
+  requests[0]({ok:true,json:async()=>({fixed_root:false,root:'C:\\TingMo-data',output:'C:\\TingMo-data\\成品'})});
   await old;
   assert.equal(display.textContent,'D:\\选择的文件夹\\听墨成品');
+  assert.equal($('prepareSavePath').textContent,'模型与组件将下载到：D:\\听墨\\Data\\models');
+  assert.equal($('prepareDataLocation').hidden,true);
+  assert.equal($('prepareDataLocation').onclick,null);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
     result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=15)

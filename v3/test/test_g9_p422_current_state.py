@@ -9,6 +9,7 @@ import pytest
 
 from backend import job_state, main
 from backend.worker_manager import WorkerManager
+from test import completed_test_job
 
 
 HTML_PATH = Path(__file__).parent.parent / "frontend" / "index.html"
@@ -356,10 +357,13 @@ def test_a8_每条当前run消息只推进顶层revision(monkeypatch, tmp_path):
 
 
 def test_a11_路径只影响两个安全布尔而不进入state(tmp_path):
-    _, job = _job(
-        tmp_path, status="done", output_ready=True, result_run_id="run-1"
-    )
+    folder, job = _job(tmp_path, config={"outputMode": "srt"})
+    _write_meta(folder, job)
+    meta = completed_test_job(folder, run_id=job["run_id"], document=Path(job["result_srt"]))
+    job.update(main._recover_completed_checkpoint(folder, meta))
     state = job_state.build_public_task_state(job)
+    assert state["status"] == "done" and state["percent"] == 100
+    assert state["result"]["delivery_status"] == "delivered"
     assert state["result"]["output_ready"] is True
     assert state["result"]["can_show_output_folder"] is True
     blob = json.dumps(state, ensure_ascii=False)
@@ -452,15 +456,17 @@ const classes=new Set(['show','job-retry-status']);
 const err={{innerHTML:'本轮待处理 1 · 仍失败 1',classList:{{
   add:(...xs)=>xs.forEach(x=>classes.add(x)),remove:(...xs)=>xs.forEach(x=>classes.delete(x))
 }}}};
-const els={{'fill-j':{{style:{{}},classList:{{remove:()=>{{}}}}}},'step-j':{{}},
+const els={{'fill-j':{{style:{{}},classList:{{remove:()=>{{}}}}}},'step-j':{{style:{{color:'var(--red)'}}}},
   'pct-j':{{}},'card-j':{{classList:{{add:()=>{{}},remove:()=>{{}}}}}},'result-j':null,'err-j':err}};
 const document={{getElementById:id=>els[id]||null}};
 function hideMilestones(){{}}
 {render_done}
-renderCardDone('j',{{output_ready:true,can_show_output_folder:false,failed_segments:[]}});
-console.log(JSON.stringify({{text:err.innerHTML,classes:[...classes]}}));
+renderCardDone('j',{{status:'done',progress:100,delivery_status:'delivered',
+  output_ready:true,can_show_output_folder:false,failed_segments:[]}});
+console.log(JSON.stringify({{text:err.innerHTML,classes:[...classes],color:els['step-j'].style.color,
+  percent:els['pct-j'].textContent}}));
 """)
-    assert result == {"text": "", "classes": []}
+    assert result == {"text": "", "classes": [], "color": "", "percent": "100%"}
 
 
 def test_a10_onopen标健康_onmessage更新时间_onclose立即查询():
@@ -513,7 +519,7 @@ function fetchTaskDetails(){{}}
 function checkAllDone(reason){{if(reason!=='partial')throw Error('部分完成应结算锁')}}
 {should_apply}
 {apply_state}
-const state={{revision:1,status:'partial',phase:'translate',percent:100,
+const state={{revision:1,status:'partial',phase:'translate',percent:null,
   progress:{{total:9,processed:9,succeeded:7,failed:2,remaining:0}},
   display_message:'部分字幕尚未完成',activity:null,run_id:'r1',
   actions:{{can_resume:false,can_retry:true,resume_action:'retry'}},

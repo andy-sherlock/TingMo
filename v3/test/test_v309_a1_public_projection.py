@@ -58,6 +58,9 @@ def _build_job(tmp_path, job_id="a1job", *, run_id="run-now", delivery=None,
     if extra_meta:
         meta.update(extra_meta)
     (job_dir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    if status == "done":
+        from test import completed_test_job
+        completed_test_job(job_dir, run_id=run_id, document=srt, folder=tmp_path / "saved")
     return job_dir, meta, srt
 
 

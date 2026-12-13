@@ -19,6 +19,8 @@ use std::os::unix::process::CommandExt;
 
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
+#[cfg(any(windows, test))]
+mod install_layout;
 #[cfg(windows)]
 mod maintenance;
 #[cfg(any(windows, test))]
@@ -36,25 +38,49 @@ const UPDATE_INSTANCE: &[u8; 11] = b"tingmo-updt";
 #[derive(Clone)]
 struct StartupLog {
     path: PathBuf,
+    #[cfg(not(any(windows, test)))]
     lock: Arc<Mutex<()>>,
+    #[cfg(any(windows, test))]
+    lock: Arc<Mutex<install_layout::LogState>>,
 }
 
 impl StartupLog {
     fn write(&self, data: &[u8]) -> io::Result<()> {
+        self.append(data, true)
+    }
+
+    fn append(&self, data: &[u8], _flush: bool) -> io::Result<()> {
+        #[cfg(not(any(windows, test)))]
         let _guard = self.lock.lock().expect("startup log mutex poisoned");
+        #[cfg(any(windows, test))]
+        let mut state = self.lock.lock().expect("startup log mutex poisoned");
+        #[cfg(any(windows, test))]
+        state.check(&self.path)?;
         if fs::metadata(&self.path).is_ok_and(|m| m.len() + data.len() as u64 > STARTUP_LOG_LIMIT) {
             let previous = self.path.with_extension("log.1");
+            #[cfg(any(windows, test))]
+            if !install_layout::owned_or_new(&previous) {
+                return Err(io::Error::other("已保留原有的同名备份"));
+            }
             match fs::remove_file(&previous) {
                 Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
                 _ => {}
             }
-            fs::rename(&self.path, previous)?;
+            fs::rename(&self.path, &previous)?;
+            #[cfg(any(windows, test))]
+            {
+                state.written(&previous, b"", true)?;
+                *state = install_layout::LogState::default();
+            }
         }
         OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.path)?
-            .write_all(data)
+            .write_all(data)?;
+        #[cfg(any(windows, test))]
+        state.written(&self.path, data, _flush)?;
+        Ok(())
     }
 
     fn event(&self, message: &str) {
@@ -75,7 +101,7 @@ impl StartupLog {
                 match stream.read(&mut buffer) {
                     Ok(0) => break,
                     Ok(len) => {
-                        if let Err(err) = log.write(&buffer[..len]) {
+                        if let Err(err) = log.append(&buffer[..len], false) {
                             eprintln!("无法写入启动日志 {}: {err}", log.path.display());
                         }
                     }
@@ -86,6 +112,8 @@ impl StartupLog {
                     }
                 }
             }
+            #[cfg(any(windows, test))]
+            let _ = log.write(b"");
         })
     }
 }
@@ -98,11 +126,26 @@ struct Instance {
 struct InstanceLease {
     _lock: File,
     address_file: PathBuf,
+    #[cfg(windows)]
+    address_handle: Mutex<Option<File>>,
 }
 
 impl InstanceLease {
     fn publish(&self, address: SocketAddr) -> io::Result<()> {
         // 这是重复启动时通知首个窗口的地址。HTTP 后台另外分配端口。
+        #[cfg(windows)]
+        if current_install_data().is_some() {
+            use std::os::windows::fs::OpenOptionsExt;
+            // 仅新建。系统在最后一个句柄关闭时清理，崩溃后也不用按文件名删除。
+            let mut handle = File::options()
+                .create_new(true)
+                .write(true)
+                .custom_flags(0x04000000)
+                .open(&self.address_file)?;
+            write!(handle, "{} {address}", std::process::id())?;
+            *self.address_handle.lock().expect("address mutex poisoned") = Some(handle);
+            return Ok(());
+        }
         fs::write(
             &self.address_file,
             format!("{} {address}", std::process::id()),
@@ -110,6 +153,14 @@ impl InstanceLease {
     }
 
     fn clear_address(&self) {
+        #[cfg(windows)]
+        if current_install_data().is_some() {
+            self.address_handle
+                .lock()
+                .expect("address mutex poisoned")
+                .take();
+            return;
+        }
         // 必须先删地址再放锁，否则可能删掉刚启动的下一实例写的地址。
         if let Err(err) = fs::remove_file(&self.address_file) {
             if err.kind() != io::ErrorKind::NotFound {
@@ -133,6 +184,10 @@ fn desktop_home() -> PathBuf {
 }
 
 fn desktop_data_dir(home: &Path) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(root) = current_install_data() {
+        return root;
+    }
     let legacy = home.join(".video-subber");
     if ["config.json", "data-paths.json", "projects"]
         .iter()
@@ -144,7 +199,18 @@ fn desktop_data_dir(home: &Path) -> PathBuf {
     }
 }
 
+#[cfg(windows)]
+fn current_install_data() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    install_layout::data_for_app(exe.parent()?).ok()
+}
+
 fn instance_dir() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(dir) = current_install_data().and_then(|p| p.parent().map(|root| root.join("App")))
+    {
+        return dir;
+    }
     let home = desktop_home();
     let legacy = home.join(".video-subber");
     // 老版本可能还在运行，沿用能和它互斥的锁文件。
@@ -156,6 +222,8 @@ fn instance_dir() -> PathBuf {
 }
 
 fn open_instance_lock(dir: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    install_layout::check_direct(&dir.join("desktop-instance.lock"))?;
     fs::create_dir_all(dir)?;
     OpenOptions::new()
         .read(true)
@@ -167,7 +235,12 @@ fn open_instance_lock(dir: &Path) -> io::Result<File> {
 
 #[cfg(windows)]
 fn wait_exclusive_instance(timeout: Duration) -> io::Result<File> {
-    let lock = open_instance_lock(&instance_dir())?;
+    wait_exclusive_instance_at(&instance_dir(), timeout)
+}
+
+#[cfg(windows)]
+fn wait_exclusive_instance_at(dir: &Path, timeout: Duration) -> io::Result<File> {
+    let lock = open_instance_lock(dir)?;
     let deadline = Instant::now() + timeout;
     loop {
         match lock.try_lock() {
@@ -196,6 +269,8 @@ fn claim_instance(dir: &Path, request_update: bool) -> io::Result<Option<Instanc
                 let lease = InstanceLease {
                     _lock: lock,
                     address_file,
+                    #[cfg(windows)]
+                    address_handle: Mutex::default(),
                 };
                 let listener = TcpListener::bind((LOOPBACK, 0))?;
                 lease.publish(listener.local_addr()?)?;
@@ -484,7 +559,12 @@ async fn desktop_backend_status(
 ) -> Result<(u16, String, String, String), String> {
     let process = state.process.lock().expect("backend mutex poisoned");
     let (port, token, failure) = process.status();
-    Ok((port, token, failure, state.log.path.to_string_lossy().into_owned()))
+    Ok((
+        port,
+        token,
+        failure,
+        state.log.path.to_string_lossy().into_owned(),
+    ))
 }
 
 #[tauri::command]
@@ -726,6 +806,8 @@ mod windows_picker {
 }
 
 fn prepare_backend(log: &StartupLog) -> io::Result<(u16, String)> {
+    #[cfg(windows)]
+    install_layout::check_direct(&log.path)?;
     fs::create_dir_all(log.path.parent().expect("启动日志目录"))?;
     log.write(b"")?;
     let port = TcpListener::bind((LOOPBACK, 0))?.local_addr()?.port();
@@ -737,6 +819,32 @@ fn project_root() -> PathBuf {
         .parent()
         .expect("src-tauri must live under v3")
         .to_path_buf()
+}
+
+#[cfg(any(windows, test))]
+fn configure_backend_storage(command: &mut Command, install: &Path) -> io::Result<()> {
+    install_layout::check_data(install)?;
+    let root = install_layout::data_for_app(install)?;
+    let temp = root.join("temp");
+    install_layout::directory(&temp)?;
+    for key in ["TMP", "TEMP", "TMPDIR"] {
+        command.env(key, &temp);
+    }
+    for (key, folder) in [
+        ("HF_HOME", "huggingface"),
+        ("HF_HUB_CACHE", "huggingface/hub"),
+        ("HUGGINGFACE_HUB_CACHE", "huggingface/hub"),
+        ("MODELSCOPE_CACHE", "modelscope"),
+        ("TORCH_HOME", "torch"),
+        ("XDG_CACHE_HOME", "cache"),
+        ("NUMBA_CACHE_DIR", "numba"),
+        ("CUDA_CACHE_PATH", "cuda"),
+    ] {
+        let path = temp.join(folder);
+        install_layout::check_direct(&path)?;
+        command.env(key, path);
+    }
+    Ok(())
 }
 
 fn spawn_backend(resource_dir: Option<&Path>, port: u16, token: &str) -> io::Result<BackendChild> {
@@ -752,6 +860,8 @@ fn spawn_backend(resource_dir: Option<&Path>, port: u16, token: &str) -> io::Res
         if let Ok(shell) = std::env::current_exe() {
             if let Some(install) = shell.parent() {
                 command.env("VSUB_INSTALL_DIR", install);
+                #[cfg(windows)]
+                configure_backend_storage(&mut command, install)?;
             }
         }
         let bin = dir.join("bin");
@@ -1129,6 +1239,10 @@ fn main() {
     let intent = {
         let args: Vec<_> = std::env::args_os().skip(1).collect();
         match args.first().and_then(|arg| arg.to_str()) {
+            Some("--tingmo-setup") => {
+                let ok = install_layout::run(&args[1..]).is_ok();
+                std::process::exit(if ok { 0 } else { 1 });
+            }
             Some("--tingmo-apply-update") => {
                 update::run_helper(&args[1..]);
                 return;
@@ -1144,6 +1258,11 @@ fn main() {
     };
     #[cfg(not(windows))]
     let intent = 0;
+    #[cfg(windows)]
+    if let Err(error) = update::check_desktop_installation() {
+        update::show_setup_message(&error);
+        return;
+    }
     let instance = match claim_instance(&instance_dir(), intent == INTENT_UPDATE) {
         Ok(Some(instance)) => instance,
         Ok(None) => return,
@@ -1176,9 +1295,15 @@ fn main() {
     let log_path = desktop_data_dir(&desktop_home())
         .join("logs")
         .join("backend-startup.log");
+    #[cfg(windows)]
+    let log_path = if install_layout::owned_or_new(&log_path) {
+        log_path
+    } else {
+        log_path.with_file_name(format!("backend-startup-{}.log", std::process::id()))
+    };
     let log = StartupLog {
         path: log_path,
-        lock: Arc::new(Mutex::new(())),
+        lock: Arc::new(Mutex::default()),
     };
     let state = BackendState {
         process: Arc::new(Mutex::new(BackendProcess::default())),
@@ -1424,6 +1549,8 @@ mod tests {
             InstanceLease {
                 _lock: lock,
                 address_file: address_file.clone(),
+                #[cfg(windows)]
+                address_handle: Mutex::default(),
             }
         };
         let lease = own();
@@ -1568,6 +1695,50 @@ mod tests {
     }
 
     #[test]
+    fn managed_startup_log_stream_and_rotation_only_record_appended_bytes() {
+        let dir = std::env::temp_dir().join(desktop_token().unwrap());
+        fs::create_dir_all(dir.join("Data/logs")).unwrap();
+        let log = StartupLog {
+            path: dir.join("Data/logs/backend-startup.log"),
+            lock: Arc::new(Mutex::default()),
+        };
+        let backup = log.path.with_extension("log.1");
+        log.write(b"header").unwrap();
+        log.capture(io::Cursor::new(vec![1; STARTUP_LOG_LIMIT as usize - 6]))
+            .join()
+            .unwrap();
+        assert!(install_layout::owned_or_new(&log.path));
+        log.write(b"next").unwrap();
+        assert!(install_layout::owned_or_new(&backup));
+        assert!(install_layout::owned_or_new(&log.path));
+        fs::write(&log.path, b"personal").unwrap();
+        assert!(log.write(b"unwanted").is_err());
+        assert_eq!(fs::read(&log.path).unwrap(), b"personal");
+        assert!(!install_layout::owned_or_new(&log.path));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn preserves_unknown_startup_log_and_its_backup() {
+        let dir = std::env::temp_dir().join(desktop_token().unwrap());
+        fs::create_dir_all(dir.join("Data/logs")).unwrap();
+        let log = StartupLog {
+            path: dir.join("Data/logs/backend-startup.log"),
+            lock: Arc::new(Mutex::default()),
+        };
+        let backup = log.path.with_extension("log.1");
+        fs::write(&backup, b"private backup").unwrap();
+        File::create(&log.path)
+            .unwrap()
+            .set_len(STARTUP_LOG_LIMIT)
+            .unwrap();
+        let _ = log.write(b"new");
+        assert!(fs::read(&backup).unwrap() == b"private backup");
+        assert_eq!(fs::metadata(&log.path).unwrap().len(), STARTUP_LOG_LIMIT);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn startup_log_preserves_output_and_limits_retention() {
         let dir = std::env::temp_dir().join(format!(
             "tingmo-startup-log-test-{}",
@@ -1576,7 +1747,7 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let log = StartupLog {
             path: dir.join("backend-startup.log"),
-            lock: Arc::new(Mutex::new(())),
+            lock: Arc::new(Mutex::default()),
         };
         let previous = log.path.with_extension("log.1");
         // 模拟上次启动已写满，以及更久以前的一份旧日志。

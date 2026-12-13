@@ -72,6 +72,8 @@ def find_versioned_cache(
 
 def cleanup_old_versions(cache_base: Path, keep: int = MAX_CACHE_VERSIONS) -> None:
     """Remove oldest version subdirectories when count > keep."""
+    from .. import runtime_paths
+    installed = runtime_paths.installed_data_dir()
     # A11: iterdir/stat/rmtree/rmdir 之前先确认 cache 根不是软链接。
     ensure_no_symlink(cache_base)
     if not cache_base.exists():
@@ -86,7 +88,16 @@ def cleanup_old_versions(cache_base: Path, keep: int = MAX_CACHE_VERSIONS) -> No
     while len(dirs) > keep:
         removed = dirs.pop(0)
         _log.info("清理旧缓存: %s (当前 %d 个, 保留 %d 个)", removed.name, len(dirs) + 1, keep)
-        shutil.rmtree(removed, ignore_errors=True)
+        if installed is None:
+            shutil.rmtree(removed, ignore_errors=True)
+        elif (cache_base.parent.parent == installed / "jobs" and cache_base.name == "cache"):
+            from ..uninstall_inventory import remove_owned_job_files
+            try:
+                remove_owned_job_files(removed)
+            except (OSError, ValueError):
+                _log.warning("旧缓存无法完整核对，保留未核实的文件。")
+    if installed is not None:
+        return
     if cache_base.exists():
         try:
             cache_base.rmdir()
@@ -108,17 +119,21 @@ class Checkpoint:
         ensure_no_symlink(self.path)
         if not self.path.exists():
             return "start"
+        from .. import runtime_paths
+        if runtime_paths.installed_data_dir() is not None and not runtime_paths.owned_data_file(self.path):
+            _log.warning("断点无法核实归属，保留原文件。")
+            return "start"
         try:
             with open(self.path, "r", encoding="utf-8") as f:
                 data = json.load(f)
         except Exception:
             _log.warning("断点文件损坏，重新开始")
-            self.path.unlink(missing_ok=True)
+            runtime_paths.remove_cache_file(self.path, self.input_file)
             return "start"
 
         if data.get("input_hash") != self.hash:
             _log.warning("文件已变更，重新开始")
-            self.path.unlink(missing_ok=True)
+            runtime_paths.remove_cache_file(self.path, self.input_file)
             return "start"
 
         return data.get("stage", "start")
@@ -165,6 +180,12 @@ class Checkpoint:
                     data["sentence_result"] = sentence_result
         # A11: write/replace 之前校验目标与所在目录。
         ensure_no_symlink(self.path, self.path.parent)
+        from .. import runtime_paths
+        if runtime_paths.installed_data_dir() is not None:
+            from .safe_archive import write_json_archive
+            if not write_json_archive(self.path, data, indent=2, raise_oserror=True):
+                raise OSError("无法安全写入任务断点，原文件已保留。")
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # 固定 .tmp 名字可被提前放软链接占位；mkstemp 独占创建且名字不可预测。
         fd, tmp_name = tempfile.mkstemp(
@@ -173,6 +194,8 @@ class Checkpoint:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
             os.replace(tmp_name, self.path)
         except BaseException:
             Path(tmp_name).unlink(missing_ok=True)

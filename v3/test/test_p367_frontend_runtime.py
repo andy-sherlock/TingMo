@@ -29,6 +29,9 @@ def _run_node(source):
     return json.loads(result.stdout)
 
 
+_CARD_PROGRESS = "\n".join(_function_source(name) for name in ("clearCardProgress", "updateMilestones"))
+
+
 def _startup_recovery_sources():
     return "\n".join([
         _function_source("fetchWithTimeout"),
@@ -360,7 +363,8 @@ def test_partial_ignore_and_prompt_ticket_are_cleared_after_rejected_accept():
 def test_partial_card_buttons_use_project_action_class():
     js = "\n".join([
         "function element(){const s=new Set();return{textContent:'',innerHTML:'',children:[],className:'',style:{},classList:{add:c=>s.add(c),remove:c=>s.delete(c),contains:c=>s.has(c)},appendChild(x){this.children.push(x)},removeAttribute(){}}}",
-        "const els={'step-j':element(),'err-j':element(),'card-j':element(),'fill-j':element(),'pct-j':element()};const $=id=>els[id];const document={createElement:()=>element()};const partialCopy=()=>({title:'x',body:'y'});const requestPartialAction=()=>Promise.resolve(true);const renderOutputFolder=()=>{};",
+        "const els={'step-j':element(),'err-j':element(),'card-j':element(),'fill-j':element(),'pct-j':element()};const $=id=>els[id];const document={createElement:()=>element()};const activeJobs={};const partialCopy=()=>({title:'x',body:'y'});const requestPartialAction=()=>Promise.resolve(true);const renderOutputFolder=()=>{};",
+        _CARD_PROGRESS,
         _function_source("renderPartialCard"),
         "renderPartialCard('j',{failed_count:2,retry_count:0,output_ready:false});console.log(JSON.stringify(els['err-j'].children.slice(1).map(x=>x.className)));",
     ])
@@ -380,6 +384,7 @@ def test_partial_card_and_modal_use_terminal_counts_and_clear_actions():
         "const storage=new Map();const localStorage={getItem:k=>storage.has(k)?storage.get(k):null,setItem:(k,v)=>storage.set(k,String(v)),removeItem:k=>storage.delete(k)};const activeJobs={j:{partialState:{retry_count:0,failed_count:2,output_ready:false}}};const partialCopy=()=>({title:'还差2句',body:'正文'});const requestPartialAction=()=>Promise.resolve(true);const isPartialIgnored=()=>false;const openPartialOptions=()=>{};",
         declarations,
         _function_source("renderOutputFolder"),
+        _CARD_PROGRESS,
         _function_source("renderPartialCard"),
         _function_source("enqueuePartialPrompt"),
         _function_source("openInfoModal"),
@@ -390,7 +395,7 @@ def test_partial_card_and_modal_use_terminal_counts_and_clear_actions():
     assert _run_node(js) == {
         "card": ["正文", "重试未翻译的句子", "保留未翻译字幕并生成文件"],
         "modal": ["重试未翻译的句子", "保留未翻译字幕并生成文件"],
-        "pct": "—",
+        "pct": "",
         "width": "0%",
         "stop": "关闭卡片",
     }
@@ -549,13 +554,15 @@ def test_interrupted_card_has_direct_one_click_resume_button():
         "function element(){return{style:{},textContent:'',children:[],classList:{add(){},remove(){}},appendChild(child){this.children.push(child)}}}",
         "const els={'step-j':element(),'fill-j':element(),'pct-j':element(),'err-j':element()};const $=id=>els[id];",
         "const document={createElement:()=>element()};",
+        "const activeJobs={};",
+        _CARD_PROGRESS,
         _function_source("renderInterruptedCard"),
         "renderInterruptedCard('j');console.log(JSON.stringify({step:els['step-j'].textContent,pct:els['pct-j'].textContent,width:els['fill-j'].style.width,buttons:els['err-j'].children.map(x=>x.textContent)}));",
     ])
 
     assert _run_node(js) == {
         "step": "任务已中断",
-        "pct": "—",
+        "pct": "",
         "width": "0%",
         "buttons": ["从上次保存的进度继续"],
     }
@@ -592,7 +599,7 @@ def test_transcription_card_ignores_durations_during_speech_recognition():
         "transcription_phase": "recognizing_speech", "completed_segments": 20,
         "audio_total_duration": 180, "audio_processed_duration": 60,
     })
-    assert state["display_message"] == "正在识别语音，请稍等"
+    assert state["display_message"] == "正在听写"
     assert state["percent"] == 17
     # P453：识别阶段不再显示段数（内部计数三种含义，贴成进度会假倒退）
     assert "已识别" not in (state["activity"] or "")
@@ -604,7 +611,8 @@ def test_transcription_card_shows_sound_analysis_without_segments_or_elapsed_tim
         "status": "running", "stage": "transcribe", "progress": 9,
         "transcription_phase": "analyzing_sound", "completed_segments": 7,
     })
-    assert state["display_message"] == "正在分辨说话声和其他声音"
+    assert state["display_message"] == "正在整理字幕"
+    assert state["percent"] is None
     # P453：同上，标签保留、数字去掉
     assert "已识别" not in (state["activity"] or "")
 
@@ -619,7 +627,7 @@ def test_retry_running_card_shows_real_round_counts_without_actions_or_percent()
 
     assert _run_node(js) == {
         "step": "正在重试未翻译的句子",
-        "pct": "—",
+        "pct": "",
         "width": "0%",
         "texts": ["还剩 2 句待处理，已处理的句子中有 1 句没翻译。"],
     }
@@ -642,6 +650,7 @@ def test_retry_finished_card_shows_remaining_sentences_and_direct_actions():
         "const activeJobs={j:{partialState:{}}};const els={'step-j':element(),'pct-j':element(),'fill-j':element(),'err-j':element(),'card-j':element(),'result-j':element()};const $=id=>els[id];const document={createElement:()=>element()};const renderOutputFolder=()=>{};const requestPartialAction=()=>{};",
         _function_source("partialReason"),
         _function_source("partialCopy"),
+        _CARD_PROGRESS,
         _function_source("renderPartialCard"),
         "renderPartialCard('j',{segment_count:10,success_count:8,failed_count:2,retry_initial_failed_count:5,retry_new_success_count:3,retry_status:'completed',primary_failure_kind:'timeout',output_ready:false});console.log(JSON.stringify({step:els['step-j'].textContent,texts:els['err-j'].children.map(x=>x.textContent)}))",
     ])
@@ -745,15 +754,18 @@ def test_structured_error_renders_red_terminal_without_reformatting_message():
         "let formatted=0;const formatJobErrorText=m=>{formatted+=1;return m+'。请查看日志或重新提交任务。'};const renderErrorActions=()=>{};const renderOutputFolder=()=>{};",
         _function_source("errorStageText"),
         _function_source("failMilestones"),
+        "const activeJobs={};",
+        _CARD_PROGRESS,
         _function_source("renderCardError"),
-        "renderCardError('j',{stage:'burn',failure_kind:'output_mux_failed',message:'字幕文件已生成，但视频封装失败。',result_srt:'x'});console.log(JSON.stringify({width:els['fill-j'].style.width,color:els['fill-j'].style.background,working:els['fill-j'].classList.contains('working'),pct:els['pct-j'].textContent,step:els['step-j'].textContent,terminal:els['card-j'].classList.contains('job-card-error-terminal'),message:els['err-j'].textContent,formatted,states:milestones.map(x=>({done:x.classList.contains('done'),failed:x.classList.contains('failed'),active:x.classList.contains('active')}))}));",
+        "els['pct-j'].textContent='99%';els['fill-j'].style.width='99%';els['fill-j'].classList.add('working');",
+        "renderCardError('j',{stage:'burn',failure_kind:'output_mux_failed',message:'字幕文件已生成，但视频封装失败。',result_srt:'x'});console.log(JSON.stringify({width:els['fill-j'].style.width,color:els['step-j'].style.color,working:els['fill-j'].classList.contains('working'),pct:els['pct-j'].textContent,step:els['step-j'].textContent,terminal:els['card-j'].classList.contains('job-card-error-terminal'),message:els['err-j'].textContent,formatted,states:milestones.map(x=>({done:x.classList.contains('done'),failed:x.classList.contains('failed'),active:x.classList.contains('active')}))}));",
     ])
 
     data = _run_node(js)
-    assert data["width"] == "100%"
+    assert data["width"] == "0%"
     assert data["color"] == "var(--red)"
     assert data["working"] is False
-    assert data["pct"] == "100%"
+    assert data["pct"] == ""
     assert data["step"] == "生成带字幕的视频失败"
     assert data["terminal"] is True
     assert data["message"] == "字幕文件已生成，但视频封装失败。"
@@ -768,6 +780,8 @@ def test_legacy_error_still_uses_existing_formatter():
         "const els={'fill-j':element(),'pct-j':element(),'step-j':element(),'card-j':element(),'err-j':element()};const $=id=>els[id];",
         "let formatted=0;const formatJobErrorText=m=>{formatted+=1;return m+'。请查看日志或重新提交任务。'};const renderErrorActions=()=>{};const renderOutputFolder=()=>{};const failMilestones=()=>{};",
         _function_source("errorStageText"),
+        "const activeJobs={};",
+        _CARD_PROGRESS,
         _function_source("renderCardError"),
         "renderCardError('j',{stage:'translate',message:'旧错误'});console.log(JSON.stringify({message:els['err-j'].textContent,formatted}));",
     ])

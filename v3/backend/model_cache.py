@@ -2,15 +2,24 @@
 import http.client
 import json
 import logging
-import os
-import tempfile
 import time
 import urllib.request
 from functools import lru_cache
 from pathlib import Path
 
+from . import runtime_paths
+from .core.safe_archive import write_json_archive
+
 FATIGUE_RATIO = 0.30
-CATALOG_PATH = Path.home() / ".video-subber" / "models_dev_catalog.json"
+CATALOG_PATH: Path | None = None
+
+
+def _catalog_path() -> Path:
+    root = runtime_paths.installed_data_dir()
+    folder = root / "temp" if root is not None else runtime_paths.legacy_data_root()
+    return CATALOG_PATH or folder / "models_dev_catalog.json"
+
+
 _PROVIDER_IDS = {
     "gpt": "openai", "claude": "anthropic", "gemini": "google",
     "deepseek": "deepseek", "glm": "zhipuai", "doubao": "volcengine",
@@ -62,15 +71,12 @@ def _model_record(model_id, model):
 
 
 def save_catalog(providers, *, path=None):
-    target = Path(path or CATALOG_PATH)
+    target = Path(path or _catalog_path())
+    guard = runtime_paths.private_write_guard(target)
     target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=target.parent, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"version": 1, "providers": providers}, f, ensure_ascii=False)
-        os.replace(tmp, target)
-    finally:
-        Path(tmp).unlink(missing_ok=True)
+    if not write_json_archive(target, {"version": 1, "providers": providers},
+                              before_replace=guard, raise_oserror=True):
+        raise OSError("无法保存公开型号资料。")
 
 
 @lru_cache(maxsize=4)
@@ -83,8 +89,9 @@ def _read_file(path, inode, modified):
 
 
 def load_catalog(*, path=None):
-    path = Path(path or CATALOG_PATH)
+    path = Path(path or _catalog_path())
     try:
+        runtime_paths.check_private_file(path)
         stat = path.stat()
         return _read_file(path, stat.st_ino, stat.st_mtime_ns)
     except (OSError, ValueError, UnicodeError):
@@ -94,7 +101,7 @@ def load_catalog(*, path=None):
 def refresh_catalog():
     """启动时更新公共型号资料，失败时保留上次写完整的目录。"""
     try:
-        if load_catalog() and time.time() - CATALOG_PATH.stat().st_mtime < 86400:
+        if load_catalog() and time.time() - _catalog_path().stat().st_mtime < 86400:
             return
         req = urllib.request.Request("https://models.dev/api.json", headers={"User-Agent": "TingMo"})
         with urllib.request.urlopen(req, timeout=12) as response:

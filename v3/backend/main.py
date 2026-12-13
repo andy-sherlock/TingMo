@@ -15,13 +15,14 @@ from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers
 
 from .env_check import check_all, health_summary_line, missing_checks
-from .global_logs import start_global_logging, stop_global_logging, user_log
+from .global_logs import ManagedLogHandler, append_job_line, log_target, start_global_logging, stop_global_logging, user_log
 from .ws_manager import ws_manager
-from . import job_state, license_client, model_cache
+from . import job_state, license_client, model_cache, runtime_paths
 from .worker_manager import worker_manager
 from .output_artifacts import (
     DOCUMENT_MODES, VIDEO_MODES, delivered_output_folder, document_format, is_valid_document_file,
-    recorded_export_video,
+    delivery_receipt, delivery_still_present, output_keys, recorded_export_video, save_error_detail, verified_delivery,
+    valid_export_rows, verified_export, verified_output_file,
 )
 from .runtime_paths import (
     LEGACY_OUTPUT, data_root, direct_path_stat, frontend_dir, is_link_or_reparse_point, legacy_data_root,
@@ -29,6 +30,7 @@ from .runtime_paths import (
     output_directory, previous_data_roots, pyproject_path, read_app_version, settings_root,
 )
 from .core.zh_script import is_chinese_language
+from .core.stage_timing import measure
 from .core.video_downloader import verify_safe_url as _verify_safe_url
 from .core.sound_map import (
     MAP_REASON_CODES as _SOUND_REFERENCE_REASON_CODES,
@@ -90,7 +92,7 @@ _RESTORE_EXCLUDED_FROM_META = frozenset({
     *_RESULT_FIELDS,
     "message", "activity", "display_message", "detail", "process_alive",
     "current_state", "engine_status", "transcription_phase", "substage",
-    "file_hash", "task_key", "last_progress",
+    "file_hash", "task_key", "last_progress", "_logged_status_error",
 })
 
 
@@ -105,6 +107,9 @@ def _restored_from_meta(meta: dict) -> dict:
         return {}
     restored = {key: value for key, value in meta.items()
                 if key not in _RESTORE_EXCLUDED_FROM_META}
+    # 最终状态写盘失败时，旧记录的空值不能抹掉本轮已经补写的日志标记。
+    if not meta.get("user_log_run_id") or meta["user_log_run_id"] != meta.get("run_id"):
+        restored.pop("user_log_run_id", None)
     # 恢复时缺失的动作也要覆盖内存中的旧值；accept 仍作为用户选择保留。
     for key in ("partial_resume_action", "resume_action"):
         restored[key] = meta.get(key)
@@ -135,6 +140,8 @@ def _empty_run_state() -> dict:
     return {
         **_empty_result_fields(),
         "delivery": None,
+        "delivery_status": "none", "can_show_output_folder": False,
+        "user_log_run_id": None,
         "output_in_products_folder": False,
         _SOUND_REFERENCE_FIELD: None,
     }
@@ -208,10 +215,10 @@ def _verified_result_fields(
     }
 
 
-# delivery 是 B3 时代父进程的私有交付记录。新模型下不再产生它，但旧任务的
-# meta.json 里可能残留，仍然剥掉：永远不进 REST / WebSocket / 前端。
+# delivery 仅供位置记录失败、子进程启动中断后的本机核验，不进公开响应。
 _PRIVATE_TASK_FIELDS = frozenset({
     "delivery",
+    "user_log_run_id", "_logged_status_error",
     "transcription_receipt",
     "source_text",
     "source_words",
@@ -255,9 +262,9 @@ def _public_result_projection(source, job_dir: Path | None) -> dict:
     "已完成但还没送到"的中间态，判据就是本轮自己的终态与成品归属。"""
     fields = _owned_result_fields(source, job_dir)
     status = source.get("status") if isinstance(source, dict) else None
-    return {**fields,
-            "can_show_output_folder": status in ("done", "partial")
-            and bool(fields["output_ready"])}
+    return {**fields, "can_show_output_folder": (
+        status in ("done", "partial") and bool(fields["output_ready"])
+        or status == "error" and source.get("can_show_output_folder") is True)}
 
 
 _DETAIL_CONFIG_FIELDS = frozenset({
@@ -345,8 +352,8 @@ def _public_job_details(source: dict) -> dict:
 def _public_job_response(job_id: str, source: dict,
                          job_dir: Path | None = None, *, include_output_directory=False) -> dict:
     """查询响应。state 与 WebSocket 同源，details 只在查询时返回。"""
-    if _is_pure_export(source) and source.get("partial_resume_action") != "accept":
-        source = {**source, "resume_action": "save"}
+    if job_dir and source.get("status") in {"error", "interrupted"}:
+        source = _checked_save_state(job_dir, source)
     details = _public_job_details(source)
     if include_output_directory and source.get("status") in {"running", "queued"}:
         config = source.get("config")
@@ -380,11 +387,15 @@ def _is_pure_export(meta: dict) -> bool:
     """判断是否已有可用于继续保存的成品材料。"""
     if not isinstance(meta, dict):
         return False
+    if meta.get("failure_kind") in ("invalid_export_material", "unconfirmed_output"):
+        return False
     if _actual_output_mode(meta) not in DOCUMENT_MODES:
         return job_state.has_video_save(meta)
     if meta.get("partial_resume_action") == "accept" or meta.get("resume_action") == "save":
         return True
     # 中文直出若在定稿前中断，仅有识别缓存；仍走通常的缓存继续入口。
+    if meta.get("failure_kind") in job_state.SAVE_FAILURE_KINDS:
+        return False  # 新错误必须由可信定稿显式授权，不能只靠一句提示。
     if is_chinese_language(meta.get("recognized_language")):
         return False
     interrupted_save = (meta.get("status") == "interrupted" and meta.get("partial_resume_action") != "retry"
@@ -398,6 +409,56 @@ def _is_pure_export(meta: dict) -> bool:
             and error.startswith(("保存成品到目标文件夹失败", "字幕成品已保存，本机项目档未能更新")))
     )
     return interrupted_save or failed_save
+
+
+_INVALID_MATERIAL_MESSAGE = "任务里的定稿缺失或内容与记录不一致。请先查看日志，确认定稿是否完整。"
+_UNCONFIRMED_MESSAGE = "处理已结束，但没有找到这次生成的成品。请先核对任务记录。"
+
+
+def _checked_save_state(job_dir: Path, source: dict) -> dict:
+    """启动续存、重启恢复、即时状态和公开查询使用相同的定稿检查。"""
+    from .core.safe_archive import LARGE_ARCHIVE_MAX_BYTES, read_json_archive
+    if source.get("failure_kind") in ("invalid_export_material", "unconfirmed_output"):
+        return dict(source, resume_action=None, partial_resume_action=None)
+    if not _is_pure_export(source):
+        return source
+    # 旧的「保留原文」在用户确认之后才首次制作文件，不属于定稿交付重试。
+    if source.get("partial_resume_action") == "accept" and source.get("resume_action") != "save":
+        return source
+    if not source.get("file_hash"):
+        meta = read_json_archive(job_dir / "meta.json")
+        if isinstance(meta, dict) and meta.get("run_id") == source.get("run_id"):
+            source = {**source, "file_hash": meta.get("file_hash")}
+    material = verified_export(job_dir, source)
+    if not material and not source.get("export_id") and source.get("resume_action") != "save":
+        # 旧任务的“保存中”字样不证明有完整译稿。只沿用能与快照逐句对应的缓存。
+        checkpoint = _matching_checkpoint(job_dir, source)
+        if checkpoint:
+            folder = checkpoint[0].parent
+            rows = read_json_archive(folder / "translated.json", max_bytes=LARGE_ARCHIVE_MAX_BYTES)
+            snapshot = read_json_archive(folder / ".snapshot.json", max_bytes=LARGE_ARCHIVE_MAX_BYTES)
+            if (valid_export_rows(rows) and isinstance(snapshot, dict)
+                    and snapshot.get("source_bindings") == [{"id": str(r["id"]), "text": r["text"]} for r in rows]
+                    and isinstance(snapshot.get("items"), dict)
+                    and all(job_state.is_valid_saved_translation(r["zh"])
+                            and snapshot["items"].get(str(r["id"])) == r["zh"].strip() for r in rows)):
+                return dict(source, resume_action="save")
+    if not material:
+        return dict(source, status="error", stage="validate", failure_kind="invalid_export_material",
+                    error=_INVALID_MATERIAL_MESSAGE, resume_action=None, partial_resume_action=None)
+    mode = material["actual_output_mode"]
+    checked = dict(source, resume_action="save", partial_resume_action=None,
+                   export_id=material["export_id"], actual_output_mode=mode)
+    if source.get("delivery_status") in ("delivered", "partial"):
+        files = verified_delivery(job_dir, source.get("run_id"), mode, material["results"],
+                                  fallback=source.get("delivery"), checked_video=material["checked_video"])
+        if files:
+            checked.update(_pending_delivery(files, mode, can_save=material["can_record"]))
+        else:
+            checked.update(failure_kind="product_delivery_failed", delivery_status="none",
+                           can_show_output_folder=False, output_ready=False, stage="copy",
+                           error="原位置的成品已移走或发生变化。定稿仍在，可继续保存，不会覆盖已有文件。")
+    return checked
 
 
 def _delivery_candidates(
@@ -587,16 +648,7 @@ async def startup():
     global _startup_status
     start_global_logging(settings_root() / "logs")
     _startup_status = ("checking", None)
-    from .config_manager import remember_windows_data_directory
-    remember_windows_data_directory()
     threading.Thread(target=model_cache.refresh_catalog, daemon=True).start()
-
-    # ── 清理旧版单日志残留 ──
-    for old_log in LOG_DIR.glob("job-*.log"):
-        try:
-            old_log.unlink()
-        except OSError:
-            pass
 
     # ── 1. Scan all historical jobs once → build GLOBAL_HASH_INDEX + JOB_ID_TO_HASH ──
     _scan_jobs_into_index()
@@ -606,10 +658,10 @@ async def startup():
     _log.info("Server Python: %s", sys.executable)
 
     # ── 4. 同步 .version 缓存文件（供外部工具读取）──
+    from .core.safe_archive import read_json_archive, write_json_archive
     version_file = legacy_data_root() / ".version"
-    try:
-        current = json.loads(version_file.read_text(encoding="utf-8")) if version_file.exists() else {}
-    except (json.JSONDecodeError, IOError):
+    current = read_json_archive(version_file, max_bytes=8192)
+    if not isinstance(current, dict):
         current = {}
 
     _detected = _detect_version()
@@ -620,7 +672,8 @@ async def startup():
             "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
             "last_compatible_version": current.get("version", "unknown"),
         }
-        version_file.write_text(json.dumps(version_data, ensure_ascii=False, indent=2), encoding="utf-8")
+        if not write_json_archive(version_file, version_data, indent=2):
+            _log.warning("版本缓存无法安全更新，原有文件已保留。")
 
     # ── 5. Cache auto-cleanup: delete intermediate files older than 30 days ──
     # Final outputs (output.srt, burned *.mp4) are never auto-deleted.
@@ -702,7 +755,10 @@ def _scan_jobs_into_index(roots=None) -> None:
                     continue
                 if _is_unfinished_download(meta) and not _link_download_recovery(job_dir, meta):
                     # 没有已完成画面、失败卡或原卡重试的首轮下载沿用原清理规则。
-                    shutil.rmtree(job_dir, ignore_errors=True)
+                    if runtime_paths.installed_data_dir() is not None:
+                        _remove_job_files(job_dir, job_dir)
+                    else:
+                        shutil.rmtree(job_dir, ignore_errors=True)
                     continue
                 jid = job_dir.name
                 moved = {
@@ -786,7 +842,7 @@ def _cleanup_old_cache():
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
             except Exception:
                 meta = {}
-            if meta.get("status") == "partial":
+            if meta.get("status") != "done":
                 continue
             # Walk cache subdirectories
             cache_root = job_dir / "cache"
@@ -800,7 +856,7 @@ def _cleanup_old_cache():
                         if f.name in _INTERMEDIATE or f.suffix == ".ass":
                             try:
                                 if now - f.stat().st_mtime > _CUTOFF:
-                                    f.unlink()
+                                    runtime_paths.remove_cache_file(f, meta.get("source_path"))
                             except OSError:
                                 pass
     except Exception:
@@ -1273,12 +1329,13 @@ def _update_hash_index(job_id: str, status: str, fields: dict | None = None):
 
 
 _META_TRANSIENT_FIELDS = frozenset({
+    "_logged_status_error",
     "current_state", "activity", "display_message", "message", "detail",
     "action_error",
     "engine_status", "transcription_phase", "substage", "completed_segments",
     "audio_total_duration", "audio_processed_duration", "duration_reliable",
     "audio_remaining_duration", "elapsed_seconds", "transcription_started_at",
-    "transcription_status", "progress",
+    "transcription_status", "progress", "whisper_attempt", "transcription_progress_revision", "process_alive",
 })
 
 
@@ -1291,6 +1348,11 @@ def _write_json_atomic(path: Path, payload: dict) -> None:
         config = payload.get("config")
         if isinstance(config, dict) and "apiKeys" in config:
             payload["config"] = {key: value for key, value in config.items() if key != "apiKeys"}
+    if runtime_paths.installed_data_dir() is not None:
+        from .core.safe_archive import write_json_archive
+        if not write_json_archive(path, payload, chmod=0o600, raise_oserror=True):
+            raise OSError("无法安全保存任务记录，原文件已保留。")
+        return
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     tmp.replace(path)
@@ -1309,10 +1371,13 @@ def _persist_job_status(
         return False
     try:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        if (status in _TERMINAL_STATUSES and fields and fields.get("run_id")
+                and fields["run_id"] != meta.get("run_id")):
+            return False
         meta["status"] = status
         if fields:
             meta.update(fields)
-        if status in ("queued", "running", "done"):
+        if status in ("queued", "running", "done", "partial"):
             meta.pop("error", None)
         if clear_partial_action:
             meta.pop("partial_resume_action", None)
@@ -1321,7 +1386,7 @@ def _persist_job_status(
             _update_hash_index(job_id, status)
         return True
     except Exception as exc:
-        _log.error("[worker:%s] 保存任务状态失败: %s", job_id, exc)
+        _log_status_error(job_id, (fields or {}).get("run_id"), exc)
         return False
 
 
@@ -1344,7 +1409,7 @@ def _has_valid_final_outputs(job_dir: Path, meta: dict) -> bool:
     return False
 
 
-def _matches_export_checkpoint(job_dir: Path, meta: dict, data: dict, input_hash: str) -> bool:
+def _matches_export_checkpoint(job_dir: Path, meta: dict, data: dict, input_hash: str, *, checked_video=None) -> bool:
     """纯保存完成凭据须与同一任务的成品和原始内容身份一致。"""
     from .core.checkpoint import is_safe_cache_path
     from .core.safe_archive import LARGE_ARCHIVE_MAX_BYTES, read_json_archive
@@ -1371,7 +1436,7 @@ def _matches_export_checkpoint(job_dir: Path, meta: dict, data: dict, input_hash
             or record.get("output_mode") != mode):
         return False
     if mode in VIDEO_MODES:
-        video = recorded_export_video(job_dir, record)
+        video = recorded_export_video(job_dir, record, checked_video=checked_video)
         if video is None or str(video) != data.get("result_video"):
             return False
     doc_mode = document_format(mode)
@@ -1393,7 +1458,7 @@ def _matches_export_checkpoint(job_dir: Path, meta: dict, data: dict, input_hash
         return False
 
 
-def _matching_checkpoint(job_dir: Path, meta: dict, *, stage: str | None = None):
+def _matching_checkpoint(job_dir: Path, meta: dict, *, stage: str | None = None, checked_video=None):
     config = meta.get("config")
     if not isinstance(config, dict):
         return None
@@ -1422,7 +1487,7 @@ def _matching_checkpoint(job_dir: Path, meta: dict, *, stage: str | None = None)
             # 断点文件里另存的 input_file 不再读（换了位置也能接着用已付费的缓存）。
             if data.get("stage") == "done" and "export_layout_notice" in data:
                 # 新纯保存凭据有自己的完整身份核验；失败不能回退成只看原片。
-                if not _matches_export_checkpoint(job_dir, meta, data, input_hash):
+                if not _matches_export_checkpoint(job_dir, meta, data, input_hash, checked_video=checked_video):
                     continue
             elif config.get("source_url"):
                 # 链接任务记录的是网址指纹，视频指纹要从下载好的那个文件算
@@ -1469,7 +1534,8 @@ def _recover_completed_checkpoint(job_dir: Path, meta: dict) -> dict | None:
     run_id = _authoritative_run_id(meta)
     if not run_id:
         return None
-    match = _matching_checkpoint(job_dir, meta, stage="done")
+    checked_video = {}
+    match = _matching_checkpoint(job_dir, meta, stage="done", checked_video=checked_video)
     if match is None:
         return None
     checkpoint_path, data = match
@@ -1501,17 +1567,24 @@ def _recover_completed_checkpoint(job_dir: Path, meta: dict) -> dict | None:
         if not result_video or not is_valid_media_file(Path(result_video), job_dir):
             return None
 
-    # A10: 不再读用户保存目录的副本做比较。那是无归属的存在性猜测，
-    # 会让任务目录里明明有本轮完成凭据的任务被误判成未完成。
-
     recovered = {
         "status": "done",
+        "actual_output_mode": output_mode,
         **_empty_result_fields(),
         doc_key: document,
         "result_video": result_video,
         "result_run_id": run_id,
         "output_ready": True,
     }
+    # 必须同时认领这一轮任务内的结果与实际落地的逐文件凭据。
+    files = verified_delivery(job_dir, run_id, output_mode, recovered, previous_roots=previous_data_roots(),
+                              checked_video=checked_video)
+    if set(files) != set(output_keys(output_mode)):
+        return None
+    folder = Path(files[output_mode]["path"]).parent
+    recovered.update(delivery_status="delivered", can_show_output_folder=True,
+                     output_in_products_folder=folder.name == "成品",
+                     failure_kind=None, error=None, resume_action=None, partial_resume_action=None)
     layout_notice = data.get("export_layout_notice")
     if isinstance(layout_notice, bool):
         recovered["export_layout_notice"] = layout_notice
@@ -1605,50 +1678,54 @@ def _recover_completed_checkpoint(job_dir: Path, meta: dict) -> dict | None:
 
 
 def _recover_interrupted_export(job_dir: Path, meta: dict) -> dict:
-    """进程退出时，找回同一轮已在任务目录中验证过的成品。"""
-    from .core.checkpoint import is_safe_cache_path
-    from .core.safe_archive import LARGE_ARCHIVE_MAX_BYTES, read_json_archive
-
+    """只从同一任务的有效定稿恢复，续存轮沿用原定稿编号。"""
     run_id = _authoritative_run_id(meta)
-    if not run_id or not re.fullmatch(r"[0-9a-f]{32}", run_id):
+    if not run_id:
         return {}
-    root = job_dir / ".exports"
-    folder = root / run_id
-    record_path = folder / "final.json"
-    if not is_safe_cache_path(job_dir, root, folder, record_path):
+    if meta.get("run_kind") not in ("save", "accept_partial"):
+        meta = {**meta, "export_id": run_id}
+    material = verified_export(job_dir, meta)
+    if not material:
         return {}
-    record = read_json_archive(record_path, max_bytes=LARGE_ARCHIVE_MAX_BYTES)
-    configured_mode = _actual_output_mode(meta)
-    mode = record.get("output_mode") if isinstance(record, dict) else None
-    if (not isinstance(record, dict) or record.get("version") != 1
-            or record.get("job_id") != job_dir.name or record.get("export_id") != run_id
-            or record.get("origin_run_id") != run_id
-            or mode not in (configured_mode, document_format(configured_mode))
-            or record.get("task_identity") != meta.get("file_hash")):
+    mode = material["actual_output_mode"]
+    record = material["record"]
+    if meta.get("run_kind") not in ("save", "accept_partial") and record.get("origin_run_id") != run_id:
         return {}
-    if mode in VIDEO_MODES:
-        from .output_artifacts import is_valid_media_file
-
-        video = recorded_export_video(job_dir, record)
-        if video is None or not is_valid_media_file(video, job_dir):
-            return {}
-    doc_mode = document_format(mode)
-    name, expected = record.get(f"{doc_mode}_name"), record.get(f"{doc_mode}_sha256")
-    if not isinstance(name, str) or Path(name).name != name or not isinstance(expected, str):
-        return {}
-    path = folder / name
-    if not is_safe_cache_path(path) or not is_valid_document_file(path, job_dir, doc_mode):
-        return {}
-    try:
-        if _hash_local_file(str(path)) != expected:
-            return {}
-    except OSError:
-        return {}
-    recovered = {"export_id": run_id, "resume_action": "save", "actual_output_mode": mode}
+    recovered = {"export_id": material["export_id"], "resume_action": "save", "actual_output_mode": mode}
     summary = job_state.translation_summary_snapshot(record.get("translation_summary"))
     if summary is not None:
         recovered[_TRANSLATION_SUMMARY_FIELD] = summary
+    files = verified_delivery(job_dir, run_id, mode, material["results"], fallback=meta.get("delivery"),
+                              checked_video=material["checked_video"])
+    if files:
+        recovered.update(_pending_delivery(files, mode, can_save=material["can_record"]))
     return recovered
+
+
+def _pending_delivery(files: dict, mode: str, *, can_save: bool) -> dict:
+    """磁盘已有文件，未满足全部完成条件。"""
+    complete = set(files) == set(output_keys(mode))
+    if complete:
+        message = "成品已保存，但任务记录未能更新。"
+        if can_save:
+            message += "可以补写任务记录，已保存的文件不会重复生成。"
+    else:
+        message = ("视频已保存，配套字幕还没保存成功。" if "mux" in files
+                   else "配套字幕已保存，视频还没保存成功。")
+        if can_save:
+            message += "继续时会核对已保存的文件，只补缺少的部分。"
+    if not can_save:
+        message += "请打开日志查看保存位置并核对定稿。"
+    return dict(status="error", error=message, stage="copy", actual_output_mode=mode,
+                failure_kind="project_record_save_failed" if complete else "partial_delivery_failed",
+                delivery_status="delivered" if complete else "partial", can_show_output_folder=True,
+                output_ready=False, resume_action="save" if can_save else None, partial_resume_action=None)
+
+
+def _unconfirmed_output() -> dict:
+    return dict(status="error", stage="validate", error=_UNCONFIRMED_MESSAGE,
+                failure_kind="unconfirmed_output", resume_action=None, partial_resume_action=None,
+                can_show_output_folder=False, delivery_status="none", **_empty_result_fields())
 
 
 def _reconcile_job_status_on_disk(job_dir: Path, meta: dict, *, require_persist=False) -> str:
@@ -1658,6 +1735,21 @@ def _reconcile_job_status_on_disk(job_dir: Path, meta: dict, *, require_persist=
     Writing back keeps disk meta.json consistent with the in-memory index, so a
     stalled job never reads back as 'running' on the next restart."""
     status = meta.get("status", "unknown")
+    if status == "done" or (status == "partial" and meta.get("output_ready")):
+        # 只有交付凭据、断点和实际文件一致，才能从旧记录恢复为成功。
+        completed = _recover_completed_checkpoint(job_dir, meta)
+        before = dict(meta)
+        meta.update(completed or _unconfirmed_output())
+        if meta != before:
+            meta["revision"] = int(meta.get("revision", 0) or 0) + 1
+            try:
+                _write_json_atomic(job_dir / "meta.json", meta)
+            except OSError as exc:
+                _log_status_error(job_dir.name, meta.get("run_id"), exc)
+                if require_persist:
+                    raise
+                meta.update(_unconfirmed_output())
+        return meta["status"]
     if status not in ("running", "queued"):
         if status in {"interrupted", "error"}:
             fields = _link_download_recovery(job_dir, meta)
@@ -1690,49 +1782,38 @@ def _reconcile_job_status_on_disk(job_dir: Path, meta: dict, *, require_persist=
     previous = dict(meta)
     # 铁律 6：只读面只判定状态，绝不搬运、删除或补交付。成品由 Worker 在宣告
     # 完成之前送达，所以这里没有"完成了但还没送到"需要补的情况。
-    if _has_valid_final_outputs(job_dir, meta):
-        recovered = {"status": "done", **_owned_result_fields(meta, job_dir)}
-        # 结果路径可能已先写入，而 Worker 的完成消息尚未到达；同轮完成凭据里
-        # 的提醒仍须恢复。仅当凭据与已认领成品是同一组路径时才使用它。
-        completed = _recover_completed_checkpoint(job_dir, meta)
-        if (completed and all(completed.get(key) == recovered.get(key)
-                              for key in ("result_srt", "result_video", "result_txt", "result_run_id"))):
-            for key in (_TRANSLATION_SUMMARY_FIELD, _SOUND_REFERENCE_FIELD, "export_layout_notice",
-                        "status", "segment_count", "success_count", "failed_count", "failed_keys",
-                        "failure_kind_counts", "primary_failure_kind", *_RETRY_COUNTER_FIELDS):
-                if key in completed:
-                    recovered[key] = completed[key]
-    else:
-        recovered = _recover_completed_checkpoint(job_dir, meta)
-    new_status = recovered["status"] if recovered else "interrupted"
-    if new_status == "interrupted":
-        meta.update(_link_download_recovery(job_dir, meta))
+    recovered = _recover_completed_checkpoint(job_dir, meta)
+    if recovered is None:
+        recovered = {"status": "interrupted", **_empty_result_fields()}
         export = _recover_interrupted_export(job_dir, meta)
         if export:
-            meta.update(export)
-            if meta.get("partial_resume_action") == "retry" or job_state.has_video_save(meta):
-                meta["partial_resume_action"] = None
-    elif new_status in {"done", "partial"}:
-        meta.update(partial_resume_action=None, resume_action=None)
+            recovered.update(export, partial_resume_action=None)
+        elif meta.get("resume_action") == "save" and meta.get("export_id"):
+            recovered.update(status="error", stage="validate", resume_action=None, partial_resume_action=None,
+                             failure_kind="invalid_export_material", error=_INVALID_MATERIAL_MESSAGE)
+        else:
+            recovered.update(_link_download_recovery(job_dir, meta))
+    new_status = recovered["status"]
     if new_status != status:
         meta["revision"] = int(meta.get("revision", 0) or 0) + 1
     # P388: 恢复不成立时，上一轮遗留的结果指针必须整组下架，不能留给下游当成品。
-    meta.update(recovered or {"status": new_status, **_empty_result_fields()})
+    meta.update(recovered)
     try:
         _write_json_atomic(job_dir / "meta.json", meta)
     except OSError as exc:
-        # 写盘失败时内存不得比磁盘更早宣布完成。
-        _log.error("[worker:%s] 恢复状态写盘失败: %s", job_dir.name, exc)
+        _log_status_error(job_dir.name, meta.get("run_id"), exc)
         meta.clear()
         meta.update(previous)
         meta.update({"status": "interrupted", **_empty_result_fields()})
+        if recovered.get("delivery_status") in {"delivered", "partial"}:
+            meta.update(_record_write_failure(job_dir, {**previous, **recovered}))
         if require_persist:
             raise
-        return "interrupted"
+        return meta["status"]
     return new_status
 
 
-def _refresh_stopped_job(job_id: str, job_dir: Path, *, require_persist=False):
+def _refresh_stopped_job(job_id: str, job_dir: Path, *, require_persist=False, check_completed=False):
     """用磁盘和同轮材料刷新已停止的任务；不搬运或交付用户文件。"""
     with _job_run_lock(job_id):
         if worker_manager.is_alive(job_id):
@@ -1742,6 +1823,8 @@ def _refresh_stopped_job(job_id: str, job_dir: Path, *, require_persist=False):
         except (OSError, ValueError):
             return None
         if not (meta.get("status") in {"running", "queued"}
+                or (check_completed and (meta.get("status") == "done"
+                                         or (meta.get("status") == "partial" and meta.get("output_ready"))))
                 or (meta.get("status") == "interrupted" and meta.get("partial_resume_action") == "retry")):
             return None
         status = _reconcile_job_status_on_disk(job_dir, meta, require_persist=require_persist)
@@ -1750,8 +1833,7 @@ def _refresh_stopped_job(job_id: str, job_dir: Path, *, require_persist=False):
         current = JOBS.get(job_id)
         if current is not None:
             current.update(restored, **result_fields, status=status, process_alive=False)
-            if status in {"done", "partial"}:
-                current["progress"] = 100
+            current["progress"] = 100 if status == "done" else None
         with _JOB_INDEX_LOCK:
             _update_hash_index(job_id, status, {**restored, **result_fields})
         return meta
@@ -1815,7 +1897,9 @@ def _is_recoverable_active_job(job_id: str, entry: dict) -> bool:
         # **等了半小时看到的话，不能刷一下就没了。**
         # 没有说明的普通失败仍然排除：留在列表里只是噪音。
         if (entry.get("failure_kind") == "no_key"
+                or entry.get("stage") in {"subtitle_check", "validate", "copy"}
                 or entry.get("partial_resume_action") == "accept" or _is_pure_export(entry)
+                or entry.get("failure_kind") in (*job_state.SAVE_FAILURE_KINDS, "invalid_export_material", "unconfirmed_output")
                 or isinstance(entry.get("transcription_shortfall"), dict)):
             return True
         return bool(owned["result_srt"] or owned["result_txt"])
@@ -1916,7 +2000,6 @@ def _hash_local_file(local_path: str) -> str:
 
 def _prepare_local_path_job(cfg: dict, local_path: str):
     import os as _os_module
-    import shutil as _shutil
 
     if not local_path or not _os_module.path.isfile(local_path):
         return JSONResponse(
@@ -1933,7 +2016,7 @@ def _prepare_local_path_job(cfg: dict, local_path: str):
     try:
         file_hash = _hash_local_file(local_path)
     except Exception:
-        _shutil.rmtree(job_dir, ignore_errors=True)
+        _discard_prepared_job(job_dir)
         return JSONResponse({"error": "读取本地文件失败，请检查文件是否可访问"}, status_code=500)
 
     return {
@@ -1971,8 +2054,6 @@ def _safe_upload_name(name) -> str:
 
 
 async def _prepare_upload_job(request: Request):
-    import shutil as _shutil
-
     form = await request.form()
     file = form.get("file")
     cfg = _normalize_job_config(form.get("config", "{}"))
@@ -1990,13 +2071,13 @@ async def _prepare_upload_job(request: Request):
     # 流式写入 + SHA256（8MB 分块，恒定内存）
     hasher = hashlib.sha256()
     try:
-        with open(video_path, "wb") as f:
+        with open(video_path, "xb") as f:
             while chunk := await file.read(8 * 1024 * 1024):
                 hasher.update(chunk)
                 f.write(chunk)
         file_hash = hasher.hexdigest()
     except Exception:
-        _shutil.rmtree(job_dir, ignore_errors=True)
+        _discard_prepared_job(job_dir)
         return JSONResponse({"error": "上传失败，请重试"}, status_code=500)
 
     return {
@@ -2130,11 +2211,21 @@ def _resume_cache_problem(job_dir: Path, meta: dict) -> str | None:
     return None
 
 
-def _discard_prepared_job(job_dir: Path | None, old_job_dir: Path) -> None:
+def _discard_prepared_job(job_dir: Path | None, old_job_dir: Path | None = None) -> None:
     import shutil as _shutil
 
-    if job_dir is not None and job_dir.resolve() != old_job_dir.resolve():
+    if job_dir is None or (old_job_dir is not None and job_dir.resolve() == old_job_dir.resolve()):
+        return
+    root = runtime_paths.installed_data_dir()
+    if root is None:
         _shutil.rmtree(job_dir, ignore_errors=True)
+    elif job_dir.parent == root / "jobs":
+        # 此时尚未产生任何登记过的任务文件，只撤销空目录。
+        try:
+            runtime_paths.check_installed_directory(job_dir)
+            job_dir.rmdir()
+        except OSError:
+            pass
 
 
 def _resume_problem(job_dir: Path):
@@ -2158,6 +2249,15 @@ def _resume_problem(job_dir: Path):
             from .core.video_downloader import legacy_download_picture, recorded_download_picture
             video = recorded_download_picture(job_dir, config["source_url"]) or legacy_download_picture(job_dir)
         return None, meta, config, video or ""
+    meta = _checked_save_state(job_dir, meta)
+    # 冻结定稿之前失败的中文任务仍可走原有缓存恢复，不能冒充纯保存。
+    can_resume_recognition = (
+        meta.get("failure_kind") == "product_delivery_failed" and not meta.get("export_id")
+        and is_chinese_language(meta.get("recognized_language")) and not meta.get("resume_action"))
+    if (meta.get("failure_kind") in ("invalid_export_material", "unconfirmed_output")
+            or (meta.get("failure_kind") in job_state.SAVE_FAILURE_KINDS
+                and meta.get("resume_action") != "save" and not can_resume_recognition)):
+        return _INVALID_MATERIAL_MESSAGE, meta, config, None
     if _is_pure_export(meta):
         source = meta.get("source_path")
         if not isinstance(source, str) or not source:
@@ -2243,6 +2343,10 @@ def _handle_existing_job(existing: dict, job_dir: Path | None, video_path, cfg: 
             if str(address) != old_meta.get("source_path"):
                 _set_source_path(old_jid, address)
             video_path = address
+    if status == "error" and existing.get("failure_kind") == "unconfirmed_output":
+        _discard_prepared_job(job_dir, old_job_dir)
+        source = _existing_job_source(existing, old_jid, old_job_dir)
+        return {"found": True, "job_id": old_jid, **_public_job_response(old_jid, source, old_job_dir)}
     if status in ("interrupted", "error"):
         problem = _resume_problem(old_job_dir)[0]
         if problem:
@@ -2262,20 +2366,20 @@ def _handle_existing_job(existing: dict, job_dir: Path | None, video_path, cfg: 
             "job_id": old_jid,
             **_public_job_response(old_jid, source, old_job_dir),
         }
-    if status == "done":
+    if status in ("done", "partial"):
         _discard_prepared_job(job_dir, old_job_dir)
+        # 重拖、重看、重开要修正同一份任务状态，避免只更新发给界面的一次响应。
+        meta = _refresh_stopped_job(old_jid, old_job_dir, check_completed=True)
         source = _existing_job_source(existing, old_jid, old_job_dir)
-        source.update({"status": "done", "config": existing["config"]})
+        if meta:
+            source.update(meta)
+        elif source.get("status") == "done":
+            source.update(_unconfirmed_output())
         return {
             "found": True,
             "job_id": old_jid,
             **_public_job_response(old_jid, source, old_job_dir),
         }
-    if status == "partial":
-        _discard_prepared_job(job_dir, old_job_dir)
-        source = _existing_job_source(existing, old_jid, old_job_dir)
-        source.update({"status": "partial", "config": existing.get("config", {})})
-        return {"found": True, "job_id": old_jid, **_public_job_response(old_jid, source, old_job_dir)}
     if status in ("queued", "running"):
         _discard_prepared_job(job_dir, old_job_dir)
         return {"found": True, "job_id": old_jid, "status": status,
@@ -2323,7 +2427,11 @@ def _round_fields(*, config: dict, run_id: str, run_kind: str, revision: int,
         "status": "running", "config": config,
         "run_id": run_id, "run_kind": run_kind, "revision": revision,
         "resume_action": None, "actual_output_mode": None, "failure_kind": None, "recognized_language": None,
-        "export_layout_notice": None,
+        "export_layout_notice": None, "partial_resume_action": None, "error": None,
+        "engine_status": None, "transcription_phase": None, "substage": None, "activity": None,
+        "progress": None, "process_alive": None, "whisper_attempt": None, "transcription_progress_revision": None,
+        "completed_segments": None, "audio_processed_duration": None, "audio_total_duration": None,
+        "audio_remaining_duration": None, "duration_reliable": None, "action_error": None,
         **_empty_run_state(), **(extra or {}),
     }
     if resume_action in {"retry", "accept"}:
@@ -2335,7 +2443,7 @@ def _export_quality_fields(meta: dict) -> dict:
     """纯保存仍是同一份定稿，保留已经确认的质量提醒。"""
     return {key: copy.deepcopy(meta[key]) for key in (
         "translation_summary", "transcription_shortfall", "sound_reference",
-        "subtitle_quality", "question_mark_count", "export_layout_notice",
+        "subtitle_quality", "question_mark_count", "export_layout_notice", "recognized_language",
     ) if key in meta}
 
 
@@ -2362,6 +2470,9 @@ def _start_existing_job(existing: dict, video_path, this_run: dict | None = None
         persisted_config = resume_meta.get("config")
         if not isinstance(persisted_config, dict):
             persisted_config = existing["config"]
+        resume_meta = _checked_save_state(job_dir, resume_meta)
+        if resume_meta.get("failure_kind") in ("invalid_export_material", "unconfirmed_output"):
+            return None
         retry_download = job_state.can_retry_link_download(resume_meta)
         export_only = not retry_download and _is_pure_export(resume_meta)
         if not export_only:
@@ -2379,6 +2490,8 @@ def _start_existing_job(existing: dict, video_path, this_run: dict | None = None
         persisted_config = (copy.deepcopy(persisted_config) if export_only
                             else _apply_this_run(persisted_config, this_run or {}))
         run_config = copy.deepcopy(persisted_config)
+        run_config.pop("_require_final_export", None)
+        run_config.pop("_resume_delivered_files", None)
         run_config.pop("_resume_export_delivery", None)
         old_action = resume_meta.get("partial_resume_action")
         clear_old_action = export_only and (old_action == "retry" or job_state.has_video_save(resume_meta))
@@ -2396,6 +2509,7 @@ def _start_existing_job(existing: dict, video_path, this_run: dict | None = None
 
         run_id = uuid.uuid4().hex
         export_id = resume_meta.get("export_id") or run_id if export_only else None
+        carried = None
         if export_only:
             run_config["_export_only"] = True
             run_config["_resume_export_delivery"] = True
@@ -2403,7 +2517,27 @@ def _start_existing_job(existing: dict, video_path, this_run: dict | None = None
             run_config["_export_source_run_id"] = resume_meta.get("run_id")
             run_config["_previous_export_id"] = resume_meta.get("export_source_id")
             run_config["_export_compare_previous"] = True
-            if this_run and "savePath" in this_run:
+            material = verified_export(job_dir, resume_meta) if resume_meta.get("export_id") else None
+            files = {}
+            if material:
+                run_config["_require_final_export"] = True
+                files = verified_delivery(job_dir, resume_meta.get("run_id"), material["actual_output_mode"],
+                                          material["results"], fallback=resume_meta.get("delivery"),
+                                          checked_video=material["checked_video"])
+            if files:
+                # 先把已核实的事实与新轮次一起落盘，子进程没启动也能找回。
+                # 新一轮没有创建这些文件。原始新建凭据只用于补登记未写成的归属。
+                folder = str(Path(next(iter(files.values()))["path"]).parent)
+                reused = {key: dict(item, created=False) for key, item in files.items()}
+                carried = dict(job_id=old_jid, run_id=run_id, output_mode=material["actual_output_mode"],
+                               folder=folder, files=reused)
+                prior = resume_meta.get("delivery")
+                if (isinstance(prior, dict) and prior.get("run_id") == resume_meta.get("run_id")
+                        and prior.get("job_id") == old_jid and prior.get("pending_owner")):
+                    carried["pending_owner"] = prior["pending_owner"]
+                run_config["_resume_delivered_files"] = reused
+                run_config["_export_target_dir"] = folder
+            elif this_run and "savePath" in this_run:
                 run_config["_export_target_dir"] = str(output_directory(this_run["savePath"]))
             elif resume_meta.get("export_save_path"):
                 run_config["_export_target_dir"] = resume_meta["export_save_path"]
@@ -2425,7 +2559,9 @@ def _start_existing_job(existing: dict, video_path, this_run: dict | None = None
             config=persisted_config, run_id=run_id, run_kind=run_kind,
             revision=next_revision, resume_action=resume_action,
             extra={"source_path": resume_meta.get("source_path"),
-                   **({"stage": "download", "download_error_detail": None} if retry_download else {}),
+                   "delivery": carried,
+                   "stage": "download" if retry_download else "copy" if export_only else "",
+                   "download_error_detail": None,
                    "export_save_path": run_config.get("_export_target_dir") if export_only else None,
                    "export_id": export_id,
                    "export_source_id": resume_meta.get("export_source_id") if export_only else None,
@@ -2440,8 +2576,12 @@ def _start_existing_job(existing: dict, video_path, this_run: dict | None = None
                       {"export_id": export_id} if export_only else {})},
         )
         next_job = {
-            "id": old_jid, "progress": 0, "stage": "", "message": "正在继续处理…",
-            "error": None, "last_progress": time.time(),
+            "id": old_jid,
+            "message": ("正在核对成品，补写任务记录" if resume_meta.get("delivery_status") == "delivered" else
+                        "正在核对已保存的视频" if resume_meta.get("delivery_status") == "partial" else
+                        "正在准备保存已有文稿" if _actual_output_mode(resume_meta) == "txt" else
+                        "正在准备保存已有成品") if export_only else "正在继续处理…",
+            "last_progress": time.time(),
             **round_fields,
         }
         if not _persist_job_status(old_jid, "running", round_fields):
@@ -2454,7 +2594,7 @@ def _start_existing_job(existing: dict, video_path, this_run: dict | None = None
                 old_jid, job_dir, str(video_path), run_config,
                 run_id=run_id, run_kind=run_kind,
             )
-        except Exception:
+        except Exception as exc:
             # A6: 启动失败不回滚到上一轮。start() 可能已经拉起进程，
             # 恢复旧 JOBS 会让孤儿 Worker 的消息被当成当前轮次接受；
             # 也绝不留下没有 run_id 的条目。收敛为 error + 空结果 +
@@ -2466,9 +2606,20 @@ def _start_existing_job(existing: dict, video_path, this_run: dict | None = None
                 **({"stage": "download", "failure_kind": resume_meta.get("failure_kind")}
                    if retry_download else {}),
             }
+            if carried:
+                failed_fields.update(_pending_delivery(carried["files"], carried["output_mode"],
+                                                       can_save=material["can_record"]))
+                failed_fields.pop("status")
+                failed_fields["delivery"] = carried
+            elif export_only and material:
+                failed_fields["error"] = "继续保存未能启动，定稿已保留。请稍后再点「继续保存成品」。"
+            if export_only:
+                _log_status_error(old_jid, run_id, exc, step="启动续存")
             _persist_job_status(old_jid, "error", failed_fields)
-            next_job.update(status="error", progress=100, message=None, **failed_fields)
-            existing["status"] = "error"
+            next_job.update(status="error", progress=None, message=None, **failed_fields)
+            existing.update(status="error", **failed_fields)
+            if export_only:
+                _ensure_error_user_log(old_jid)
             return {
                 "found": True,
                 "job_id": old_jid,
@@ -2514,7 +2665,7 @@ def _start_new_job(jid: str, job_dir: Path, video_path, cfg: dict, file_hash: st
         _log.exception("无法启动任务 %s", jid)
         fields = {"error": message, "revision": 1}
         _persist_job_status(jid, "error", fields)
-        JOBS[jid].update(status="error", progress=100, **fields)
+        JOBS[jid].update(status="error", progress=None, **fields)
         with _JOB_INDEX_LOCK:
             _update_hash_index(jid, "error", fields)
         return JSONResponse({"error": message}, status_code=500)
@@ -2592,12 +2743,13 @@ def resume_job(job_id: str, payload: dict | None = None):
             return JSONResponse({"error": "保存任务状态失败，请检查磁盘空间或文件权限后重试。"}, status_code=500)
         if pending_meta and pending_meta.get("status") in {"done", "partial"}:
             recovered_status = pending_meta["status"]
-            source = {**pending_meta, "id": job_id, "process_alive": False, "progress": 100}
+            source = {**pending_meta, "id": job_id, "process_alive": False, "progress": 100 if recovered_status == "done" else None}
             return _sanitize_task_payload({
                 "ok": True, "found": True, "job_id": job_id, "status": recovered_status,
                 **_public_job_response(job_id, source, job_dir),
             })
-        problem, meta, config, video_path = _resume_problem(job_dir)
+        with measure("resume.prepare"):
+            problem, meta, config, video_path = _resume_problem(job_dir)
         if meta and meta.get("status") in {"running", "queued"} and worker_manager.is_alive(job_id):
             return _sanitize_task_payload({"ok": True, "found": True, "job_id": job_id,
                                            "status": "running", "config": config})
@@ -2643,20 +2795,8 @@ def get_active_jobs():
                 source = j if j else entry
         if not _is_recoverable_active_job(jid, source):
             continue
-        public_source = {
-            "job_id": jid,
-            "status": source["status"],
-            "config": source.get("config", {}),
-            "progress": j.get("progress", 0) if j else 0,
-            "message": j.get("message", "") if j else entry.get("error", ""),
-            "stage": j.get("stage", "") if j else entry.get("stage", ""),
-            **{
-                key: source.get(key)
-                for key in _RESULT_FIELDS
-                if key in source
-            },
-            **_restored_from_meta(source),
-        }
+        # 内存中的阶段和进度与单任务查询共用同一份事实；只有从磁盘恢复才丢弃临时字段。
+        public_source = {**source, "job_id": jid}
         active.append(_public_job_response(jid, public_source, _validate_job_path(jid)))
     return _sanitize_task_payload({"jobs": active, "busy": _has_running_jobs()})
 
@@ -2698,9 +2838,12 @@ def _get_job_state(job_id: str, require_fresh: bool = False, *, include_output_d
         # status is still active, converge to interrupted (recoverable) and persist
         # to meta.json + hash index, so the frontend doesn't rely only on local
         # dead-poll detection.
-        if not alive and j.get("status") in ("running", "queued", "interrupted", "error"):
+        completed = j.get("status") == "done" or (j.get("status") == "partial" and j.get("output_ready"))
+        recheck = completed and (require_fresh or not delivery_still_present(
+            safe_dir, _authoritative_run_id(j), _actual_output_mode(j)))
+        if not alive and (recheck or j.get("status") in ("running", "queued", "interrupted", "error")):
             try:
-                _refresh_stopped_job(job_id, safe_dir, require_persist=require_fresh)
+                _refresh_stopped_job(job_id, safe_dir, require_persist=require_fresh, check_completed=recheck)
             except OSError:
                 return JSONResponse({"error": "保存任务状态失败，请检查磁盘空间或文件权限后重试。"}, status_code=500)
             j = JOBS.get(job_id)
@@ -2711,7 +2854,7 @@ def _get_job_state(job_id: str, require_fresh: bool = False, *, include_output_d
         return _public_job_response(job_id, j, safe_dir, include_output_directory=include_output_directory)
     if not j:
         try:
-            _refresh_stopped_job(job_id, safe_dir, require_persist=require_fresh)
+            refreshed = _refresh_stopped_job(job_id, safe_dir, require_persist=require_fresh, check_completed=True)
         except OSError:
             return JSONResponse({"error": "保存任务状态失败，请检查磁盘空间或文件权限后重试。"}, status_code=500)
         meta_path = safe_dir / "meta.json"
@@ -2721,13 +2864,16 @@ def _get_job_state(job_id: str, require_fresh: bool = False, *, include_output_d
                 # v2.05: priority to GLOBAL_HASH_INDEX (corrected at startup, e.g. "interrupted")
                 tk = JOB_ID_TO_HASH.get(job_id)
                 status = GLOBAL_HASH_INDEX[tk]["status"] if (tk and tk in GLOBAL_HASH_INDEX) else meta.get("status", "unknown")
+                if refreshed:
+                    meta.update(refreshed)
+                    status = meta["status"]
                 return _public_job_response(job_id, {
                     "id": job_id, "status": status,
                     # 投影的原料必须来自 meta：运行身份和上一轮结果，缺一项就会
                     # 被 _public_result_projection 判成"没有归属"。
                     "run_id": meta.get("run_id"),
                     **{key: meta.get(key) for key in _RESULT_FIELDS},
-                    "progress": 0, "stage": "", "message": "", "error": None,
+                    "progress": None, "stage": "", "message": "", "error": None,
                     "config": meta.get("config", {}),
                     "source_path": meta.get("source_path"),
                     "last_progress": 0,
@@ -2779,7 +2925,10 @@ def open_job_log(job_id: str, request: Request):
     if not resolved_log_dir.is_dir():
         return JSONResponse({"error": "当前任务还没有可打开的日志"}, status_code=404)
 
-    log_path = log_dir / "user.log"
+    try:
+        log_path = log_target(log_dir / "user.log")
+    except OSError:
+        return JSONResponse({"error": "无法确认当前任务日志的位置"}, status_code=404)
     if log_path.is_symlink() or not log_path.is_file():
         return JSONResponse({"error": "当前任务还没有可打开的日志"}, status_code=404)
     resolved_log_path = log_path.resolve()
@@ -2806,6 +2955,14 @@ def _saved_output_target(source: dict, fields: dict, job_dir: Path) -> Path | No
     config = source.get("config") if isinstance(source, dict) else None
     config = config if isinstance(config, dict) else {}
     mode = _actual_output_mode(source)
+    if source.get("status") == "error":
+        receipt = delivery_receipt(job_dir, _authoritative_run_id(source), mode,
+                                   fallback=source.get("delivery"))
+        if receipt:
+            folder = Path(receipt["folder"])
+            if any(verified_output_file(item, folder=folder) for item in receipt["files"].values()):
+                return folder
+        return None
     if mode == "txt":
         if not fields.get("result_txt"):
             return None
@@ -2894,7 +3051,7 @@ def reveal_job_output(job_id: str, request: Request):
         return JSONResponse({"error": "未找到该任务"}, status_code=404)
 
     source = JOBS.get(job_id)
-    if not isinstance(source, dict) or source.get("status") not in ("done", "partial"):
+    if not isinstance(source, dict) or source.get("status") not in ("done", "partial", "error"):
         try:
             source = json.loads((job_dir / "meta.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -2957,6 +3114,17 @@ def _remove_job_files(job_dir: Path, configured_entry: Path) -> None:
                 meta[key] = str(job_dir / path.relative_to(configured_entry))
     entries = list(job_dir.iterdir())
     preserve = undelivered_job_artifacts(job_dir, meta, entries, _job_roots())
+    root = runtime_paths.installed_data_dir()
+    if root is not None:
+        # 只删除该实例实际写入且未变化的任务文件。默认成品的凭据独立保存在 Data。
+        from .uninstall_inventory import remove_owned_job_files
+        if job_dir.parent != root / "jobs":
+            raise ValueError("任务不属于当前安装位置")
+        original = meta.get("source_path")
+        if isinstance(original, str) and original:
+            preserve.add(Path(original))
+        remove_owned_job_files(job_dir, keep=preserve)
+        return
     if not preserve:
         shutil.rmtree(job_dir)
         return
@@ -3175,6 +3343,7 @@ def partial_action(job_id: str, payload: dict):
                 config=authoritative_config, run_id=run_id, run_kind=run_kind,
                 revision=next_revision, resume_action=action,
                 extra={"file_hash": file_hash, "task_key": new_task_key,
+                       "stage": "translate" if action == "retry" else "copy",
                        "retry_count": retry_count,
                        "export_id": run_id if run_config.get("_export_only") else None,
                        "export_source_id": meta.get("export_id") if run_config.get("_export_only") else None,
@@ -3208,9 +3377,7 @@ def partial_action(job_id: str, payload: dict):
                 JOBS[job_id].pop("current_state", None)
                 JOBS[job_id].update(snapshot)
                 JOBS[job_id].update({
-                    "progress": 0,
-                    "stage": "translate",
-                    "message": "正在重试失败部分…" if action == "retry" else "正在生成字幕…",
+                    "message": "正在重试失败部分…" if action == "retry" else "正在准备保存成品",
                     **round_fields,
                 })
                 worker_manager.start(
@@ -3253,7 +3420,7 @@ def partial_action(job_id: str, payload: dict):
                 JOBS.setdefault(job_id, {"id": job_id})
                 JOBS[job_id].update({
                     "status": "error",
-                    "progress": 100,
+                    "progress": None,
                     "error": failure_message,
                     "partial_resume_action": action,
                     **_empty_run_state(),
@@ -3332,13 +3499,57 @@ def _sync_job_from_worker_message(job_id: str, message: dict):
         return job_state.build_public_task_state(j)
 
 
-def _mark_terminal_persist_error(j: dict) -> None:
-    j["status"] = "error"
-    j["progress"] = 100
-    j["error"] = "保存任务状态失败，请检查磁盘空间或文件权限后重试。"
-    j["revision"] = int(j.get("revision", 0) or 0) + 1
-    j["message"] = None
-    j["activity"] = None
+def _log_status_error(job_id, run_id, exc, *, step="保存最终任务状态"):
+    source = JOBS.get(job_id)
+    run_id = run_id or _authoritative_run_id(source)
+    line = f"run_id={run_id} 步骤={step} {save_error_detail(exc)}"
+    signature = hashlib.sha256(line.encode()).hexdigest()
+    if source is not None and source.get("_logged_status_error") == signature:
+        return
+    _log.error("[worker:%s] %s", job_id, line)
+    try:
+        folder = LOG_DIR / job_id
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / "debug.log"
+        # 同进程运行时，根日志可能已直接写入该任务的调试文件。
+        direct = any(isinstance(h, ManagedLogHandler) and h.stream is not None
+                     and Path(h.baseFilename).parent == folder for h in logging.getLogger().handlers)
+        if not direct and not path.is_symlink() and not folder.is_symlink():
+            append_job_line(path, f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}")
+        if source is not None:
+            source["_logged_status_error"] = signature
+    except OSError:
+        pass
+
+
+def _record_write_failure(job_dir: Path, source: dict) -> dict:
+    mode = _actual_output_mode(source)
+    from .core.safe_archive import read_json_archive
+    disk = read_json_archive(job_dir / "meta.json")
+    if isinstance(disk, dict) and disk.get("run_id") == source.get("run_id"):
+        source = {**disk, **source}
+    material = verified_export(job_dir, source)
+    files = verified_delivery(job_dir, source.get("run_id"), mode,
+                              material["results"] if material else source, fallback=source.get("delivery"),
+                              checked_video=material and material["checked_video"])
+    if files:
+        fields = _pending_delivery(files, mode, can_save=bool(material and material["can_record"]))
+        if material:
+            fields["export_id"] = material["export_id"]
+        return fields
+    return dict(status="error", error="保存任务状态失败，请检查磁盘空间或文件权限后重试。",
+                output_ready=False, can_show_output_folder=False, delivery_status="none")
+
+
+def _mark_terminal_persist_error(j: dict, job_id: str, fields=None) -> None:
+    job_dir = _job_entry(job_id)
+    if fields:
+        j.update(fields)
+    j.update(_record_write_failure(job_dir, j))
+    j.update(progress=None, revision=int(j.get("revision", 0) or 0) + 1,
+             message=None, activity=None, transcription_phase=None, engine_status=None)
+    if fields:
+        _ensure_error_user_log(job_id)
 
 
 _RUNNING_MESSAGE_TYPES = frozenset({
@@ -3348,7 +3559,7 @@ _RUNNING_MESSAGE_TYPES = frozenset({
 _RUNNING_MESSAGE_EXCLUDED = frozenset({
     "type", "percent", "detail",
     *_RESULT_FIELDS,
-    "delivery", "is_delivering", "can_show_output_folder",
+    "delivery", "delivery_status", "is_delivering", "can_show_output_folder",
 })
 
 _RUNNING_DURABLE_FIELDS = frozenset({
@@ -3364,11 +3575,13 @@ def _running_fields_from_message(message: dict) -> dict:
     """
     fields = {key: value for key, value in message.items()
               if key not in _RUNNING_MESSAGE_EXCLUDED}
-    if message.get("percent") is not None:
-        fields["progress"] = message.get("percent")
+    fields["progress"] = job_state.running_percent(
+        message.get("percent"), message.get("substage") or message.get("transcription_phase"))
+    fields["message"] = message.get("message")
     fields["activity"] = message.get("detail")
     fields["substage"] = message.get("substage")
     if message.get("type") == "engine_status":
+        fields.setdefault("stage", "translate")
         for _raw in ("engine_category", "phase", "failure_kind"):
             fields.pop(_raw, None)
         fields["engine_status"] = {
@@ -3376,12 +3589,24 @@ def _running_fields_from_message(message: dict) -> dict:
             "phase": message.get("phase"),
             "failure_kind": message.get("failure_kind"),
         }
+    else:
+        fields["engine_status"] = None
     if message.get("type") == "transcription_progress":
         fields.setdefault("stage", "transcribe")
-    elif message.get("type") == "progress":
+    else:
         fields["transcription_phase"] = None
-        fields["engine_status"] = None
     return fields
+
+
+def _step_for_recovery(fields):
+    """检查阶段沿用识别进度通道。保存步骤名，重开后无需靠百分比推测。"""
+    stage = fields.get("stage")
+    substage = fields.get("substage") or fields.get("transcription_phase")
+    if stage == "transcribe" and (
+            substage in ("organizing", "analyzing_sound", "completed", "checking_speech_timing", "checking_subtitles")
+            or (job_state.running_percent(fields.get("progress")) or 0) >= 33):
+        return "subtitle_check"
+    return stage
 
 _TERMINAL_MESSAGE_EXCLUDED = frozenset({
     "type", "status", "action_error", "percent", "detail", "message",
@@ -3407,6 +3632,8 @@ def _sync_current_job_message(job_id: str, j: dict, message: dict) -> None:
     revision = int(j.get("revision", 0) or 0) + 1
 
     if message_type in _RUNNING_MESSAGE_TYPES:
+        if j.get("status") in (*_TERMINAL_STATUSES, "interrupted", "cancelled"):
+            return
         fields = _running_fields_from_message(message)
         if message_type == "transcription_progress" and any(
             fields.get(key) != j.get(key)
@@ -3418,9 +3645,11 @@ def _sync_current_job_message(job_id: str, j: dict, message: dict) -> None:
             key: value for key, value in fields.items()
             if key in _RUNNING_DURABLE_FIELDS
         }
+        if "stage" in durable:
+            durable["stage"] = _step_for_recovery(fields)
         durable["revision"] = revision
         if not _persist_job_status(job_id, next_status, durable):
-            _mark_terminal_persist_error(j)
+            _mark_terminal_persist_error(j, job_id)
             return
         j.update(fields)
         j["status"] = next_status
@@ -3456,27 +3685,52 @@ def _sync_current_job_message(job_id: str, j: dict, message: dict) -> None:
         return
 
     fields = _terminal_fields_from_message(message)
+    job_dir = _validate_job_path(job_id)
+    run_id = _authoritative_run_id(j)
     fields.update(_verified_result_fields(
-        job_id, _authoritative_run_id(j), message,
-        output_ready=message_type == "done" or bool(message.get("output_ready")),
-        output_mode=_actual_output_mode(j),
+        job_id, run_id, message, output_ready=False, output_mode=_actual_output_mode({**j, **fields}),
     ))
-    if fields["output_ready"]:
-        job_dir = _validate_job_path(job_id)
-        receipt = delivered_output_folder(job_dir, _authoritative_run_id(j)) if job_dir else None
-        fields["output_in_products_folder"] = bool(receipt and receipt.name == "成品")
-    fields["revision"] = revision
+    fields.update(revision=revision, engine_status=None, transcription_phase=None,
+                  can_show_output_folder=False, delivery_status="none")
     if message_type == "error":
+        fields.setdefault("stage", _step_for_recovery(j))
         error_message = message.get("message")
-        error_message = error_message if isinstance(error_message, str) else "处理失败"
-        fields["error"] = error_message
-        if not fields.get("resume_action"):
-            fields["resume_action"] = None
-        if (message.get("resume_action") == "save"
-                and (j.get("partial_resume_action") == "retry" or job_state.has_video_save(message))):
+        fields["error"] = error_message if isinstance(error_message, str) else "处理失败"
+        fields.setdefault("resume_action", None)
+        if fields.get("resume_action") == "save" or fields.get("failure_kind") in (
+                *job_state.SAVE_FAILURE_KINDS, "invalid_export_material", "unconfirmed_output"):
             fields["partial_resume_action"] = None
-    elif message_type in {"done", "partial"}:
-        fields["resume_action"] = None
+            source = _checked_save_state(job_dir, {**j, **fields, "status": "error"})
+            for key in ("failure_kind", "resume_action", "error", "stage", "actual_output_mode", "export_id"):
+                if key in source:
+                    fields[key] = source[key]
+            mode = _actual_output_mode(source)
+            material = verified_export(job_dir, source) if source.get("resume_action") == "save" else None
+            files = verified_delivery(job_dir, run_id, mode, material["results"] if material else fields,
+                                      fallback=message.get("delivery") or j.get("delivery"),
+                                      checked_video=material and material["checked_video"])
+            if files:
+                fields.update(_pending_delivery(files, mode, can_save=bool(material and material["can_record"])))
+                fields.pop("status", None)
+    else:
+        fields.update(resume_action=None, failure_kind=None, error=None)
+        if message_type == "done" or message.get("output_ready"):
+            from .core.safe_archive import read_json_archive
+            disk = read_json_archive(job_dir / "meta.json") if job_dir else None
+            completed = None
+            if isinstance(disk, dict) and disk.get("run_id") == run_id:
+                completed = _recover_completed_checkpoint(job_dir, disk)
+            if (not completed or completed["status"] != message_type
+                    or any(completed.get(key) != fields.get(key) for key in
+                           ("result_srt", "result_txt", "result_video", "result_run_id"))):
+                message_type = "error"
+                fields.update(_unconfirmed_output())
+            else:
+                fields.update({k: completed[k] for k in (
+                    "output_ready", "delivery_status", "can_show_output_folder",
+                    "actual_output_mode", "output_in_products_folder")})
+                fields["delivery"] = None
+            fields.pop("status", None)
     if message_type == "partial" and isinstance(message.get("action_error"), str):
         fields["action_error"] = message["action_error"]
 
@@ -3484,14 +3738,14 @@ def _sync_current_job_message(job_id: str, j: dict, message: dict) -> None:
         job_id, message_type, fields,
         clear_partial_action=message_type in {"done", "partial"},
     ):
-        _mark_terminal_persist_error(j)
+        _mark_terminal_persist_error(j, job_id, fields)
         return
 
     j.update(fields)
     if message_type in {"done", "partial"}:
         j.pop("partial_resume_action", None)
     j["status"] = message_type
-    j["progress"] = 100
+    j["progress"] = 100 if message_type == "done" else None
     j["revision"] = revision
     j["message"] = None
     j["activity"] = None
@@ -3507,27 +3761,36 @@ def _sync_current_job_message(job_id: str, j: dict, message: dict) -> None:
 
 
 def _ensure_error_user_log(job_id: str) -> None:
-    """P384 终态兜底：error 终态确保 user.log 存在且至少有一句人话。
-
-    只在 error 终态调用（done/partial 不调用，保持"成功即静默"）。覆盖
-    run_id 缺失/锁失败等 worker 在建日志前就 sys.exit、user.log 从未创建的情况——
-    否则用户点"打开日志文件"会撞 404「当前任务还没有可打开的日志」。
-    已有内容（含 worker 写入的求助清单文案）一律不覆盖。
-    """
+    """同一轮只补一次；上一轮留下的用户提示不能挡住这一轮。"""
+    from .key_manager import scrub_logs
+    source = JOBS.get(job_id) or {}
+    run_id = source.get("run_id")
     log_dir = LOG_DIR / job_id
-    user_log = log_dir / "user.log"
+    path = log_dir / "user.log"
     try:
-        if user_log.is_file() and user_log.stat().st_size > 0:
+        if log_dir.is_symlink():
             return
         log_dir.mkdir(parents=True, exist_ok=True)
-        hint = "（技术细节在同目录的 debug.log 里）" if (log_dir / "debug.log").is_file() else ""
-        user_log.write_text(
-            f"处理失败了，我们没能识别出具体原因。请先重试一次；"
-            f"如果还是失败，把这个任务的日志发给我们{hint}。\n",
-            encoding="utf-8",
-        )
+        actual = log_target(path)
+        if actual.is_symlink():
+            return
+        if source.get("user_log_run_id") == run_id and actual.is_file() and actual.stat().st_size:
+            return
+        message = job_state.safe_public_text(source.get("error"), source)
+        message = message or "处理失败了。请先重试一次，如果仍然失败，请查看任务日志。"
+        if source.get("can_show_output_folder"):
+            receipt = delivery_receipt(_job_entry(job_id), run_id, _actual_output_mode(source),
+                                       fallback=source.get("delivery"))
+            if receipt:
+                paths = [str(p) for item in receipt["files"].values()
+                         if (p := verified_output_file(item, folder=Path(receipt["folder"])))]
+                if paths:
+                    message += " 保存位置为 " + "、".join(paths)
+        line = scrub_logs(" ".join(message.splitlines()))
+        append_job_line(path, f"{time.strftime('%H:%M:%S')} {line}")
+        source["user_log_run_id"] = run_id
     except OSError:
-        pass  # 兜底本身不能再抛错拖垮终态收敛
+        pass
 
 
 def _sync_job_from_worker_exit(
@@ -3561,6 +3824,8 @@ def _sync_job_from_worker_exit(
             return job_state.build_public_task_state(j)
 
         terminal = meta.get("status")
+        if terminal in {"done", "partial"} and j.get("status") != terminal:
+            terminal = _reconcile_job_status_on_disk(job_dir, meta)
         if terminal not in {"done", "partial", "error"}:
             # D-1 补修 B1：干活程序没留原因就停（关软件、被系统结束、自身崩溃），
             # 与启动扫描、按编号查状态走同一条规则：有成果判完成，否则记中断（可一键继续）。
@@ -3573,7 +3838,7 @@ def _sync_job_from_worker_exit(
                 disk_status = json.loads(meta_path.read_text(encoding="utf-8")).get("status")
             except Exception:
                 disk_status = None
-            if disk_status != terminal:
+            if disk_status != terminal and not meta.get("can_show_output_folder"):
                 # 写盘失败：内存不得比磁盘先宣布结果，照旧报出原因（磁盘满 / 无权限）。
                 terminal = "error"
                 meta["status"] = "error"
@@ -3589,8 +3854,7 @@ def _sync_job_from_worker_exit(
         j["process_alive"] = False
         if terminal == "error":
             _ensure_error_user_log(job_id)  # P384：错误终态确保 user.log 有一句人话
-        if terminal in {"done", "partial", "error"}:
-            j["progress"] = 100
+        j["progress"] = 100 if terminal == "done" and j.get("output_ready") else None
         with _JOB_INDEX_LOCK:
             _update_hash_index(job_id, terminal, _restored_from_meta(meta))
         return job_state.build_public_task_state(j)

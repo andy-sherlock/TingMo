@@ -8,6 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import threading
+import tempfile
 import time
 import unittest
 from unittest.mock import patch, MagicMock
@@ -134,13 +135,13 @@ class TestIndependentQwenASR(unittest.TestCase):
         ]
         mock_result.language = "English"
 
-        with patch("backend.core.qwen_asr_runner._load_qwen_model",
-                    return_value=mock_model):
-            with patch("backend.core.qwen_asr_runner._mlx_transcribe",
-                       return_value=mock_result):
-                with patch("backend.core.qwen_asr_runner._get_audio_duration",
-                           return_value=60.0):
-                    result = run_qwen_asr("/fake.wav", language="en")
+        with tempfile.TemporaryDirectory() as aligner, \
+             patch("backend.core.qwen_asr_runner._managed_aligner_path", return_value=aligner), \
+             patch("backend.core.qwen_asr_runner._load_qwen_model", return_value=mock_model), \
+             patch("backend.core.qwen_asr_runner._mlx_transcribe", return_value=mock_result) as recognize, \
+             patch("backend.core.qwen_asr_runner._get_audio_duration", return_value=60.0):
+            result = run_qwen_asr("/fake.wav", language="en")
+            self.assertEqual(recognize.call_args.kwargs["forced_aligner"], aligner)
 
         # P464：返回 QwenAsrOutcome（块 + 完整性状态），块列表在 .chunks 上。
         self.assertEqual(len(result.chunks), 1)

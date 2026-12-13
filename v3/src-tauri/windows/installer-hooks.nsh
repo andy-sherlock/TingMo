@@ -1,5 +1,6 @@
 ; Current-user installs use the initiating account to read the installed backend inventory.
 Var TingMoLease
+Var TingMoRemoval
 
 !macro TINGMO_TAKE_LEASE
   ; Hold an exclusive Windows file handle until setup stops touching the installation.
@@ -29,10 +30,7 @@ Var TingMoLease
 !macroend
 
 !macro TINGMO_BEGIN_INSTALL_WRITE
-  ClearErrors
-  FileOpen $0 "$INSTDIR\.tingmo-install-pending" a
-  !insertmacro TINGMO_CHECK_INSTALL_WRITE
-  FileClose $0
+  ; The layout helper has already created and verified the pending marker.
   SetOverwrite try
 !macroend
 
@@ -47,9 +45,9 @@ Var TingMoLease
 
 !macro TINGMO_UNINSTALL_PANEL
   ${If} $UpdateMode = 1
-    !insertmacro TINGMO_TAKE_LEASE
-    !insertmacro TINGMO_REQUIRE_CLOSED
-    SetSilent silent
+    ; Updates replace only the verified program files. Never bypass maintenance.
+    SetErrorLevel 1
+    Quit
   ${Else}
     ReadRegStr $1 HKCU "${UNINSTKEY}" "InstallLocation"
     ${If} $1 != "$\"$INSTDIR$\""
@@ -77,9 +75,12 @@ Var TingMoLease
       Quit
     ${EndIf}
     ${If} $0 <> 42
+    ${AndIf} $0 <> 44
+    ${AndIf} $0 <> 45
       SetErrorLevel 1
       Quit
     ${EndIf}
+    StrCpy $TingMoRemoval $0
     SetSilent silent
   ${EndIf}
 !macroend
@@ -104,12 +105,6 @@ Var TingMoLease
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
-  ${If} $UpdateMode <> 1
-    DeleteRegKey SHCTX "${MANUPRODUCTKEY}"
-    DeleteRegKey /ifempty SHCTX "${MANUKEY}"
-  ${EndIf}
-  Delete "$INSTDIR\.tingmo-install-pending"
+  ; The verified layout helper owns the final lock file and empty folder removal.
   !insertmacro TINGMO_RELEASE_LEASE
-  Delete "$INSTDIR\.tingmo-setup.lock"
-  RMDir "$INSTDIR"
 !macroend

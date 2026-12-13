@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from contextlib import contextmanager
 
 from backend.core.hardware_detector import probe_whisper_runtime, torch_cuda_available
+from backend.core.stage_timing import measure
 from backend.runtime_paths import subprocess_no_window_kwargs
 
 _log = logging.getLogger("whisper_runner")
@@ -317,12 +318,14 @@ def empty_cuda_cache() -> None:
 
 
 def _load_faster_model(model_path, device):
-    from faster_whisper import WhisperModel
-
-    memory = _cuda_memory_bytes(whisper_on_cuda=True) if device == "cuda" else None
+    with measure("whisper.prepare", device=device):
+        from faster_whisper import WhisperModel
+        memory = _cuda_memory_bytes(whisper_on_cuda=True) if device == "cuda" else None
     compute_type = "int8_float16" if memory is not None and memory <= 6 * _GIB else "auto"
     _log.info("Whisper 加载模型 (device=%s, compute_type=%s)", device, compute_type)
-    return WhisperModel(model_path, device=device, compute_type=compute_type)
+    # CTranslate2 在一次构造中读取权重、构建模型并放到目标设备。
+    with measure("whisper.read_build_place", device=device):
+        return WhisperModel(model_path, device=device, compute_type=compute_type)
 
 
 def _faster_probe(model, audio_path, language=None):
@@ -357,8 +360,11 @@ class _FasterLanguageProber:
         self._model = None
 
     def __enter__(self):
-        self._model_path = resolve_whisper_model_path(self._model_size)
-        self._device = faster_whisper_device()
+        self._calls = 0
+        with measure("whisper.resolve"):
+            self._model_path = resolve_whisper_model_path(self._model_size)
+        with measure("whisper.device_check"):
+            self._device = faster_whisper_device()
         try:
             self._model = _load_faster_model(self._model_path, self._device)
         except Exception as exc:
@@ -370,30 +376,39 @@ class _FasterLanguageProber:
         return self
 
     def _switch_to_cpu(self):
-        self._model = None
-        if self._device == "cuda":
-            release_model()
+        self._release()
         self._device = "cpu"
+        self._calls = 0
         self._model = _load_faster_model(self._model_path, self._device)
 
+    def _release(self):
+        with measure("whisper.probe_release", device=self._device):
+            self._model = None
+            if self._device == "cuda":
+                release_model()
+
     def __exit__(self, *exc):
-        self._model = None
-        if self._device == "cuda":
-            release_model()
+        self._release()
         return False
+
+    def _probe(self, audio_path, language):
+        self._calls += 1
+        with measure("whisper.probe", device=self._device, call=self._calls):
+            return _faster_probe(self._model, audio_path, language)
 
     def probe(self, audio_path, language=None):
         try:
-            return _faster_probe(self._model, audio_path, language)
+            return self._probe(audio_path, language)
         except Exception as exc:
             if self._device == "cpu":
                 raise
             _whisper_cuda_failed("语言推理", exc)
         self._switch_to_cpu()
-        return _faster_probe(self._model, audio_path, language)
+        return self._probe(audio_path, language)
 
     def __call__(self, audio_path, start_s, probe_seconds):
-        clip = _create_language_probe_clip(audio_path, probe_seconds, start_s=start_s)
+        with measure("whisper.cut"):
+            clip = _create_language_probe_clip(audio_path, probe_seconds, start_s=start_s)
         try:
             info = self.probe(clip)
             if not info.language:
@@ -541,7 +556,7 @@ def transcribe_with_mlx_whisper(
     model_size: str,
     language: str | None,
     vad_threshold: float = 0.0,
-    *, precise: bool = False,
+    *, precise: bool = False, progress_callback=None,
 ) -> tuple[list[WhisperSegment], WhisperInfo]:
     """Run mlx-whisper and return the same shape the app expects."""
     with _whisper_phase(precise, "识别模型加载失败"):
@@ -556,6 +571,8 @@ def transcribe_with_mlx_whisper(
             _log.warning("mlx-whisper 不支持当前 faster-whisper VAD 参数，已忽略 vad_threshold=%.2f", vad_threshold)
 
         model_path = resolve_whisper_model_path(model_size)
+    if progress_callback:
+        progress_callback({"phase": "recognizing_speech", "whisper_attempt": 1})
     result = mlx_whisper.transcribe(
         audio_path,
         path_or_hf_repo=model_path,
@@ -623,20 +640,26 @@ def transcribe_with_faster_whisper(
             model = _load_faster_model(model_path, device)
         segments = []
         with _whisper_phase(precise, "在全片识别过程中中断", segments):
-            segments_iter, raw_info = model.transcribe(
-                audio_path, beam_size=5, language=language,
-                condition_on_previous_text=True, log_prob_threshold=-1.0,
-                word_timestamps=True, **vad_kwargs)
-            info = _faster_info(raw_info)
-            processed = 0.0
-            for seg in segments_iter:
-                segments.append(_normalize_segment(seg))
-                if progress_callback:
-                    processed = max(processed, segments[-1].end)
-                    progress_callback({
-                        "whisper_attempt": attempt, "completed_segments": len(segments),
-                        "processed_duration": processed, "audio_duration": info.duration,
-                    })
+            if progress_callback:
+                progress_callback({"phase": "recognizing_speech", "whisper_attempt": attempt})
+            # 第一次解码可能在迭代中才发生。保持原迭代顺序，首段到达或迭代结束即停表。
+            with measure("whisper.first_result", device=device, call=1) as first_ready:
+                segments_iter, raw_info = model.transcribe(
+                    audio_path, beam_size=5, language=language,
+                    condition_on_previous_text=True, log_prob_threshold=-1.0,
+                    word_timestamps=True, **vad_kwargs)
+                info = _faster_info(raw_info)
+                processed = 0.0
+                for seg in segments_iter:
+                    if not segments:
+                        first_ready()
+                    segments.append(_normalize_segment(seg))
+                    if progress_callback:
+                        processed = max(processed, segments[-1].end)
+                        progress_callback({
+                            "whisper_attempt": attempt, "completed_segments": len(segments),
+                            "processed_duration": processed, "audio_duration": info.duration,
+                        })
         return segments, info
 
     if faster_whisper_device() == "cuda":
@@ -648,7 +671,7 @@ def transcribe_with_faster_whisper(
             release_model()
         # 离开异常处理后再重跑，失败的迭代器、模型和已产出的字幕一起释放。
         if progress_callback:
-            progress_callback({"whisper_attempt": 2, "completed_segments": 0,
+            progress_callback({"phase": "preparing_recognition", "whisper_attempt": 2, "completed_segments": 0,
                                "processed_duration": 0.0, "audio_duration": 0.0})
         return run("cpu", 2)
     return run("cpu", 1)
@@ -799,6 +822,7 @@ def detect_language_with_whisper(
     return detect_language_with_faster_whisper(audio_path, model_size, language)
 
 
+@measure("whisper.release_cache")
 def release_model():
     """MLX 清掉缓存引用。faster-whisper 在调用处放掉模型后再清显存。"""
     backend = choose_whisper_backend()
@@ -824,8 +848,8 @@ def transcribe_whisper(
 ) -> tuple[list[WhisperSegment], WhisperInfo]:
     backend = choose_whisper_backend()
     options = {"precise": True} if precise else {}
-    if backend == "mlx":
-        return transcribe_with_mlx_whisper(audio_path, model_size, language, vad_threshold, **options)
     if progress_callback:
         options["progress_callback"] = progress_callback
+    if backend == "mlx":
+        return transcribe_with_mlx_whisper(audio_path, model_size, language, vad_threshold, **options)
     return transcribe_with_faster_whisper(audio_path, model_size, language, vad_threshold, **options)

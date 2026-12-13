@@ -1,6 +1,7 @@
 """从独立的临时用户目录检查已打包的命令行入口、HTTP 服务和随包资源。"""
 
 import argparse
+import hashlib
 import http.client
 import json
 import os
@@ -12,10 +13,15 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from backend import runtime_paths
 from backend.core.hardware_detector import WHISPER_CUDA_DIR, WHISPER_CUDA_DLLS
+from backend.core.safe_archive import write_json_archive
+from backend.core.sound_map import canonical_json_bytes
+from backend.core.whisper_runner import LanguageSample, choose_whisper_backend, resolve_language_decision
 from backend.runtime_paths import subprocess_no_window_kwargs
 
 
@@ -39,16 +45,54 @@ def check_uninstall_inventory(backend, install, env):
         raise RuntimeError(f"包内后端读取卸载清单失败（退出码 {result.returncode}）")
     try:
         data = json.loads(result.stdout.decode("utf-8"))
-        if not isinstance(data, dict) or type(data.get("schema_version")) is not int or data["schema_version"] != 1:
+        if not isinstance(data, dict) or type(data.get("schema_version")) is not int or data["schema_version"] != 2:
             raise ValueError("清单版本无效")
-        if data["current_output"] is not None and not Path(data["current_output"]).is_absolute():
-            raise ValueError("当前成品位置必须是绝对路径")
-        for key in ("output_dirs", "protected_cache_paths", "unresolved", "cleanup_targets"):
-            if not isinstance(data[key], list):
-                raise ValueError(f"{key} 必须是列表")
+        # 仅创建了空 App。没有同级 Data 时，读取清单不能创建资料或授权清理。
+        root = install.parent / "Data"
+        if (root.exists() or data["data_root"] != str(root) or data["ready"] is not False
+                or data["snapshot"] != "" or data["cleanup_targets"] != []):
+            raise ValueError("没有安装资料时必须保持只读")
+        unresolved = data["unresolved"]
+        if (not isinstance(unresolved, list) or len(unresolved) != 1
+                or unresolved[0]["path"] != str(root)
+                or not isinstance(unresolved[0]["reason"], str) or not unresolved[0]["reason"].strip()):
+            raise ValueError("缺少对资料目录的说明")
     except (KeyError, TypeError, ValueError) as exc:
         raise RuntimeError("包内后端未输出有效的卸载清单") from exc
     print("包内后端卸载清单入口及当前用户上下文检查通过。", flush=True)
+
+
+def _create_private_data(home, env):
+    """仅在本轮验包的新目录中，按安装器 private_folders 的规则创建 Data。"""
+    install = home / "听墨 测试安装" / "App"
+    if Path(env["HOME"]) != home or Path(env["VSUB_INSTALL_DIR"]) != install:
+        raise RuntimeError("验包目录不匹配")
+    runtime_paths.direct_path_stat(install)
+    data = install.parent / "Data"
+    try:
+        data.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        raise RuntimeError("验包前已存在资料目录")
+    script = """
+$ErrorActionPreference='Stop'
+$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$acl=New-Object System.Security.AccessControl.DirectorySecurity
+$acl.SetSecurityDescriptorSddlForm(('O:{0}D:P(A;OICI;FA;;;{0})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)' -f $sid))
+[void][IO.Directory]::CreateDirectory($env:TINGMO_SETUP_DATA,$acl)
+"""
+    shell = Path(env["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    result = subprocess.run(
+        [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+        cwd=home, env=dict(env, TINGMO_SETUP_DATA=str(data)), capture_output=True, timeout=30,
+        **subprocess_no_window_kwargs(),
+    )
+    if result.returncode:
+        raise RuntimeError(f"验包创建私有资料目录失败（退出码 {result.returncode}）")
+    runtime_paths.direct_path_stat(data)
+    if not data.is_dir() or not runtime_paths.windows_path_is_private(data):
+        raise RuntimeError("无法确认验包资料目录仅供当前账户使用")
 
 
 def _start_isolated_popen(command, **kwargs):
@@ -149,6 +193,188 @@ def check_sound_map(backend, resources, home, env):
     except (OSError, KeyError, TypeError, ValueError) as exc:
         raise RuntimeError("包内声音地图未返回有效的结果") from exc
     print(f"包内声音地图检查通过，共 {samples} 个采样。", flush=True)
+    return media
+
+
+_DOCUMENT_TEXT = "听墨保存检查。"
+
+
+def _synthetic_transcript(cache_key):
+    """验包机没有模型。只预置一份识别记录，定稿、成品和完成记录均由包内程序生成。"""
+    engine = choose_whisper_backend()
+    decision = resolve_language_decision(
+        [LanguageSample(0., "zh", {"zh": 1.})], expected_count=1, backend=engine)
+    word = {"text": _DOCUMENT_TEXT, "start": 0., "end": .4}
+    segments = [dict(word, id=0, words=[word], uncertain=False, sensevoice_tag=None, whisper_text=None)]
+    source = dict(routed_primary="qwen", actual_primary="qwen", word_source="qwen_word_timestamps",
+                  source_text=_DOCUMENT_TEXT, source_words=[word])
+    # 独立 Python 环境不能导入整套 worker 依赖。离线测试会用真实读取器验证这份夹具。
+    request = dict(audio_identity=cache_key, model="large-v2", transcription_tier="standard",
+                   skip_vad=True, vad_threshold=0., backend=engine,
+                   sampling_strategy_version=1, contract_version=3)
+    receipt = dict(
+        **source, source_fingerprint=hashlib.sha256(canonical_json_bytes(source)).hexdigest(),
+        segments_fingerprint=hashlib.sha256(canonical_json_bytes(segments)).hexdigest(),
+        reference_text="", reference_usable=False, language_decision=decision.as_payload(),
+        engine_received_language={"qwen": "zh"}, engines_in_text_chain=["qwen"],
+        artifact_language_check="ok", observation_evidence={},
+        transcription_request_fingerprint=hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest(),
+    )
+    return dict(version=2, segments=segments, receipt=receipt)
+
+
+def _run_document_worker(backend, env, job, meta, config):
+    config_path = job / "config.json"
+    install = Path(env["VSUB_INSTALL_DIR"])
+    data = install.parent / "Data"
+    if (install.name != "App" or not install.parent.is_relative_to(Path(env["HOME"]))
+            or job.parent != data / "jobs"):
+        raise RuntimeError("文稿任务不在验包资料目录中")
+    runtime_paths.direct_path_stat(job)
+    # 验包直接启动 worker，宿主只在模拟父进程写任务时指向本轮安装位置。
+    previous = os.environ.get("VSUB_INSTALL_DIR")
+    try:
+        os.environ["VSUB_INSTALL_DIR"] = str(install)
+        installed = runtime_paths.installed_data_dir()
+        if (os.name == "nt" or installed is not None) and installed != data:
+            raise RuntimeError("验包资料目录与安装位置不符")
+        for path, payload in ((config_path, config), (job / "meta.json", meta)):
+            if not write_json_archive(path, payload, chmod=0o600, raise_oserror=True):
+                raise RuntimeError(f"无法保存验包任务文件 {path.name}")
+            # 归属登记失败时写档仍可能成功，启动前须按正式覆盖规则复验。
+            runtime_paths.check_private_file(path, writing=True)
+    finally:
+        if previous is None:
+            os.environ.pop("VSUB_INSTALL_DIR", None)
+        else:
+            os.environ["VSUB_INSTALL_DIR"] = previous
+    child_env = dict(env, VIDEO_SUBBER_RUN_ID=meta["run_id"], VIDEO_SUBBER_RUN_KIND=meta["run_kind"],
+                     PYTHONIOENCODING="utf-8")
+    with _start_isolated_popen(
+        [backend, "--worker", str(config_path)], cwd=job, env=child_env, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, **subprocess_no_window_kwargs(),
+    ) as child:
+        try:
+            stdout, stderr = child.communicate(timeout=120)
+        except subprocess.TimeoutExpired:
+            _stop_process_tree(child, child_env)
+            raise RuntimeError("包内文稿检查超时") from None
+    events = [json.loads(line) for line in stdout.splitlines() if line.lstrip().startswith(b"{")]
+    terminal = [e for e in events if e.get("type") in {"done", "error", "partial"}]
+    if child.returncode or len(terminal) != 1 or terminal[0] is not events[-1]:
+        raise RuntimeError(f"包内文稿检查未正常结束，退出码 {child.returncode}，"
+                           f"错误输出共 {len(stderr)} 字节")
+    if any(e.get("percent") == 100
+           or (e.get("stage") == "copy" and e.get("detail") == "100%") for e in events):
+        raise RuntimeError("包内程序在任务确认完成前报告了 100%")
+    if any(e.get("type") in {"transcription_progress", "token_usage"} for e in events):
+        raise RuntimeError("包内文稿检查意外启动了识别或翻译")
+    if meta["run_kind"] == "save" and any(
+            e.get("stage") in {"extract", "transcribe", "translate"} for e in events):
+        raise RuntimeError("包内续存重复处理了原素材")
+    return terminal[0]
+
+
+def _check_document_records(home, job, meta, result, target, draft):
+    if (result.get("type") != "done" or result.get("delivery_status") != "delivered"
+            or result.get("export_id") != draft.parent.name
+            or result.get("output_ready") is not True or result.get("actual_output_mode") != "txt"):
+        raise RuntimeError(f"包内文稿交付未成功，{result.get('failure_kind')}")
+    if target.read_bytes() != draft.read_bytes() or list(target.parent.glob("*.part")):
+        raise RuntimeError("包内文稿交付内容不符或临时文件未清理")
+    info = target.stat()
+    receipt = json.loads((job / "delivered-output.json").read_text(encoding="utf-8"))
+    expected = dict(path=str(target), device=info.st_dev, file_id=info.st_ino, size=info.st_size,
+                    mtime_ns=info.st_mtime_ns, sha256=hashlib.sha256(draft.read_bytes()).hexdigest())
+    item = receipt["files"]["txt"]
+    if (receipt["job_id"] != job.name or receipt["run_id"] != meta["run_id"]
+            or receipt["output_mode"] != "txt" or Path(receipt["folder"]) != target.parent
+            or item["created"] is not True or any(item[k] != v for k, v in expected.items())):
+        raise RuntimeError("包内文稿逐文件凭据与真实落地文件不符")
+    cache = job / "cache" / meta["file_hash"][:12]
+    checkpoint = json.loads((cache / "checkpoint.json").read_text(encoding="utf-8"))
+    local = draft if meta["run_kind"] == "save" else job / draft.name
+    if (checkpoint["stage"] != "done" or checkpoint["run_id"] != meta["run_id"]
+            or checkpoint["output_mode"] != "txt" or checkpoint["result_txt"] != result["result_txt"]
+            or Path(result["result_txt"]) != local or local.read_bytes() != target.read_bytes()):
+        raise RuntimeError("包内文稿完成断点与成品不符")
+    projects = list(home.rglob(f"projects/{job.name}.json"))
+    if len(projects) != 1 or (os.name == "nt" and projects[0] != job.parent.parent / "projects" / f"{job.name}.json"):
+        raise RuntimeError("包内文稿项目档未写入隔离目录")
+    project = json.loads(projects[0].read_text(encoding="utf-8"))
+    if (project["run_id"] != meta["run_id"] or project["source_sha256"] != meta["file_hash"]
+            or project["sentences"][0]["text"] != _DOCUMENT_TEXT):
+        raise RuntimeError("包内文稿项目档内容不符")
+
+
+def check_document_delivery(backend, home, env, media):
+    """先正常成稿并交付，再用独立任务验证失败和换目录续存。"""
+    install = Path(env["VSUB_INSTALL_DIR"])
+    if (Path(env["HOME"]) != home or install.name != "App"
+            or not install.parent.is_relative_to(home)):
+        raise RuntimeError("文稿检查需要隔离的 App 目录")
+    runtime_paths.direct_path_stat(install)
+    data = install.parent / "Data"
+    if os.name != "nt":
+        data.mkdir(exist_ok=True)
+    runtime_paths.direct_path_stat(data)
+    jobs = data / "jobs"
+    jobs.mkdir(exist_ok=True)
+    runtime_paths.direct_path_stat(jobs)
+    digest = hashlib.sha256(media.read_bytes()).hexdigest()
+    for blocked in (False, True):
+        job = jobs / uuid.uuid4().hex[:10]
+        job.mkdir()
+        cache = job / "cache" / digest[:12]
+        cache.mkdir(parents=True)
+        transcript = cache / "transcript.json"
+        transcript.write_text(json.dumps(_synthetic_transcript(cache.name)), encoding="utf-8")
+        source = job / media.name
+        source.write_bytes(media.read_bytes())
+        folder = home / "不可作为文件夹" if blocked else data / "成品"
+        existing = folder / source.with_suffix(".txt").name
+        if blocked:
+            folder.write_bytes(b"keep")
+        else:
+            folder.mkdir()
+            existing.write_bytes(b"keep")
+        config = dict(video_path=str(source), model="large-v2", transcriptionTier="standard",
+                      outputMode="txt", savePath=str(folder) if blocked or os.name != "nt" else "", apiKeys=[])
+        first_run = uuid.uuid4().hex
+        meta = dict(job_id=job.name, run_id=first_run, run_kind="normal", revision=1,
+                    status="running", config=config, file_hash=digest, source_path=str(source))
+        result = _run_document_worker(backend, env, job, meta, config)
+        draft = job / ".exports" / first_run / existing.name
+        if (draft.read_text(encoding="utf-8") != _DOCUMENT_TEXT + "\n"
+                or draft.read_bytes() != (job / existing.name).read_bytes()):
+            raise RuntimeError("包内首次处理未生成可验证的文稿定稿")
+        if blocked:
+            if (result.get("type") != "error" or result.get("failure_kind") != "product_delivery_failed"
+                    or result.get("delivery_status") != "none" or result.get("resume_action") != "save"
+                    or result.get("output_ready") is not False
+                    or result.get("export_id") != first_run or folder.read_bytes() != b"keep"):
+                raise RuntimeError("包内文稿保存失败后未保留正确的续存状态")
+            # 只移开隔离目录内新生成的两份输入，续存必须只用上轮定稿。
+            source.rename(job / "已移开的样本.m4a")
+            transcript.rename(cache / "已移开的识别记录.json")
+            folder = home / "文稿 续存"
+            meta.update(run_id=uuid.uuid4().hex, run_kind="save", revision=2, actual_output_mode="txt",
+                        export_id=first_run, resume_action="save", export_save_path=str(folder))
+            retry = dict(config, _export_only=True, _resume_export_delivery=True, _export_id=first_run,
+                         _export_source_run_id=first_run, _export_target_dir=str(folder))
+            result = _run_document_worker(backend, env, job, meta, retry)
+            target = folder / existing.name
+        else:
+            target = folder / f"{existing.stem} (2).txt"
+            if existing.read_bytes() != b"keep":
+                raise RuntimeError("包内文稿覆盖了原有同名文件")
+        _check_document_records(home, job, meta, result, target, draft)
+    if os.name == "nt":
+        owners = list((data / ".output-owners").glob("*.json"))
+        if (len(owners) != 1 or Path(json.loads(owners[0].read_text(encoding="utf-8"))["file"]["path"])
+                != data / "成品" / f"{media.stem} (2).txt"):
+            raise RuntimeError("包内程序应仅登记自己新建的默认成品")
+    print("包内文稿首次生成、同名保护、保存失败和换目录续存通过。使用合成识别记录，未测真实听写。", flush=True)
 
 
 def isolated_env(resources, home, port):
@@ -293,13 +519,17 @@ def main():
     with tempfile.TemporaryDirectory(prefix="tingmo-smoke-") as tmp:
         env = isolated_env(resources, Path(tmp), args.port)
         if os.name == "nt":
-            install = Path(tmp) / "听墨 测试安装"
-            install.mkdir()
+            install = Path(tmp) / "听墨 测试安装" / "App"
+            install.mkdir(parents=True)
+            env["VSUB_INSTALL_DIR"] = str(install)
             check_uninstall_inventory(backend, install, env)
+            _create_private_data(Path(tmp), env)
         worker = subprocess.run([backend, "--worker"], cwd=tmp, env=env, capture_output=True, timeout=120)
         if worker.returncode != 1 or b"backend.worker <config.json>" not in worker.stderr:
             raise RuntimeError(f"worker 入口异常 ({worker.returncode}): {worker.stderr.decode(errors='replace')}")
-        check_sound_map(backend, resources, Path(tmp), env)
+        media = check_sound_map(backend, resources, Path(tmp), env)
+        if os.name == "nt":
+            check_document_delivery(backend, Path(tmp), env, media)
         with _start_isolated_popen(
             [backend, "--host", "127.0.0.1", "--port", str(args.port), "--no-reload"],
             cwd=tmp, env=env, stdin=subprocess.DEVNULL,

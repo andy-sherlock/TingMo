@@ -43,6 +43,7 @@ from backend.core.hallucination_filter import (
     _has_timestamp_segments, _qwen_is_reliable,
 )
 from backend.core.sound_map import canonical_json_bytes
+from backend.core.stage_timing import measure
 # P464：块 + 完整性状态的载体。**必须顶层导入**——测试会用假模块替换
 # `sys.modules['backend.core.qwen_asr_runner']`，函数内 import 会拿不到这个类。
 from backend.core.qwen_asr_runner import ChunkTranscriptionError, QwenAlignerUnavailable, QwenAsrOutcome
@@ -1980,8 +1981,9 @@ def _run_standard_language_router(audio_path, decision,
             return "whisper"
 
         if windows:
-            route = _resolve_routing(None, _qwen_holder, "standard", filter_keywords,
-                                     audio_path, detected_lang, cache_dir, "qwen", False, [])
+            with measure("qwen.route"):
+                route = _resolve_routing(None, _qwen_holder, "standard", filter_keywords,
+                                         audio_path, detected_lang, cache_dir, "qwen", False, [])
             alignment = None
             if route.actual_primary == "qwen" and route.need_external_fa:
                 # run_qwen_asr 已释放识别模型，再加载 FA。
@@ -2010,12 +2012,15 @@ def _run_full_whisper(audio_path, model_size, decision, vad_threshold,
     """
     _log.info("加载 Whisper %s 模型…", model_size)
     if progress_callback:
-        progress_callback(-1)
+        progress_callback({"phase": "preparing_recognition"})
     streamed = False
 
     def report_whisper_progress(update):
         nonlocal streamed
         streamed = True
+        if update.get("phase"):
+            progress_callback(update)
+            return
         count = update["completed_segments"]
         processed = update["processed_duration"]
         duration = update["audio_duration"]
@@ -2033,8 +2038,10 @@ def _run_full_whisper(audio_path, model_size, decision, vad_threshold,
         **({"precise": True} if precise else {}),
         **({"progress_callback": report_whisper_progress} if progress_callback else {}),
     )
+    if progress_callback:
+        progress_callback({"phase": "organizing"})
     n_total = _whisper_output_to_segments(
-        whisper_output, results, info, n_total, None if streamed else progress_callback,
+        whisper_output, results, info, n_total, None,
         **({"streamed": True} if streamed else {}))
 
     release_whisper_model()
@@ -2134,8 +2141,9 @@ def transcribe(audio_path: str, model_size: str = "large-v2",
     # ═══════════════════════════════════════════════════════════════
     from backend.core.extractor import get_video_duration
 
-    decision = sample_language_multipoint(
-        audio_path, model_size, get_video_duration(audio_path))
+    with measure("whisper.probe_total"):
+        decision = sample_language_multipoint(
+            audio_path, model_size, get_video_duration(audio_path))
     if not decision.locked:
         # 一票都没有 → 这个文件我们听不了 → 不写正式信封、不交付。
         # 分票不走这里：多数说了算（2026-08-29 方向变更）。
@@ -2153,6 +2161,14 @@ def transcribe(audio_path: str, model_size: str = "large-v2",
     # ═══════════════════════════════════════════════════════════════
     qwen_thread = None
     _qwen_holder = {}
+    # 精确模式两份稿仍照常生成。只有按语言选定的主稿能上报位置，
+    # 不能让后到的副稿覆盖正在听写的进度，也不把整段返回后的遍历当作实时进度。
+    def primary_progress(engine):
+        if progress_callback:
+            return lambda update: progress_callback({**update, "primary_engine": engine})
+
+    qwen_primary = choose_standard_primary_engine(decision.language) == "qwen"
+    qwen_progress = primary_progress("qwen") if qwen_primary else None
     # ⚠️ 这里原有一段 P296（2026-07-20）的设计说明，主张「刻意不等 Whisper 的语言探测、
     # 让 Qwen 收到 auto 自行检测」，并断言「这不是竞态遗留」。**G11 已推翻它，原文删除。**
     #
@@ -2170,7 +2186,7 @@ def transcribe(audio_path: str, model_size: str = "large-v2",
             # 的重新赋值构成数据竞争，只靠时序差侥幸不出事。
             _qwen_holder["received_language"] = _language
             try:
-                _qwen_holder["data"] = _run_precise_qwen(audio_path, _language, cache_dir, progress_callback=progress_callback)
+                _qwen_holder["data"] = _run_precise_qwen(audio_path, _language, cache_dir, progress_callback=qwen_progress)
             except TranscriptionShortfallError as exc:
                 _qwen_holder["error"] = exc
         qwen_thread = threading.Thread(
@@ -2187,7 +2203,7 @@ def transcribe(audio_path: str, model_size: str = "large-v2",
     if use_standard_router:
         _standard_primary = _run_standard_language_router(
             audio_path, decision, use_qwen,
-            filter_keywords, cache_dir, progress_callback, _qwen_holder)
+            filter_keywords, cache_dir, qwen_progress, _qwen_holder)
     windows_qwen_standard = (sys.platform == "win32" and use_standard_router
                              and decision.language in QWEN_PRIMARY_LANGS)
 
@@ -2196,9 +2212,10 @@ def transcribe(audio_path: str, model_size: str = "large-v2",
     engine_received_language = {}
 
     if use_whisper or _standard_primary == "whisper":
+        whisper_progress = primary_progress("whisper") if _standard_primary == "whisper" or not qwen_primary else None
         try:
             info, n_total = _run_full_whisper(
-                audio_path, model_size, decision, vad_threshold, results, n_total, progress_callback,
+                audio_path, model_size, decision, vad_threshold, results, n_total, whisper_progress,
                 precise=transcription_tier == "precise")
         except WhisperRunError as exc:
             raise _precise_failure("Whisper", exc.phase, exc.completed_until) from exc
@@ -2219,7 +2236,7 @@ def transcribe(audio_path: str, model_size: str = "large-v2",
     _route = _qwen_holder.get("route") or _resolve_routing(
         qwen_thread, _qwen_holder, transcription_tier, filter_keywords,
         audio_path, decision.language, cache_dir, _standard_primary,
-        use_whisper, results, progress_callback)
+        use_whisper, results, qwen_progress)
     from backend.core.qwen_asr_runner import (
         count_chunks_missing_punctuation as _count_chunks_missing_punctuation,
     )

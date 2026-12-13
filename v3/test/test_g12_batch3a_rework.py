@@ -1114,6 +1114,8 @@ class TestCompletionCredentialRecordsWhatWasActuallyMade(unittest.TestCase):
             ckpt["output_mode"] = ckpt_output_mode
         (cache_dir / "checkpoint.json").write_text(
             _json.dumps(ckpt), encoding="utf-8")
+        from test import record_test_delivery
+        record_test_delivery(job_dir, "r1", srt)
         meta = {"status": "running", "file_hash": digest,
                 "run_id": "r1", "config": {"outputMode": cfg_mode}}
         (job_dir / "meta.json").write_text(_json.dumps(meta), encoding="utf-8")
@@ -1150,10 +1152,8 @@ class TestCompletionCredentialRecordsWhatWasActuallyMade(unittest.TestCase):
                   if isinstance(n, _ast.FunctionDef) and n.name == "main")
         for node in _ast.walk(fn):
             if (isinstance(node, _ast.Call)
-                    and isinstance(node.func, _ast.Attribute)
-                    and node.func.attr == "save"
-                    and node.args and isinstance(node.args[0], _ast.Constant)
-                    and node.args[0].value == "done"):
+                    and isinstance(node.func, _ast.Name)
+                    and node.func.id == "_save_completion_checkpoint"):
                 kw = {k.arg for k in node.keywords}
                 self.assertIn("output_mode", kw,
                               "done 凭据没记实际输出方式——恢复端只能去猜")

@@ -18,7 +18,7 @@ def test_speech_recognition_keeps_its_label_but_shows_no_segment_count():
         "audio_total_duration": 180, "audio_processed_duration": 60,
     })
 
-    assert state["display_message"] == "正在识别语音，请稍等"
+    assert state["display_message"] == "正在听写"
     assert state["percent"] == 17
     assert "已识别" not in (state["activity"] or "")
     assert "20" not in (state["activity"] or "")
@@ -30,16 +30,17 @@ def test_sound_analysis_keeps_its_label_but_shows_no_segment_count():
         "transcription_phase": "analyzing_sound", "completed_segments": 7,
     })
 
-    assert state["display_message"] == "正在分辨说话声和其他声音"
+    assert state["display_message"] == "正在整理字幕"
+    assert state["percent"] is None
     assert "已识别" not in (state["activity"] or "")
 
 
 def test_label_still_appears_when_only_completed_segments_is_set():
     """`completed` 仍是 if 条件的一半：只有它、没有 transcription_phase 时，
-    标签必须仍然是「正在识别语音，请稍等」，不能掉成默认文案。"""
+    标签必须仍然是「正在听写」，不能掉成默认文案。"""
     state = job_state.build_public_task_state({
         "status": "running", "stage": "transcribe", "progress": 5,
         "completed_segments": 3,
     })
 
-    assert state["display_message"] == "正在识别语音，请稍等"
+    assert state["display_message"] == "正在听写"

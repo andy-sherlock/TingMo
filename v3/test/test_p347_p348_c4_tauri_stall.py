@@ -369,6 +369,8 @@ const fetchWithTimeout=async()=>({ok:true,json:async()=>({ok:true})});
             _js_function(self.html, "terminalJobReason"),
             _js_function(self.html, "terminalVideoSubtitle"),
             _js_function(self.html, "errorStageText"),
+            _js_function(self.html, "clearCardProgress"),
+            _js_function(self.html, "updateMilestones"),
             _js_function(self.html, "failMilestones"),
             _js_function(self.html, "renderOutputFolder"),
             _js_function(self.html, "renderCardError"),

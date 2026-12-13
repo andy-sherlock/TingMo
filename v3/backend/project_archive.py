@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from . import config_manager, job_state
+from . import config_manager, job_state, runtime_paths
 from .core.checkpoint import UnsafeCachePath, ensure_no_symlink
 from .core.safe_archive import write_json_archive
 
@@ -12,7 +12,8 @@ class ProjectArchiveError(RuntimeError):
 
 
 def project_path(project_id):
-    return Path(config_manager.CONFIG_PATH).parent / "projects" / f"{project_id}.json"
+    root = runtime_paths.installed_data_dir() or Path(config_manager.CONFIG_PATH).parent
+    return root / "projects" / f"{project_id}.json"
 
 
 def save_project(project_id, run_id, source_sha256, segments, still_current, *,
@@ -67,7 +68,7 @@ def save_project(project_id, run_id, source_sha256, segments, still_current, *,
             return still_current()
 
         if write_json_archive(
-            target, payload, allow_nan=False, before_replace=can_publish
+            target, payload, allow_nan=False, before_replace=can_publish, raise_oserror=True
         ):
             return True
         if not still_current():

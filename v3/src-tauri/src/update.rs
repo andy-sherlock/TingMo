@@ -57,7 +57,7 @@ impl Package {
 }
 
 #[cfg(any(windows, test))]
-mod cache {
+pub(crate) mod cache {
     use super::Package;
     use sha2::{Digest, Sha256};
     use std::{
@@ -99,11 +99,12 @@ mod cache {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn digest(value: &[u8]) -> String {
         format!("{:x}", Sha256::digest(value))
     }
 
-    pub(super) fn is_redirect(metadata: &fs::Metadata) -> bool {
+    pub(crate) fn is_redirect(metadata: &fs::Metadata) -> bool {
         #[cfg(windows)]
         {
             use std::os::windows::fs::MetadataExt;
@@ -160,22 +161,34 @@ mod cache {
         if verify(&package.path, &package.sha256) {
             return Ok(Some(package));
         }
+        if !matches!(package.path.try_exists(), Ok(false)) {
+            return Err("同名更新文件无法确认归属，请检查更新目录。".into());
+        }
         fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(partial)
             .map_err(|_| "无法创建临时更新文件。")?;
+        let identity =
+            crate::install_layout::identity(partial).map_err(|_| "无法核对临时更新文件。")?;
+        let same_file = || crate::install_layout::identity(partial).ok() == Some(identity);
         let result = (|| {
             if !download(&source.url, partial)? {
                 return Ok(None);
             }
-            if !verify(partial, &package.sha256) {
+            if !verify(partial, &package.sha256) || !same_file() {
                 return Err("安装包校验失败，已保留当前版本。".into());
             }
-            fs::rename(partial, &package.path).map_err(|_| "无法保存已校验的安装包。")?;
+            // 同一 NTFS 目录内先建立不可覆盖的名称，再撤掉临时名，防止下载期间出现同名文件。
+            fs::hard_link(partial, &package.path).map_err(|_| "无法安全保存已校验的安装包。")?;
+            fs::remove_file(partial).map_err(|_| "无法清理更新包临时文件。")?;
+            crate::install_layout::register(&package.path, Some(&package.sha256))
+                .map_err(|_| "无法记录更新包归属。")?;
             Ok(Some(package))
         })();
-        let _ = fs::remove_file(partial);
+        if same_file() {
+            let _ = fs::remove_file(partial);
+        }
         result
     }
 
@@ -288,6 +301,14 @@ pub(crate) fn check_desktop_installation() -> Result<(), String> {
     if !matches!(install_pending(install), Ok(false)) {
         return Err("程序文件尚未安装完整。请重新运行已保留的安装包，完成后再打开听墨。".into());
     }
+    if !cfg!(debug_assertions) || crate::install_layout::data_for_app(install).is_ok() {
+        crate::install_layout::check_data(install).map_err(|_| {
+            format!(
+                "无法核对安装和资料目录。请检查权限或重新安装到当前账户可写的位置。\n{}",
+                install.display()
+            )
+        })?;
+    }
     Ok(())
 }
 
@@ -348,25 +369,13 @@ mod windows {
     }
 
     fn cache_dir(desktop: &Path) -> Result<PathBuf, String> {
-        let local = env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .filter(|dir| dir.is_absolute() && dir.is_dir())
-            .ok_or("无法定位当前 Windows 用户的更新缓存。")?;
-        let name = cache::digest(desktop.to_string_lossy().to_lowercase().as_bytes());
-        let mut directory = local;
-        for part in ["TingMo-test-updates", &name] {
-            directory.push(part);
-            match fs::create_dir(&directory) {
-                Ok(()) => {}
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(_) => return Err("无法创建听墨更新缓存。".into()),
-            }
-            let metadata =
-                fs::symlink_metadata(&directory).map_err(|_| "无法检查听墨更新缓存。")?;
-            if !metadata.is_dir() || cache::is_redirect(&metadata) {
-                return Err("听墨更新缓存指向其他位置。".into());
-            }
-        }
+        let app = desktop.parent().ok_or("无法定位当前安装。")?;
+        crate::install_layout::check_data(app).map_err(|_| "无法核对安装位置。")?;
+        let directory = crate::install_layout::data_for_app(app)
+            .map_err(|_| "无法定位当前安装的资料。")?
+            .join("updates");
+        crate::install_layout::directory(&directory)
+            .map_err(|_| "更新缓存不可写或指向了其他位置。")?;
         Ok(directory)
     }
 
@@ -496,15 +505,18 @@ mod windows {
         let cache = package.path.parent().ok_or("无法定位更新缓存。")?;
         let nonce = crate::desktop_token().map_err(|_| "无法准备更新程序。")?;
         let runner = cache.join(format!("runner-{nonce}.exe"));
-        let copy = fs::OpenOptions::new()
+        let mut output = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&runner)
-            .and_then(|mut output| io::copy(&mut fs::File::open(&desktop)?, &mut output));
+            .map_err(|_| "无法新建独立更新程序。")?;
+        let copy = fs::File::open(&desktop).and_then(|mut input| io::copy(&mut input, &mut output));
+        drop(output);
         if copy.is_err() {
             let _ = fs::remove_file(&runner);
             return Err("无法准备独立更新程序。".into());
         }
+        crate::install_layout::register(&runner, None).map_err(|_| "无法记录更新程序归属。")?;
         match Command::new(&runner)
             .arg("--tingmo-apply-update")
             .arg(&desktop)
@@ -548,7 +560,7 @@ mod windows {
         {
             return Err("无法核对安装程序的位置。".into());
         }
-        let lock = crate::wait_exclusive_instance(Duration::from_secs(30))
+        let lock = crate::wait_exclusive_instance_at(install, Duration::from_secs(30))
             .map_err(|_| "无法确认听墨和后台已退出。请退出听墨后再试。")?;
         let headless_wait = InstallWait::default();
         let window_wait = waiting.map(|window| window.state::<InstallWait>());
@@ -564,7 +576,7 @@ mod windows {
                     return Ok(Some(false));
                 }
                 let mut directory = OsString::from("/D=");
-                directory.push(install);
+                directory.push(install.parent().ok_or("无法确定安装总目录。")?);
                 let Ok(mut child) = Command::new(file)
                     .args(["/S", "/UPDATE"])
                     .raw_arg(directory)
@@ -590,10 +602,15 @@ mod windows {
                 update_message(waiting, message, 0x15) == 4
             },
             || {
-                let _ = fs::OpenOptions::new()
+                let applied = dir.join(format!("{sha256}.applied"));
+                if fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
-                    .open(dir.join(format!("{sha256}.applied")));
+                    .open(&applied)
+                    .is_ok()
+                {
+                    let _ = crate::install_layout::register(&applied, None);
+                }
                 Command::new(desktop)
                     .arg("--tingmo-update-succeeded")
                     .current_dir(install)
@@ -730,6 +747,40 @@ mod tests {
             &cache::digest(SAMPLE),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn file_appearing_during_download_is_not_replaced() {
+        let temp = Fixture::new();
+        let dir = temp.0.join("Data/updates");
+        fs::create_dir_all(&dir).unwrap();
+        let source = source();
+        let occupied = dir.join(format!("{}.exe", source.sha256));
+        let partial = dir.join("new.partial");
+        let result = cache::prepare(&source, &dir, &partial, |_, p| {
+            fs::write(p, SAMPLE).unwrap();
+            fs::write(&occupied, b"foreign file").unwrap();
+            Ok(true)
+        });
+        assert_eq!(fs::read(&occupied).unwrap(), b"foreign file");
+        assert!(!partial.exists());
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn update_cache_never_replaces_a_personal_file() {
+        let temp = Fixture::new();
+        let cache = temp.0.join("Data/updates");
+        fs::create_dir_all(&cache).unwrap();
+        let source = source();
+        let occupied = cache.join(format!("{}.exe", source.sha256));
+        fs::write(&occupied, b"private").unwrap();
+        let result = cache::prepare(&source, &cache, &cache.join("partial"), |_, p| {
+            fs::write(p, SAMPLE).unwrap();
+            Ok(true)
+        });
+        assert_eq!(fs::read(&occupied).unwrap(), b"private");
+        assert!(result.is_err());
     }
 
     #[test]
@@ -874,6 +925,9 @@ mod tests {
         assert_eq!(first.path, reused.path);
         assert_eq!(fetches.get(), 1);
         fs::write(&first.path, b"MZcorrupted").unwrap();
+        assert!(cache::prepare(&source, &temp.0, &partial, download).is_err());
+        assert_eq!(fs::read(&first.path).unwrap(), b"MZcorrupted");
+        fs::rename(&first.path, temp.0.join("changed-user-file.exe")).unwrap();
         let recovered = cache::prepare(&source, &temp.0, &partial, download)
             .unwrap()
             .unwrap();

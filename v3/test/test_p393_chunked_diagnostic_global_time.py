@@ -349,6 +349,7 @@ class TestChunkFailureAbortsRun(unittest.TestCase):
             with patch.object(runner, "_load_qwen_model", return_value=object()), \
                  patch.object(runner, "_USE_MLX", True), \
                  patch.object(runner, "_extract_audio_chunk"), \
+                 patch.object(runner, "_managed_aligner_path", return_value=d), \
                  patch.object(runner, "_mlx_transcribe", fake_model), \
                  patch.object(runner, "_chunk_by_time", return_value=self._plan()):
                 with self.assertRaises(runner.ChunkTranscriptionError) as ctx:
@@ -378,6 +379,7 @@ class TestChunkFailureAbortsRun(unittest.TestCase):
             with patch.object(runner, "_load_qwen_model", return_value=object()), \
                  patch.object(runner, "_USE_MLX", True), \
                  patch.object(runner, "_extract_audio_chunk"), \
+                 patch.object(runner, "_managed_aligner_path", return_value=d), \
                  patch.object(runner, "_mlx_transcribe", fake_model), \
                  patch.object(runner, "_chunk_by_time", return_value=self._plan()):
                 with self.assertRaises(runner.ChunkTranscriptionError):

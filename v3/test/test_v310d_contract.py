@@ -68,7 +68,7 @@ def test_delivery_failure_keeps_the_save_action_with_changed_copy(tmp_path, monk
         sys.stdout = previous_stdout
     terminal = messages[-1]
     assert terminal["type"] == "error" and terminal["resume_action"] == "save"
-    assert terminal["message"] == "成品已生成，没能保存到所选文件夹，请从这张卡继续保存。"
+    assert terminal["message"] == "字幕已生成，但没能确认写入成功。原稿已保留，点「继续保存成品」即可重试，无需重新听写。"
     assert main._is_pure_export({**terminal, "status": "error", "error": "新提示语"})
 
 
@@ -102,7 +102,7 @@ def test_substages_reach_public_state_and_clear_when_leaving_the_step(running_jo
     assert not receive("progress", stage="transcribe", substage="private details", percent=41).get("substage")
 
 
-def test_worker_reports_the_same_five_percent_startup_copy_to_the_frontend(
+def test_worker_preparation_clears_old_five_percent_on_the_frontend(
     running_job, monkeypatch, tmp_path,
 ):
     from backend.core import extractor, whisper_runner
@@ -122,13 +122,15 @@ def test_worker_reports_the_same_five_percent_startup_copy_to_the_frontend(
                                 'large-v2', 'standard', tmp_path, {}, None)
     event, = events
     assert event['transcription_phase'] == 'preparing_recognition'
-    expected = '正在启动语音引擎，加载后马上开始…'
+    expected = '正在准备听写'
+    assert event['percent'] is None
     assert event['message'] == expected
     main._sync_job_from_worker_message('testjob', {
         'type': 'progress', 'run_id': 'run-d', 'stage': 'extract', 'percent': 5, 'message': '音频已准备',
     })
     state = main._sync_job_from_worker_message('testjob', {**event, 'run_id': 'run-d'})
-    assert (state['percent'], state['substage'], state['display_message']) == (5, 'preparing_recognition', expected)
+    assert (state['percent'], state['substage'], state['display_message']) == (None, 'preparing_recognition', expected)
+    assert main.JOBS['testjob']['progress'] is None
 
 
 def test_settings_fields_use_the_platform_labels():

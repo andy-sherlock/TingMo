@@ -1,14 +1,16 @@
 """Shared output naming and validation for worker and crash recovery."""
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import os
 import re
 import stat
 import subprocess
 from pathlib import Path
 
-from .core.safe_archive import read_json_archive, write_json_archive
+from .core.safe_archive import LARGE_ARCHIVE_MAX_BYTES, read_json_archive, write_json_archive
 from .runtime_paths import LEGACY_OUTPUT, direct_path_stat, output_directory, subprocess_no_window_kwargs
 
 _SRT_TIMELINE = re.compile(
@@ -33,7 +35,8 @@ def output_folder_identity(folder: Path) -> dict | None:
         marker = folder / _OWNERSHIP_FILE
         if not stat.S_ISDIR(info.st_mode):
             return None
-        direct_path_stat(marker)
+        if direct_path_stat(marker).st_nlink != 1:
+            return None
         identity = _folder_identity(folder, info)
         if read_json_archive(marker, max_bytes=8192) == identity:
             return identity
@@ -44,13 +47,18 @@ def output_folder_identity(folder: Path) -> dict | None:
 
 def ensure_output_folder(folder: Path, *, dedicated: bool = False) -> None:
     """只给本次新创建的目录写入归属记录。旧默认目录仍照常使用。"""
-    folder.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        direct_path_stat(folder.parent)
+    except FileNotFoundError:
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        direct_path_stat(folder.parent)
     try:
         folder.mkdir()
     except FileExistsError:
+        info = direct_path_stat(folder)
         if dedicated and output_folder_identity(folder) is None:
             raise ValueError("所选位置已有同名文件夹，请改选其他位置。") from None
-        if not folder.is_dir():
+        if not stat.S_ISDIR(info.st_mode):
             raise
         return
     info = direct_path_stat(folder)
@@ -112,20 +120,185 @@ def saved_output_paths(
             Path(export_dir).expanduser().resolve() if export_dir
             else output_directory(config.get("savePath"))
         )
-    if output_mode == "burn":
-        keys = ("burn",)
-    elif output_mode == "mux":
-        keys = ("mux", "srt")
-    elif output_mode in DOCUMENT_MODES:
-        keys = (output_mode,)
-    else:
+    return {key: save_dir / artifacts[key].name for key in output_keys(output_mode)}
+
+
+def output_keys(mode: str) -> tuple:
+    if mode == "mux":
+        return "mux", "srt"
+    return (mode,) if mode in (*DOCUMENT_MODES, "burn") else ()
+
+
+def content_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(8 * _COMPARE_CHUNK_SIZE), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def output_file_receipt(path: Path, *, created: bool, digest=None) -> dict:
+    """记录真正被采用的文件；复用不能把用户自己的文件登记成新建。"""
+    info = direct_path_stat(path)
+    if not stat.S_ISREG(info.st_mode) or not info.st_size:
+        raise ValueError("成品不是有效文件")
+    if not digest:
+        digest = content_digest(path)
+        after = direct_path_stat(path)
+        if (not os.path.samestat(info, after) or info.st_size != after.st_size
+                or info.st_mtime_ns != after.st_mtime_ns or info.st_nlink != after.st_nlink):
+            raise ValueError("核对时文件已变化")
+    return dict(path=str(path), created=created, device=info.st_dev, file_id=info.st_ino,
+                size=info.st_size, mtime_ns=info.st_mtime_ns, sha256=digest)
+
+
+def verified_output_file(receipt, *, folder: Path, source: Path | None = None,
+                         checked_video=None) -> Path | None:
+    """读取成品前确认目录、文件身份和内容。提供定稿时还必须匹配定稿。"""
+    try:
+        if not isinstance(receipt, dict) or type(receipt.get("created")) is not bool:
+            return None
+        path = Path(receipt["path"])
+        if path.parent != folder or any(type(receipt.get(k)) is not int
+                                        for k in ("device", "file_id", "size", "mtime_ns")):
+            return None
+        if source is not None:
+            name = re.escape(source.stem) + r"(?: \((?:[2-9]|[1-9][0-9]+)\))?" + re.escape(source.suffix)
+            if not re.fullmatch(name, path.name):
+                return None
+            # 同次检查里定稿视频可能已被断点核验。身份没变才复用刚算过的摘要。
+            known = checked_video if checked_video and checked_video["path"] == str(source) else None
+            current = output_file_receipt(source, created=False, digest=known and known["sha256"])
+            if (known and current != known) or current["sha256"] != receipt.get("sha256"):
+                return None
+        if output_file_receipt(path, created=receipt["created"]) == receipt:
+            return path
+    except (KeyError, OSError, TypeError, ValueError):
+        pass
+    return None
+
+
+def output_owner_path(path: Path) -> Path:
+    """默认成品的逐文件归属记录独立于任务缓存。"""
+    key = hashlib.sha256(os.fsencode(os.path.normcase(str(path)))).hexdigest()
+    return output_directory().parent / ".output-owners" / f"{key}.json"
+
+
+def default_output_claim(receipt: dict) -> dict | None:
+    """只为实际新建的默认成品绑定当时目录，补登记时再检查文件和目录身份。"""
+    path = Path(receipt["path"])
+    if receipt["created"] is not True or path.parent != output_directory():
+        return None
+    # 目录可能早就存在。记下本次交付时的目录身份，不给目录或旧文件补标。
+    identity = _folder_identity(path.parent, direct_path_stat(path.parent))
+    if not identity["file_id"]:
+        raise OSError("无法核对默认成品文件夹身份")
+    return {"folder": identity, "file": receipt}
+
+
+def record_default_output(receipt: dict) -> None:
+    claim = default_output_claim(receipt)
+    if not claim:
+        return
+    path = Path(receipt["path"])
+    record = output_owner_path(path)
+    record.parent.mkdir(mode=0o700, exist_ok=True)
+    direct_path_stat(record.parent)
+    if os.path.lexists(record):
+        info = direct_path_stat(record)
+        old = read_json_archive(record, max_bytes=65536)
+        if (info.st_nlink != 1 or not isinstance(old, dict)
+                or old.get("folder") != claim["folder"] or not isinstance(old.get("file"), dict)
+                or old["file"].get("path") != str(path) or old["file"].get("created") is not True):
+            raise OSError("无法确认默认成品归属记录，已保留原文件")
+    if not write_json_archive(record, claim, chmod=0o600, raise_oserror=True):
+        raise OSError("无法写入默认成品归属记录")
+
+
+def owned_default_output(path: Path) -> dict | None:
+    """卸载代码在列出和实际删除前分别调用。换文件、改内容或多份硬链接均保留。"""
+    try:
+        if path.parent != output_directory():
+            return None
+        identity = _folder_identity(path.parent, direct_path_stat(path.parent))
+        record = output_owner_path(path)
+        if not identity["file_id"] or direct_path_stat(record).st_nlink != 1:
+            return None
+        data = read_json_archive(record, max_bytes=65536)
+        if not isinstance(data, dict) or data.get("folder") != identity:
+            return None
+        file = data.get("file")
+        if (isinstance(file, dict) and file.get("path") == str(path) and file.get("created") is True
+                and file.get("file_id") and direct_path_stat(path).st_nlink == 1
+                and verified_output_file(file, folder=path.parent) == path):
+            return file
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return None
+
+
+def record_output_folder(job_dir: Path, run_id: str, folder: Path, *,
+                         files=None, output_mode=None, before_replace=None) -> bool:
+    receipt = {"run_id": run_id, "folder": str(folder)}
+    if files is not None:
+        receipt.update(job_id=job_dir.name, output_mode=output_mode, files=files)
+    return write_json_archive(job_dir / "delivered-output.json", receipt, chmod=0o600,
+                              before_replace=before_replace, raise_oserror=True)
+
+
+def delivery_receipt(job_dir: Path, run_id: str, mode: str, *, fallback=None) -> dict | None:
+    """位置写盘失败或续存启动中断时，取同轮覆盖文件最全的凭据。"""
+    data = read_json_archive(job_dir / "delivered-output.json", max_bytes=262144)
+    best = None
+    for candidate in (fallback, data):
+        if (isinstance(candidate, dict) and candidate.get("job_id") == job_dir.name
+                and run_id and candidate.get("run_id") == run_id and candidate.get("output_mode") == mode
+                and isinstance(candidate.get("folder"), str) and Path(candidate["folder"]).is_absolute()
+                and isinstance(candidate.get("files"), dict) and candidate["files"]
+                and candidate["files"].keys() <= set(output_keys(mode))):
+            if not best or len(candidate["files"]) > len(best["files"]):
+                best = candidate
+    return best
+
+
+def delivery_still_present(job_dir: Path, run_id: str, mode: str) -> bool:
+    """已完整核验过的任务在普通查询时只比较文件身份，变动后重新走完整核验。"""
+    receipt = delivery_receipt(job_dir, run_id, mode)
+    if not receipt or set(receipt["files"]) != set(output_keys(mode)):
+        return False
+    try:
+        for item in receipt["files"].values():
+            path = Path(item["path"])
+            if (path.parent != Path(receipt["folder"]) or not item["sha256"]
+                    or output_file_receipt(path, created=item["created"], digest=item["sha256"]) != item):
+                return False
+    except (OSError, TypeError, ValueError, KeyError):
+        return False
+    return True
+
+
+def verified_delivery(job_dir: Path, run_id: str, mode: str, results: dict, *,
+                      fallback=None, previous_roots=(), checked_video=None) -> dict:
+    receipt = delivery_receipt(job_dir, run_id, mode, fallback=fallback)
+    if not receipt:
         return {}
-    return {key: save_dir / artifacts[key].name for key in keys}
-
-
-def record_output_folder(job_dir: Path, run_id: str, folder: Path) -> bool:
-    return write_json_archive(job_dir / "delivered-output.json",
-                              {"run_id": run_id, "folder": str(folder)})
+    files = {}
+    folder = Path(receipt["folder"])
+    # 仅在原有可换目录的环境恢复用户手动整体移走的文件。不复制、不补认所有权。
+    relocated = (previous_roots and not folder.exists()
+                 and any(folder == root / "成品" for root in previous_roots))
+    for key, file in receipt["files"].items():
+        source = results.get("result_video" if key in VIDEO_MODES else f"result_{key}")
+        check_folder = folder
+        if relocated and isinstance(file, dict) and isinstance(file.get("path"), str):
+            old = Path(file["path"])
+            if old.parent == folder:
+                check_folder = job_dir.parent.parent / "成品"
+                file = dict(file, path=str(check_folder / old.name), created=False)
+        if (source and is_inside(source, job_dir) and
+                verified_output_file(file, folder=check_folder, source=Path(source), checked_video=checked_video)):
+            files[key] = file
+    return files
 
 
 def delivered_output_folder(job_dir: Path, run_id: str | None) -> Path | None:
@@ -251,7 +424,7 @@ def is_valid_media_file(path: Path, job_dir: Path) -> bool:
     return result.returncode == 0 and bool((result.stdout or "").strip())
 
 
-def recorded_export_video(job_dir: Path, record: dict) -> Path | None:
+def recorded_export_video(job_dir: Path, record: dict, *, checked_video=None) -> Path | None:
     """保存恢复只使用记录绑定的任务内视频。"""
     name, size = record.get("video_name"), record.get("video_bytes")
     if (not isinstance(name, str) or not name or Path(name).name != name
@@ -259,7 +432,113 @@ def recorded_export_video(job_dir: Path, record: dict) -> Path | None:
         return None
     path = job_dir / name
     try:
-        info = direct_path_stat(path)
+        proof = output_file_receipt(path, created=False)
     except (OSError, ValueError):
         return None
-    return path if stat.S_ISREG(info.st_mode) and info.st_size == size else None
+    if proof["size"] != size or proof["sha256"] != record.get("video_sha256"):
+        return None
+    if checked_video is not None:
+        checked_video.update(proof)
+    return path
+
+
+def valid_export_rows(rows) -> bool:
+    if not isinstance(rows, list) or not rows:
+        return False
+    seen = set()
+    for row in rows:
+        if (not isinstance(row, dict) or type(row.get("id")) not in (int, str)
+                or str(row["id"]) in seen or not isinstance(row.get("text"), str)
+                or not row["text"].strip() or not isinstance(row.get("zh"), str)
+                or any(type(row.get(k)) not in (int, float) or not math.isfinite(row[k])
+                       for k in ("start", "end"))
+                or row["start"] < 0 or row["end"] <= row["start"]):
+            return False
+        seen.add(str(row["id"]))
+    return True
+
+
+def verified_export(job_dir: Path, meta: dict) -> dict | None:
+    """只读检查可完整续存的定稿。目标文件夹还没建或原视频已移走均不妨碍续存。"""
+    export_id = meta.get("export_id") or meta.get("run_id")
+    source = meta.get("source_path")
+    config = meta.get("config")
+    if (not isinstance(export_id, str) or not re.fullmatch(r"[0-9a-f]{32}", export_id)
+            or not isinstance(config, dict) or not isinstance(source, str) or not Path(source).suffix):
+        return None
+    folder = job_dir / ".exports" / export_id
+    record = folder / "final.json"
+    try:
+        direct_path_stat(record)
+        data = read_json_archive(record, max_bytes=LARGE_ARCHIVE_MAX_BYTES)
+        if not isinstance(data, dict):
+            return None
+        mode = data.get("output_mode")
+        configured = meta.get("actual_output_mode") or config.get("outputMode") or (
+            "burn" if config.get("burn", True) else "srt")
+        digest = data.get("source_sha256")
+        if (data.get("version") != 1 or data.get("job_id") != job_dir.name
+                or data.get("export_id") != export_id or data.get("task_identity") != meta.get("file_hash")
+                or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                or not output_keys(mode) or mode not in (configured, document_format(configured))):
+            return None
+        # 只有逐句记录缺失时，仍可单独交付内容可核验的文稿或字幕。
+        # 现有但已损坏的记录不能静默略过，也不能凭文件名补写项目档。
+        rows = valid_export_rows(data.get("rows"))
+        if not rows and ("rows" in data or mode not in DOCUMENT_MODES):
+            return None
+        url = config.get("source_url")
+        if url and not isinstance(url, str):
+            return None
+        if (hashlib.sha256(url.encode()).hexdigest() if url else digest) != meta.get("file_hash"):
+            return None
+        doc = document_format(mode)
+        name = data.get(f"{doc}_name")
+        if not isinstance(name, str) or Path(name).name != name or not name.endswith(f".{doc}"):
+            return None
+        path = folder / name
+        direct_path_stat(path)
+        if not is_valid_document_file(path, job_dir, doc) or content_digest(path) != data.get(f"{doc}_sha256"):
+            return None
+        results = {f"result_{doc}": str(path)}
+        checked_video = {}
+        if mode in VIDEO_MODES:
+            video = recorded_export_video(job_dir, data, checked_video=checked_video)
+            if video is None or not is_valid_media_file(video, job_dir):
+                return None
+            from .core.extractor import has_audio_stream
+            audio = has_audio_stream(str(video))
+            if audio != "has_audio" and not (audio == data.get("video_audio") == "no_audio"):
+                return None
+            results["result_video"] = str(video)
+        return {"export_id": export_id, "actual_output_mode": mode, "results": results, "checked_video": checked_video,
+                "record": data, "can_record": rows or matching_project(job_dir, data)}
+    except (OSError, OverflowError, TypeError, RuntimeError, ValueError):
+        return None
+
+
+def matching_project(job_dir: Path, record: dict) -> bool:
+    """旧定稿无逐句材料时只可沿用原来已经写好的同一份项目档。"""
+    from .project_archive import project_path
+    archive = read_json_archive(project_path(job_dir.name), max_bytes=LARGE_ARCHIVE_MAX_BYTES)
+    origin = record.get("origin_run_id")
+    return bool(isinstance(origin, str) and origin and isinstance(archive, dict)
+                and archive.get("version") == 1 and isinstance(archive.get("sentences"), list)
+                and archive.get("project_id") == job_dir.name
+                and archive.get("source_sha256") == record.get("source_sha256")
+                and archive.get("run_id") == origin)
+
+
+def save_error_detail(exc: BaseException) -> str:
+    """异常逐层保留，Windows 原始错误编号有时不在外层错误文字里。"""
+    from .key_manager import scrub_logs
+    chain = []
+    while exc is not None and len(chain) < 8:
+        message = str(exc.strerror or "") if isinstance(exc, OSError) and exc.strerror else str(exc)
+        message = re.sub(r"https?://\S+|(?i:bearer)\s+\S+|(?i:token|password|api[_-]?key)=\S+",
+                         "[已隐藏]", message)
+        codes = " ".join(f"{k}={getattr(exc, k)}" for k in ("errno", "winerror")
+                         if getattr(exc, k, None) is not None)
+        chain.append(f"{type(exc).__name__} {codes} {message}")
+        exc = exc.__cause__ or exc.__context__
+    return scrub_logs(" <- ".join(chain)).replace("\n", " ").replace("\r", " ")

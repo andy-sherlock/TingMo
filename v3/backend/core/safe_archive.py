@@ -11,6 +11,7 @@
 """
 
 import json
+import hashlib
 import logging
 import os
 import stat
@@ -68,6 +69,13 @@ def write_json_archive(path, payload, *, chmod: int | None = None,
     path = Path(path)
     temp_path = None
     try:
+        from .. import runtime_paths
+        root = runtime_paths.installed_data_dir()
+        guard = None
+        if root is not None and (path.is_relative_to(root / "jobs")
+                                 or path.is_relative_to(root / "projects") or path == root / ".version"):
+            # 任务写档、补记录和临时缓存都不应重新认领用户改过的文件。
+            guard = runtime_paths.private_write_guard(path)
         try:
             existing = os.lstat(path)
         except FileNotFoundError:
@@ -105,15 +113,19 @@ def write_json_archive(path, payload, *, chmod: int | None = None,
 
         if chmod is not None:
             os.chmod(temp_path, chmod)
+        if guard is not None:
+            guard()
         if before_replace is not None and not before_replace():
             return False
         os.replace(temp_path, path)
         temp_path = None
+        if runtime_paths.data_owner_path(path) is not None:
+            runtime_paths.record_managed_file(path, digest=hashlib.sha256(encoded).hexdigest())
         return True
     except (OSError, TypeError, ValueError) as exc:
-        _log.warning("存档写入失败，保留原有存档 (%s): %s", path.name, exc)
         if raise_oserror and isinstance(exc, OSError):
             raise
+        _log.warning("存档写入失败，保留原有存档 (%s): %s", path.name, exc)
         return False
     finally:
         if temp_path is not None:

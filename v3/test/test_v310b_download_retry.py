@@ -88,7 +88,8 @@ def test_failure_after_99_is_terminal_and_keeps_downloader_reason(
         live_state = main._sync_job_from_worker_message(JOB_ID, {**event, "run_id": "first"})
     disk = read_meta(directory)
     state = main.get_job(JOB_ID)["state"]
-    assert (state["status"], state["percent"]) == ("error", 100)
+    assert (state["status"], state["percent"]) == ("error", None)
+    assert live_state["percent"] is None
     assert ("画面" if failed_track == "video" else "音频") in state["display_message"]
     assert "HTTP Error 403: Forbidden" in disk["download_error_detail"]
     assert "sign=secret" not in disk["download_error_detail"]
@@ -380,9 +381,10 @@ def test_stalled_progress_broadcast_does_not_block_download_failure(monkeypatch)
     asyncio.run(exercise())
 
 
-def test_frontend_keeps_download_failure_number_and_renders_audio_stage():
+def test_frontend_clears_download_percent_and_keeps_audio_failure_reason():
     result = _run_node("\n".join([
         _function_source("errorStageText"),
+        _function_source("clearCardProgress"),
         _function_source("renderCardError"),
         _function_source("taskStateView"),
         _function_source("shouldApplyState"),
@@ -395,7 +397,7 @@ const activeJobs={job:{lastState:{revision:1},filename:'clip'}};
 const classes=new Set();
 const buttons=[],deleteButton={disabled:false};
 const elements={
-  'card-job':{classList:{add:c=>classes.add(c)}},
+  'card-job':{classList:{add:c=>classes.add(c),remove:(...cs)=>cs.forEach(c=>classes.delete(c))}},
   'stop-job':deleteButton,
   'step-job':{style:{}},
   'pct-job':{textContent:'99%'},
@@ -418,7 +420,7 @@ buttons.find(b=>b.textContent==='重试下载音频').onclick().then(()=>console
 """,
     ]))
     assert result == {
-        "removed": [], "label": "音频下载失败", "percent": "—",
+        "removed": [], "label": "音频下载失败", "percent": "",
         "reason": "视频站点拒绝访问（HTTP 403）。",
         "clicked": {"id": "job", "label": "重试下载音频", "deleteDisabled": True},
         "deleteDisabled": False, "downloadFailed": True,

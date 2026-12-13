@@ -281,6 +281,8 @@ def test_resume_displays_already_completed_current_round_without_starting_worker
         checkpoint["partial_result"] = {"segment_count": 2, "success_count": 1, "failed_count": 1,
                                         "failed_keys": [[2, 1.0, 2.0]]}
     else:
+        checkpoint["sentence_result"] = {"segment_count": 2, "success_count": 2,
+                                         "failed_count": 0, "failed_keys": []}
         translated_path = checkpoint_path.parent / "translated.json"
         rows = json.loads(translated_path.read_text())
         rows[-1]["zh"] = "再见。"
@@ -288,6 +290,8 @@ def test_resume_displays_already_completed_current_round_without_starting_worker
     checkpoint_path.write_text(json.dumps(checkpoint), encoding="utf-8")
     main.JOBS["p562job"] = {**meta, "id": "p562job", "status": "interrupted"}
     main.GLOBAL_HASH_INDEX["key"] = {**meta, "job_id": "p562job", "status": "interrupted"}
+    from test import record_test_delivery
+    record_test_delivery(job, meta["run_id"], job / "clip.srt")
     main.JOB_ID_TO_HASH["p562job"] = "key"
 
     result = main.resume_job("p562job", {})
@@ -651,7 +655,7 @@ def test_project_archive_failure_does_not_duplicate_numbered_subtitle(tmp_path, 
     assert len(archive["sentences"]) == 2
 
 
-def test_project_archive_failure_can_resume_in_a_different_directory(tmp_path, monkeypatch):
+def test_project_archive_failure_does_not_duplicate_delivery_after_directory_change(tmp_path, monkeypatch):
     job, started = _job_with_bound_rows(tmp_path, monkeypatch, source_exists=False)
     monkeypatch.setattr("backend.config_manager.CONFIG_PATH", tmp_path / "config.json")
     old_dir = tmp_path / "out"
@@ -668,5 +672,5 @@ def test_project_archive_failure_can_resume_in_a_different_directory(tmp_path, m
 
     assert main.resume_job("p562job", {"savePath": str(new_dir)})["status"] == "running"
     assert _finish_started_worker(job, started, monkeypatch)["type"] == "partial"
-    assert (new_dir / "clip.srt").read_bytes() == old
+    assert not list(new_dir.iterdir()), "成品已确认交付，仅补写记录，不在新目录生成副本"
     assert (old_dir / "clip.srt").read_bytes() == old

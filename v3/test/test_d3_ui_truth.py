@@ -62,7 +62,7 @@ def _node(source: str) -> dict:
 _FAKE_DOM = """
 function el(){const e={textContent:'',innerHTML:'',style:{},_cls:new Set(),children:[],
   classList:{add(...x){x.forEach(c=>e._cls.add(c))},remove(...x){x.forEach(c=>e._cls.delete(c))}},
-  appendChild(c){e.children.push(c)}};return e}
+  appendChild(c){e.children.push(c)},querySelectorAll:()=>[]};return e}
 const nodes={};
 globalThis.$=(id)=>(nodes[id]=nodes[id]||el());
 globalThis.document={createElement:()=>el()};
@@ -167,6 +167,9 @@ globalThis.renderOutputFolder=()=>{{}};
 {_js_function('aiUnusedText')}
 {_js_function('hasNameWarning')}
 {_js_function('renderTranslationSummary')}
+const activeJobs={{J:{{}}}};
+{_js_function('clearCardProgress')}
+{_js_function('updateMilestones')}
 {_js_function('renderPartialCard')}
 renderPartialCard('J', taskStateView({json.dumps(state, ensure_ascii=False)}));
 console.log(JSON.stringify({{text:$('quality-J').textContent}}));

@@ -86,6 +86,8 @@ def test_resubmitting_reuses_remaining_job_when_primary_folder_is_gone(tmp_path,
     root.mkdir()
     for jid in ("a", "b"):
         _job(root, jid, status="done", source_url=None, source_path=str(source))
+        from test import completed_test_job
+        completed_test_job(root / jid, folder=tmp_path / "saved" / jid)
     _scan(monkeypatch, root)
     key = main._task_key("f" * 64, {"model": "large-v2"})
     removed = main.GLOBAL_HASH_INDEX[key]["job_id"]

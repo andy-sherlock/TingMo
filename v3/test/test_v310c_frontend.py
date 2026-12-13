@@ -25,13 +25,14 @@ def _functions(*names):
 _STARTUP = HTML.split("// ============ Init ============", 1)[1].split(
     "document.addEventListener('DOMContentLoaded'", 1,
 )[0]
-_STARTUP_HARNESS = r"""
+_STARTUP_HARNESS = _functions("showEnvChecking") + r"""
+const envCheckingMarkup="检查中";
 const assert = require('node:assert/strict');
 let failure='', healthy=true, startup='complete', healthCalls=0, restoreCalls=0, _backendReachable;
 let now=1000, restarts=0, reportedPort=8766, reportedToken='session';
 Date.now=()=>now;
 const timers=new Map(), nodes={};
-const $=id=>nodes[id]||=( {hidden:true,open:false,showModal(){this.open=true},close(){this.open=false}} );
+const $=id=>nodes[id]||=( {hidden:true,open:false,classList:{add(){}},showModal(){this.open=true},close(){this.open=false}} );
 $('backendReconnect').textContent='暂时连不上听墨的处理服务，正在重新连接…';
 const setTimeout=(fn,ms)=>{const id=Symbol();timers.set(id,{fn,due:now+ms});return id};
 const clearTimeout=id=>timers.delete(id);
@@ -313,7 +314,7 @@ assert.deepEqual(_envComponents({ffmpeg:{installed:true}}).map(item=>item.name),
 
 def test_checking_light_pulses_gray_without_a_halo():
     checking = re.search(r'\.env-dot\.checking\s*\{([^}]+)\}', HTML)[1]
-    assert re.search(r'background:\s*var\(--border\)', checking)
+    assert re.search(r'background:\s*var\(--check\)', checking)
     assert re.search(r'box-shadow:\s*none\b', checking)
     assert re.search(r'animation:\s*pulseDot 1\.1s ease-in-out infinite', checking)
 
@@ -325,7 +326,7 @@ const assert=require('node:assert/strict');
 function element(){
   const classes=new Set();
   return {style:{},children:[], value:'',classList:{add:c=>classes.add(c),remove:c=>classes.delete(c),contains:c=>classes.has(c)},
-    appendChild(button){this.children.push(button)}};
+    querySelectorAll:()=>[],appendChild(button){this.children.push(button)}};
 }
 const app=element(),nodes={},$=id=>nodes[id]??=element();
 const document={createElement:element,querySelector:()=>app,querySelectorAll:()=>[],getElementById:$};
@@ -337,7 +338,7 @@ let settingsLocked=false;
 const fetch=async(url,opts)=>{requests.push([url,opts.method]);return{ok:true,json:async()=>({ok:true,status:'running'})}};
 const startGate=async()=>({}),saveActiveJobs=()=>{},connectCard=()=>{};
 const showToast=message=>assert.fail(message);
-""" + _functions('renderInterruptedCard', 'resumeInterruptedJob', 'setScene', 'showVideoBox', 'lockUI') + r"""
+""" + _functions('clearCardProgress', 'updateMilestones', 'renderInterruptedCard', 'resumeInterruptedJob', 'setScene', 'showVideoBox', 'lockUI') + r"""
 (async()=>{
   setScene('selected');
   renderInterruptedCard('old');
@@ -584,7 +585,7 @@ assert.equal(dismiss.hidden,false,'打开补翻提示时初始化 ×');
     ("burn", r"E:\新位置\听墨成品"), ("mux", ""),
 ], ids=["burn-new-folder", "mux-default-folder"])
 def test_video_save_retry_uses_the_selected_destination_even_after_job_restore(mode, destination):
-    msg = {"stage": "copy", "failure_kind": "product_delivery_failed", "resume_action": "save"}
+    msg = {"stage": "copy", "failure_kind": "product_delivery_failed", "resume_action": "save", "can_resume": True}
     tail = _functions("mergeableJobSettings") + "\nconst destination = " + json.dumps(destination) + ";\n"
     _node(_error_card_js(msg, tail + r"""
 const assert=require('node:assert/strict');
@@ -608,8 +609,41 @@ def test_delivery_error_only_offers_save_when_the_backend_reports_a_save_action(
     msg = {"stage": "copy", "failure_kind": "product_delivery_failed"}
     _node(_error_card_js(msg, r"""
 const assert=require('node:assert/strict');
-assert.deepEqual(allButtons(els['err-J']).map(b=>b.textContent),['重新开始','打开日志文件']);
+assert.deepEqual(allButtons(els['err-J']).map(b=>b.textContent),['打开日志文件']);
 """))
+
+
+def test_resume_409_rechecks_the_draft_and_removes_the_invalid_save_button():
+    """显示卡片后定稿损坏，旧按钮点一次就要按最新核验结果更新。"""
+    pending = {"stage": "copy", "failure_kind": "product_delivery_failed",
+               "output_mode": "txt", "resume_action": "save", "can_resume": True}
+    js = _error_card_js(pending, _functions("taskStateView", "handleFoundJob") + r"""
+const assert=require('node:assert/strict');
+const err=$('err-J');
+// 真实节点重新设置文字时会清掉原来的按钮。
+Object.defineProperty(err,'textContent',{set(text){this.text=text;this.children=[]},get(){return this.text}});
+const save=allButtons(err).find(b=>b.textContent==='继续保存成品');
+const calls=[];
+fetch=async (url,opts={})=>{
+  calls.push([url,opts.method||'GET']);
+  if(opts.method==='POST')return {status:409,ok:false,json:async()=>({error:'定稿已变化'})};
+  assert.equal(opts.cache,'no-store');
+  return {ok:true,json:async()=>({state:{job_id:'J',status:'error',phase:'copy',output_mode:'txt',
+    result:{failure_kind:'invalid_export_material',output_ready:false},
+    actions:{can_resume:false,resume_action:null},display_message:'文稿与记录不一致，请查看日志。'}})};
+};
+(async()=>{
+  assert.ok(save);
+  assert.equal(await save.onclick(),false);
+  assert.deepEqual(calls,[['/api/jobs/J/resume','POST'],['/api/jobs/J?require_fresh=true','GET']]);
+  assert.equal($('step-J').textContent,'无法继续保存');
+  assert.equal(err.textContent,'文稿与记录不一致，请查看日志。');
+  assert.deepEqual(allButtons(err).map(b=>b.textContent),['打开日志文件']);
+  assert.deepEqual(connected,[]);
+  assert.deepEqual(gateCalls,[]);
+})().catch(error=>{console.error(error);process.exitCode=1});
+""")
+    _node(js.replace("const fetch=", "let fetch="))
 
 
 def test_output_folder_picker_only_promises_reuse_for_folders_created_by_tingmo():
@@ -618,36 +652,32 @@ def test_output_folder_picker_only_promises_reuse_for_folders_created_by_tingmo(
     assert "已有听墨成品文件夹时会直接使用" not in body
 
 
-def test_stalled_hint_counts_only_unchanged_progress_and_resets_on_advance():
-    extra = _functions("updateJobWait") if "function updateJobWait(" in HTML else ""
+def test_slow_processing_keeps_the_card_without_suggesting_deletion():
+    assert "删除重试" not in HTML
+    assert "job-card-wait" not in HTML
+    assert "updateJobWait" not in HTML
     _node(r"""
 const assert=require('node:assert/strict');
 let now=1000;Date.now=()=>now;
-const wait={hidden:true,textContent:''};
 const activeJobs={job:{filename:'影片.mp4'}};
-const $=id=>id==='wait-job'?wait:null;
-const setJobProgress=()=>{};
+const updates=[];
+const setJobProgress=(_,state)=>updates.push([state.phase,state.percent]);
 const job=activeJobs.job;
 let revision=0;
 function push(phase,percent,display_message,whisper_attempt){
   applyTaskState('job',{status:'running',revision:++revision,run_id:'one',
     phase,percent,display_message,whisper_attempt});
 }
-function tick(){
-  if(typeof updateJobWait==='function')updateJobWait(job,wait);
-}
-""" + _functions("applyTaskState", "shouldApplyState") + extra + r"""
-if(typeof updateJobWait==='function')job.updateWait=()=>updateJobWait(job,wait);
-push('transcribe',11,'正在识别语音',1);
-now+=119999;tick();assert.equal(wait.hidden,true);
-now++;tick();assert.equal(wait.hidden,false);
-assert.match(wait.textContent,/已等待 2 分钟.*删除重试.*查看日志/);
-push('transcribe',11,'正在识别语音',1);assert.equal(wait.hidden,false);
-push('transcribe',12,'正在识别语音',1);assert.equal(wait.hidden,true);
-now+=180000;tick();assert.match(wait.textContent,/已等待 3 分钟/);
-push('transcribe',5,'正在识别语音',2);assert.equal(wait.hidden,true);
-
+""" + _functions("applyTaskState", "shouldApplyState") + r"""
 push('download',1,'正在下载视频 1%');
-now+=120000;tick();assert.equal(wait.hidden,false);
-push('download',1,'正在下载视频 2%');assert.equal(wait.hidden,true);
+now+=120000;
+push('download',1,'正在下载视频 2%');
+push('transcribe',11,'正在听写',1);
+now+=180000;
+push('transcribe',11,'正在听写',1);
+push('transcribe',null,'正在准备听写',2);
+assert.equal(activeJobs.job,job);
+assert.equal(job.lastState.status,'running');
+assert.deepEqual(updates,[['download',1],['download',1],['transcribe',11],
+                          ['transcribe',11],['transcribe',null]]);
 """)

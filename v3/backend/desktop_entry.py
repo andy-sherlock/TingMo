@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 
+from backend.core.stage_timing import measure
 from backend.runtime_paths import (
     cuda_runtime_roots, direct_path_stat, is_frozen, is_link_or_reparse_point,
     settings_root, subprocess_no_window_kwargs,
@@ -21,6 +22,7 @@ _CUDA_VERSION = "12.6"
 _CUDA_VARIANT = "cu" + _CUDA_VERSION.replace(".", "")
 _PROBE_ARG = "--probe-cuda-runtime"
 _INVENTORY_ARG = "--uninstall-inventory"
+_CLEANUP_ARG = "--uninstall-cleanup"
 # 首页等服务最多 90 秒，60 秒探针超时后仍留有时间启动 HTTP 服务。
 _PROBE_TIMEOUT_SECONDS = 60
 _dll_handles = []
@@ -165,7 +167,7 @@ def probe_cuda_runtime(folder=None):
         raise RuntimeError("显卡加速检查没通过，请检查显卡驱动，或重新安装显卡组件。")
 
 
-def _mount_windows_cuda_runtime(*, probe=False, staged_folder=None):
+def _mount_windows_cuda_runtime(*, probe=False, staged_folder=None, early=False):
     if sys.platform != "win32" or not is_frozen():
         return False
 
@@ -176,15 +178,16 @@ def _mount_windows_cuda_runtime(*, probe=False, staged_folder=None):
 
     stage = "incompatible"
     try:
-        tag = cuda_runtime_compat_tag(importlib.metadata.version("torch"))
-        if staged_folder is not None:
-            folder = Path(staged_folder)
-            if (not probe or folder.name not in {tag, ".installing-" + tag}
-                    or folder.parent not in cuda_runtime_roots()):
-                raise ValueError("显卡组件临时目录无效")
-            packages = _validated_extension(folder, tag, allow_unready=True)
-        else:
-            packages = find_cuda_extension(tag, report_invalid=True)
+        with measure("startup.extension", early=early):
+            tag = cuda_runtime_compat_tag(importlib.metadata.version("torch"))
+            if staged_folder is not None:
+                folder = Path(staged_folder)
+                if (not probe or folder.name not in {tag, ".installing-" + tag}
+                        or folder.parent not in cuda_runtime_roots()):
+                    raise ValueError("显卡组件临时目录无效")
+                packages = _validated_extension(folder, tag, allow_unready=True)
+            else:
+                packages = find_cuda_extension(tag, report_invalid=True)
         if packages is None:
             if any(root.is_dir() for root in cuda_runtime_roots()):
                 _log.warning("Windows GPU 扩展没有匹配版本，使用内置 CPU 版 PyTorch（%s）", tag)
@@ -193,11 +196,13 @@ def _mount_windows_cuda_runtime(*, probe=False, staged_folder=None):
             return report("not_installed", "尚未找到与当前版本匹配的显卡组件")
         stage = "probe_failed"
         if not probe:
-            probe_cuda_runtime()
+            with measure("startup.probe", early=early):
+                probe_cuda_runtime()
         stage = "load_failed"
         if "torch" in sys.modules:
             raise RuntimeError("当前进程已加载 PyTorch")
-        _load_external_torch(packages, tag, probe=probe)
+        with measure("startup.torch", early=early):
+            _load_external_torch(packages, tag, probe=probe)
     except subprocess.TimeoutExpired as exc:
         _log.warning("Windows GPU 扩展探针等待超过 %s 秒，使用内置 CPU 版 PyTorch", exc.timeout)
         return report("probe_failed", "检查显卡用时过长，请稍后重试。")
@@ -210,6 +215,72 @@ def _mount_windows_cuda_runtime(*, probe=False, staged_folder=None):
         }
         return report(stage, reason[stage])
     return report("enabled", compat_tag=tag)
+
+
+def _maintenance_authorized():
+    """仅接受同一 App 中维护窗口的管道，且安装器和维护窗口仍分别占有两把锁。"""
+    if sys.platform != "win32" or not is_frozen():
+        return False
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+
+    install = Path(os.environ.get("VSUB_INSTALL_DIR", ""))
+    if (not install.is_absolute() or install.name.casefold() != "app"
+            or Path(sys.executable) != install / "backend-dist/tingmo-backend.exe"):
+        return False
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = wintypes.HANDLE
+    word = wintypes.DWORD
+    kernel.OpenProcess.argtypes = [word, wintypes.BOOL, word]
+    kernel.OpenProcess.restype = handle
+    kernel.CloseHandle.argtypes = [handle]
+    kernel.QueryFullProcessImageNameW.argtypes = [handle, word, wintypes.LPWSTR, ctypes.POINTER(word)]
+    kernel.GetFileType.argtypes = [handle]
+    kernel.GetFileAttributesW.argtypes = [wintypes.LPCWSTR]
+    kernel.GetFileAttributesW.restype = word
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, word, word, ctypes.c_void_p, word, word, handle]
+    kernel.CreateFileW.restype = handle
+    kernel.LockFile.argtypes = [handle, word, word, word, word]
+    try:
+        if not stat.S_ISDIR(direct_path_stat(install).st_mode):
+            return False
+        for path in (Path(sys.executable), install / "TingMo.exe", install / "desktop-instance.lock"):
+            info = direct_path_stat(path)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                return False
+        if kernel.GetFileType(msvcrt.get_osfhandle(sys.stdin.fileno())) != 3:  # FILE_TYPE_PIPE
+            return False
+        parent = kernel.OpenProcess(0x1000, False, os.getppid())
+        if not parent:
+            return False
+        try:
+            exe = ctypes.create_unicode_buffer(32768)
+            length = word(len(exe))
+            if (not kernel.QueryFullProcessImageNameW(parent, 0, exe, ctypes.byref(length))
+                    or Path(exe.value) != install / "TingMo.exe"):
+                return False
+        finally:
+            kernel.CloseHandle(parent)
+        # NSIS 以共享模式 0 独占此文件，普通 stat 可能拿不到链接数。先查属性排除
+        # 目录与重解析点，再以 OPEN_EXISTING、禁止跟随链接的方式检查共享冲突。
+        setup = str(install / ".tingmo-setup.lock")
+        attributes = kernel.GetFileAttributesW(setup)
+        if attributes == 0xFFFFFFFF or attributes & (0x10 | 0x400):
+            return False
+        lease = kernel.CreateFileW(setup, 0x80000000, 0, None, 3, 0x00200080, None)
+        if lease != ctypes.c_void_p(-1).value:
+            kernel.CloseHandle(lease)
+            return False
+        if ctypes.get_last_error() != 32:  # ERROR_SHARING_VIOLATION
+            return False
+        with (install / "desktop-instance.lock").open("rb") as lock:
+            # 首字节已由维护进程独占。试锁成功说明维护进程已经离开，关闭句柄随即释放。
+            if kernel.LockFile(msvcrt.get_osfhandle(lock.fileno()), 0, 0, 1, 0):
+                return False
+            return ctypes.get_last_error() == 33  # ERROR_LOCK_VIOLATION
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def main(argv=None):
@@ -227,6 +298,19 @@ def main(argv=None):
         # 使用 ASCII 转义，安装器重定向输出时不依赖 Windows 控制台代码页。
         print(json.dumps(inventory, ensure_ascii=True))
         return 0
+    if argv[:1] == [_CLEANUP_ARG]:
+        if len(argv) != 1 or not _maintenance_authorized():
+            return 1
+        from backend.uninstall_inventory import cleanup_inventory
+        try:
+            message = sys.stdin.buffer.read(2 * 1024 * 1024 + 1)
+            if len(message) > 2 * 1024 * 1024:
+                return 1
+            result = cleanup_inventory(json.loads(message), authorized=_maintenance_authorized)
+        except (OSError, ValueError, RuntimeError):
+            return 1
+        print(json.dumps(result, ensure_ascii=True))
+        return 0
     if argv[:1] == [_PROBE_ARG]:
         if len(argv) not in (1, 2):
             return 1
@@ -236,13 +320,16 @@ def main(argv=None):
     if log_startup_probe:
         from backend.global_logs import start_global_logging, stop_global_logging
         start_global_logging(settings_root() / "logs")
-    _mount_windows_cuda_runtime()
+    is_worker = argv[:1] == ["--worker"]
+    with measure("startup.cuda_check", early=is_worker):
+        _mount_windows_cuda_runtime(early=is_worker)
     if log_startup_probe:
         # Uvicorn 会重设日志，交由 FastAPI startup 重新挂载文件日志。
         stop_global_logging()
-    if argv[:1] == ["--worker"]:
+    if is_worker:
         sys.argv[1:] = argv[1:]
-        from backend import worker
+        with measure("startup.worker_imports", early=True):
+            from backend import worker
         return worker.main()
     from backend import model_registry
     from backend.main import run

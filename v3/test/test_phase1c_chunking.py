@@ -271,7 +271,9 @@ class TestRunQwenASRChunkedIntegration(unittest.TestCase):
         with patch.dict(sys.modules, {"mlx_qwen3_asr": fake_mlx}):
             import backend.core.qwen_asr_runner as runner
             runner = importlib.reload(runner)
-            with patch.object(runner, "_USE_MLX", True), \
+            with tempfile.TemporaryDirectory() as aligner, \
+                 patch.object(runner, "_managed_aligner_path", return_value=aligner), \
+                 patch.object(runner, "_USE_MLX", True), \
                  patch.object(runner, "_extract_audio_chunk"):
                 chunk = runner._transcribe_chunk(
                     model=object(),
@@ -280,6 +282,7 @@ class TestRunQwenASRChunkedIntegration(unittest.TestCase):
                     t_end=1500.0,
                     language="ja",
                 )
+                self.assertEqual(fake_mlx.transcribe.call_args.kwargs["forced_aligner"], aligner)
 
         self.assertEqual(
             chunk["segments"],

@@ -1,9 +1,12 @@
 """Audio extraction via ffmpeg. Migrated from V1.3 in V2.08."""
 import json
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
+from backend import runtime_paths
 from backend.runtime_paths import bundled_bin_dirs, subprocess_no_window_kwargs
 
 # P346: 外部进程超时护栏。ffprobe 只读元数据，应秒级；ffmpeg 抽音频是 I/O 型，
@@ -11,13 +14,6 @@ from backend.runtime_paths import bundled_bin_dirs, subprocess_no_window_kwargs
 # 避免 ffmpeg/ffprobe 在管道环境里等输入而挂住。
 _FFPROBE_TIMEOUT = 30
 _FFMPEG_AUDIO_TIMEOUT = 1800
-
-
-def _remove_quietly(path: Path):
-    try:
-        path.unlink()
-    except (FileNotFoundError, OSError):
-        pass
 
 
 def extract_audio(video_path: str, output_path: str) -> str:
@@ -29,10 +25,22 @@ def extract_audio(video_path: str, output_path: str) -> str:
     (the worker treats an existing audio.wav as a valid cache) and never deletes
     a previously good audio.wav."""
     out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_name(out.name + ".tmp")
-    # P346: 清掉上次进程被强杀可能留下的旧 tmp，避免它被误当本次输出 replace 成最终文件。
-    _remove_quietly(tmp)
+    root = runtime_paths.installed_data_dir()
+    if root is not None:
+        if not out.is_relative_to(root / "jobs") or out.name != "audio.wav":
+            raise ValueError("提取音频需要使用任务缓存目录。")
+        runtime_paths.check_installed_directory(out.parent, create=True)
+        if os.path.lexists(out):
+            raise FileExistsError("任务缓存中已有同名音频，已保留原文件。")
+    else:
+        out.parent.mkdir(parents=True, exist_ok=True)
+    # 同名旧 .tmp 来源不明。只使用这次独占创建的临时文件，失败也不碰别人的。
+    fd, name = tempfile.mkstemp(dir=out.parent, prefix=".tingmo-audio-", suffix=".tmp")
+    tmp = Path(name)
+    try:
+        created = os.fstat(fd)
+    finally:
+        os.close(fd)
     cmd = [
         "ffmpeg", "-nostdin", "-i", video_path,
         "-vn", "-ar", "16000", "-ac", "1",
@@ -42,20 +50,43 @@ def extract_audio(video_path: str, output_path: str) -> str:
         str(tmp), "-y"
     ]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace",
-                           stdin=subprocess.DEVNULL, timeout=_FFMPEG_AUDIO_TIMEOUT,
-                           **subprocess_no_window_kwargs())
-    except subprocess.TimeoutExpired:
-        _remove_quietly(tmp)
-        raise RuntimeError(
-            f"音频提取超时（超过 {_FFMPEG_AUDIO_TIMEOUT} 秒）。视频可能损坏或异常，请重新提交。")
-    if r.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
-        stderr_tail = (r.stderr or "")[-300:]
-        _remove_quietly(tmp)
-        raise RuntimeError(f"音频提取失败: {stderr_tail}")
-    tmp.replace(out)
-    return str(out)
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace",
+                               stdin=subprocess.DEVNULL, timeout=_FFMPEG_AUDIO_TIMEOUT,
+                               **subprocess_no_window_kwargs())
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(
+                f"音频提取超时（超过 {_FFMPEG_AUDIO_TIMEOUT} 秒）。视频可能损坏或异常，请重新提交。")
+        if r.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
+            stderr_tail = (r.stderr or "")[-300:]
+            raise RuntimeError(f"音频提取失败: {stderr_tail}")
+        if root is None:
+            tmp.replace(out)
+            return str(out)
+        runtime_paths.check_private_file(tmp)
+        ready = tmp.lstat()
+        if not os.path.samestat(created, ready) or ready.st_nlink != 1:
+            raise RuntimeError("音频临时文件已被替换，未写入任务缓存。")
+        # 不能用 replace。抽音频期间才出现的用户文件也不得覆盖。
+        if os.name == "nt":
+            tmp.rename(out)
+        else:
+            os.link(tmp, out)
+            tmp.unlink()
+        placed = runtime_paths.direct_path_stat(out)
+        if (not os.path.samestat(ready, placed) or placed.st_nlink != 1
+                or (ready.st_size, ready.st_mtime_ns) != (placed.st_size, placed.st_mtime_ns)):
+            raise RuntimeError("音频缓存已被改动，请检查任务目录。")
+        runtime_paths.record_managed_file(out)
+        return str(out)
+    finally:
+        try:
+            remaining = tmp.lstat()
+            if os.path.samestat(created, remaining) and remaining.st_nlink == 1:
+                tmp.unlink()
+        except OSError:
+            pass
 
 
 def get_video_resolution(video_path: str) -> tuple[int, int]:

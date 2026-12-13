@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import errno
+import hashlib
 import json
 import logging
 import os
@@ -67,7 +68,7 @@ def delete_model_if_idle(model_id: str) -> dict:
 
 def _snapshot_download(repo: str, target: Path, allow_patterns=None,
                        state: dict | None = None, expected_bytes: int | None = 0,
-                       stop_event=None) -> None:
+                       stop_event=None):
     """ModelScope snapshot_download 的统一入口（测试在此打桩）。"""
     os.environ["INTRA_CLOUD_ACCELERATION"] = "false"
     from modelscope.hub.snapshot_download import snapshot_download
@@ -80,6 +81,7 @@ def _snapshot_download(repo: str, target: Path, allow_patterns=None,
     if allow_patterns:
         kwargs["allow_patterns"] = list(allow_patterns)
     snapshot_download(model_id=repo, local_dir=str(target), **kwargs)
+    return getattr(callback, "completed_files", ()) if state is not None else ()
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -275,15 +277,12 @@ def _download_registry_model(model_key: str, state: dict,
     entry = model_registry.get_entry(model_key)
     target = Path(entry["local_dir"])
     try:
-        target.mkdir(parents=True, exist_ok=True)
-        _snapshot_download(entry["repo"], target, state=state,
-                           expected_bytes=entry["size_bytes"],
-                           stop_event=stop_event)
+        files = _download_files(entry, state, stop_event=stop_event)
         if stop_event is not None and stop_event.is_set():
             raise model_manager.DownloadStopped("用户已停止下载")
         if not (target / entry["probe_file"]).is_file():
             raise RuntimeError("模型文件不完整：缺少关键文件")
-        model_registry.write_manifest_v2(model_key, model_dir=target)
+        model_registry.write_manifest_v2(model_key, model_dir=target, files=files)
         state["progress"] = 100
         state["downloading"] = False
         state["speed_bytes_per_sec"] = 0
@@ -326,10 +325,13 @@ def _cuda_entry_parts(name):
     return parts
 
 
-def _extract_cuda_wheel(wheel: Path, packages: Path, stop_event, state=None) -> None:
+def _extract_cuda_wheel(wheel: Path, packages: Path, stop_event, state=None, *, files=None) -> list:
     if state is None:
         state = {}
     state.update(cuda_phase="extract", progress=0, speed_text="正在解压显卡提速组件")
+    if files is None:
+        files = []
+    track = runtime_paths.installed_data_dir() is not None
     with ZipFile(wheel) as archive:
         members = list(_cuda_wheel_members(archive))
         total = sum(member.file_size for member in members)
@@ -339,18 +341,32 @@ def _extract_cuda_wheel(wheel: Path, packages: Path, stop_event, state=None) -> 
         for member in members:
             _check_cuda_stop(stop_event)
             path = packages / member.filename
+            if track:
+                _cuda_path_stat(path.parent, directory=True)
             if member.is_dir():
                 path.mkdir(parents=True, exist_ok=True)
                 continue
             path.parent.mkdir(parents=True, exist_ok=True)
-            with archive.open(member) as source, path.open("wb") as output:
-                while chunk := source.read(1024 * 1024):
-                    _check_cuda_stop(stop_event)
-                    extracted += output.write(chunk)
-                    progress = extracted * 100 // total
-                    if progress != percent:
-                        percent = progress
-                        state["progress"] = progress
+            digest = hashlib.sha256() if track else None
+            created = None
+            try:
+                with archive.open(member) as source, path.open("xb") as output:
+                    if track:
+                        created = os.fstat(output.fileno())
+                    while chunk := source.read(1024 * 1024):
+                        _check_cuda_stop(stop_event)
+                        extracted += output.write(chunk)
+                        if digest is not None:
+                            digest.update(chunk)
+                        progress = extracted * 100 // total
+                        if progress != percent:
+                            percent = progress
+                            state["progress"] = progress
+            finally:
+                # 中止时亦只登记自己独占创建的字节，下一次可以安全移除未完成的安装。
+                if created is not None and os.path.samestat(created, runtime_paths.direct_path_stat(path)):
+                    files.append(runtime_paths.managed_receipt(path, digest.hexdigest()))
+    return files
 
 
 def _cuda_path_stat(path: Path, *, directory=False):
@@ -359,6 +375,8 @@ def _cuda_path_stat(path: Path, *, directory=False):
     except FileNotFoundError:
         return None
     except ValueError as exc:
+        if runtime_paths.installed_data_dir() is not None:
+            raise model_manifest.ProtectedFileError(path) from exc
         raise _CudaInstallError("显卡组件安装位置含有指向别处的链接，请更改保存位置后重试。") from exc
     expected_type = stat.S_ISDIR if directory else stat.S_ISREG
     if not expected_type(info.st_mode):
@@ -398,6 +416,47 @@ def _cuda_access_error(exc: OSError) -> bool:
     return isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in {5, *_CUDA_SHARING_ERRORS}
 
 
+def _remove_recorded_cuda_pack(folder: Path, tag: str) -> None:
+    """安装版只从本人私有、完整未改的安装清单取成员，再复核实际内容。"""
+    from backend.desktop_entry import _read_cuda_manifest
+
+    manifest = folder / "manifest.json"
+    runtime_paths.check_installed_directory(folder)
+    model_manifest.checked_file(manifest)
+    _read_cuda_manifest(folder, tag)
+    records = runtime_paths.runtime_file_receipts(manifest)
+    entries = [(folder, folder.lstat())]
+    for name in records:
+        path = Path(name)
+        if str(path) != name:
+            raise model_manifest.ProtectedFileError(manifest)
+        info = _cuda_path_stat(path)
+        if info is not None:
+            entries.append((path, info))
+    _check_cuda_pack_handles(entries)
+    removed = []
+    protected = None
+    for path, _ in entries[1:]:
+        try:
+            model_manifest.checked_file(path, records[str(path)])
+        except model_manifest.ProtectedFileError:
+            protected = path
+            continue
+        path.unlink()
+        removed.append(path)
+    packages = folder / "site-packages"
+    model_manifest.prune_empty(packages, removed)
+    if _cuda_path_stat(packages, directory=True) and not any(packages.iterdir()):
+        runtime_paths.check_installed_directory(packages)
+        packages.rmdir()
+    other = next((path for path in folder.iterdir() if path != manifest), None)
+    if other or protected:
+        raise model_manifest.ProtectedFileError(protected or other)
+    model_manifest.checked_file(manifest)
+    manifest.unlink()
+    folder.rmdir()
+
+
 def _remove_cuda_pack(folder: Path, tag: str) -> None:
     if (folder.parent not in model_registry.cuda_runtime_roots()
             or not model_registry._CUDA_TAG_PATTERN.fullmatch(tag)
@@ -409,6 +468,9 @@ def _remove_cuda_pack(folder: Path, tag: str) -> None:
             if entries is None:
                 folder_info = _cuda_path_stat(folder, directory=True)
                 if folder_info is None:
+                    return
+                if runtime_paths.installed_data_dir() is not None:
+                    _remove_recorded_cuda_pack(folder, tag)
                     return
                 entries = _managed_cuda_entries(folder, tag, folder_info)
             _check_cuda_pack_handles(entries)
@@ -438,7 +500,10 @@ def _clean_old_cuda_packs(compat_tag: str) -> None:
         try:
             _remove_cuda_pack(old, old.name.removeprefix(".installing-"))
         except (OSError, ValueError) as exc:
-            _log.warning("保留旧显卡包 %s：%s", old.name, _cuda_install_error_message(exc, root=old.parent))
+            message = _cuda_install_error_message(exc, root=old.parent)
+            _log.warning("保留旧显卡包 %s：%s", old.name, message)
+            if runtime_paths.installed_data_dir() is not None:
+                user_log.warning("旧显卡组件有文件未清理，已保留在 %s。%s", old, message)
 
 
 def _check_cuda_pack_handles(entries) -> None:
@@ -484,8 +549,8 @@ def _download_cuda_manifest(path: Path, tag: str, stop_event) -> None:
     # ModelScope 1.37.1 会从混合的 allow_patterns 提取 Root=wheels，
     # 把根目录清单排除在列表外。单文件接口按仓库相对路径精确查找。
     try:
-        model_file_download(model_id=model_registry.CUDA_REPO, file_path=path.name,
-                            local_dir=str(path.parent))
+        downloaded = model_file_download(model_id=model_registry.CUDA_REPO, file_path=path.name,
+                                         local_dir=str(path.parent))
     except NotExistError as exc:
         raise _CudaInstallError("下载源缺少安装信息，请反馈此问题。") from exc
     except Exception as exc:
@@ -494,8 +559,11 @@ def _download_cuda_manifest(path: Path, tag: str, stop_event) -> None:
         if isinstance(exc, FileDownloadError) and "hash validation failed" in str(exc).lower():
             raise _CudaInstallError("显卡组件的安装信息校验没通过，请重试。") from exc
         raise _CudaInstallError(f"无法读取显卡组件的安装信息。{model_manager._friendly_error(str(exc))}") from exc
-    _check_cuda_stop(stop_event)
     _cuda_path_stat(path)
+    if runtime_paths.installed_data_dir() is not None:
+        if not downloaded or Path(downloaded) != path or not runtime_paths.record_managed_file(path):
+            raise model_manifest.ProtectedFileError(path)
+    _check_cuda_stop(stop_event)
     try:
         manifest = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
@@ -503,6 +571,8 @@ def _download_cuda_manifest(path: Path, tag: str, stop_event) -> None:
     except (ValueError, RecursionError) as exc:
         # 防止 SDK 在下次重试时又命中本地的坏清单。
         try:
+            if runtime_paths.installed_data_dir() is not None:
+                model_manifest.checked_file(path)
             path.unlink(missing_ok=True)
         except OSError:
             _log.warning("无法移除下载缓存中的坏清单", exc_info=True)
@@ -536,21 +606,29 @@ def _get_cuda_wheel(download: Path, tag: str, state: dict, stop_event) -> Path:
                              speed_text="已找到之前下载好的安装包，跳过下载")
                 return wheel
             # 只移除这份坏包，保留 SDK 的断点下载缓存。
+            if runtime_paths.installed_data_dir() is not None:
+                model_manifest.checked_file(wheel)
             wheel.unlink()
 
     _check_cuda_stop(stop_event)
     remote_manifest = download / "manifest.json"
     _cuda_path_stat(remote_manifest)
-    download.mkdir(parents=True, exist_ok=True)
+    if runtime_paths.installed_data_dir() is not None:
+        model_manifest.begin_download(download, state)
+        state["_started_files"] = ["manifest.json"]
+    else:
+        download.mkdir(parents=True, exist_ok=True)
     state.update(cuda_phase="manifest", speed_text="正在读取显卡组件的安装信息")
     with _timed_cuda_step("读取清单"):
         _download_cuda_manifest(remote_manifest, tag, stop_event)
     state.update(cuda_phase="download", progress=0, speed_text="等待网络")
     with _timed_cuda_step("下载安装包"):
         try:
-            _snapshot_download(registry.CUDA_REPO, download,
-                               allow_patterns=[f"wheels/{registry.CUDA_WHEEL}"],
-                               state=state, expected_bytes=None, stop_event=stop_event)
+            completed = _snapshot_download(registry.CUDA_REPO, download,
+                                           allow_patterns=[f"wheels/{registry.CUDA_WHEEL}"],
+                                           state=state, expected_bytes=None, stop_event=stop_event)
+            if state.get("_download_folder") and completed:
+                state["_completed_files"] = list(completed)
         except model_manager.DownloadStopped:
             raise
         except Exception as exc:
@@ -567,7 +645,8 @@ def _get_cuda_wheel(download: Path, tag: str, state: dict, stop_event) -> Path:
         if not wheel.is_file():
             raise _CudaInstallError("未下载到显卡安装包，请重试。")
         if model_manifest.sha256_file(wheel) != registry.CUDA_WHEEL_SHA256:
-            wheel.unlink()
+            if runtime_paths.installed_data_dir() is None:
+                wheel.unlink()
             raise _CudaInstallError("显卡包完整性校验失败，请重试下载。")
     return wheel
 
@@ -581,7 +660,12 @@ def _install_cuda_runtime(state: dict, stop_event) -> None:
     _cuda_path_stat(root, directory=True)
     _cuda_path_stat(target, directory=True)
     _check_cuda_stop(stop_event)
-    wheel = _get_cuda_wheel(root / ".downloads" / tag, tag, state, stop_event)
+    digests = {}
+    try:
+        wheel = _get_cuda_wheel(root / ".downloads" / tag, tag, state, stop_event)
+        digests[f"wheels/{wheel.name}"] = model_registry.CUDA_WHEEL_SHA256
+    finally:
+        model_manifest.finish_download(state, digests=digests)
     _check_cuda_stop(stop_event)
     state["total_bytes"] = wheel.stat().st_size
 
@@ -591,12 +675,24 @@ def _install_cuda_runtime(state: dict, stop_event) -> None:
         target.mkdir()
         manifest_path = target / "manifest.json"
         manifest = {"schema_version": 1, "ready": False, "compat_tag": tag}
-        if not write_json_archive(manifest_path, manifest, raise_oserror=True):
+        if not write_json_archive(manifest_path, manifest, raise_oserror=True,
+                                  before_replace=runtime_paths.private_write_guard(manifest_path)):
             raise _CudaInstallError("无法保存显卡组件的安装记录，请检查安装位置后重试。")
         packages = target / "site-packages"
         packages.mkdir(parents=True)
     with _timed_cuda_step("解压"):
-        _extract_cuda_wheel(wheel, packages, stop_event, state)
+        files = []
+        try:
+            if runtime_paths.installed_data_dir() is None:
+                _extract_cuda_wheel(wheel, packages, stop_event, state)
+            else:
+                _extract_cuda_wheel(wheel, packages, stop_event, state, files=files)
+        finally:
+            if files:
+                manifest["files"] = files
+                if not write_json_archive(manifest_path, manifest, raise_oserror=True,
+                                          before_replace=runtime_paths.private_write_guard(manifest_path)):
+                    raise _CudaInstallError("显卡组件安装记录未保存，请检查磁盘空间后重试。")
         try:
             _validated_extension(target, tag, allow_unready=True)
         except (ValueError, FileNotFoundError) as exc:
@@ -613,16 +709,19 @@ def _install_cuda_runtime(state: dict, stop_event) -> None:
     _check_cuda_stop(stop_event)
     state.update(cuda_phase="publish", speed_text="正在保存显卡组件安装记录")
     _cuda_path_stat(manifest_path)
-    if not write_json_archive(manifest_path, {**manifest, "ready": True}, raise_oserror=True):
+    if not write_json_archive(manifest_path, {**manifest, "ready": True}, raise_oserror=True,
+                              before_replace=runtime_paths.private_write_guard(manifest_path)):
         raise _CudaInstallError("无法保存显卡组件的安装记录，请检查安装位置后重试。")
     try:
+        if runtime_paths.installed_data_dir() is not None:
+            model_manifest.checked_file(wheel)
         wheel.unlink(missing_ok=True)
-    except OSError:
+    except (OSError, model_manifest.ProtectedFileError):
         _log.info("已安装，下载缓存暂时无法清理")
 
 
 def _cuda_install_error_message(exc: Exception, *, root: Path | None = None) -> str:
-    if isinstance(exc, _CudaInstallError):
+    if isinstance(exc, (_CudaInstallError, model_manifest.ProtectedFileError)):
         return str(exc)
     if isinstance(exc, BadZipFile):
         return "无法解压显卡安装包，文件可能已损坏。"
@@ -708,6 +807,8 @@ def stop_prepare() -> dict:
                 if process.is_alive():
                     process.kill()
                     process.join(timeout=1)
+                if not process.is_alive() and state and state.get("_download_folder"):
+                    model_manifest.preserve_stopped_download(state)
     return {"ok": True, "stopping": True,
             "message": "已停止准备，已下载部分已保留"}
 
@@ -790,7 +891,8 @@ def get_prepare_status() -> dict:
         "unfixable": list(prepare["unfixable"]),
         "failures": list(prepare.get("failures", ())) if not running else [],
         "models": models,
-        "repair": dict(_repair_state) if _repair_state else None,
+        "repair": ({k: v for k, v in _repair_state.copy().items() if not k.startswith("_")}
+                   if _repair_state else None),
     }
 
 
@@ -821,13 +923,24 @@ def _plan_repair(target: str, whisper_model_id: str | None = None) -> dict:
             "download_size_bytes": entry["size_bytes"]}
 
 
-def _write_manifest_for(entry: dict) -> None:
+def _download_files(entry, state, *, only=None, expected_bytes=None, stop_event=None):
+    def fetch(folder):
+        return _snapshot_download(entry["repo"], folder, allow_patterns=only, state=state,
+                                  expected_bytes=entry["size_bytes"] if expected_bytes is None else expected_bytes,
+                                  stop_event=stop_event)
+    weights = model_manager._MODEL_WEIGHT_SUFFIXES if entry["model_key"] == "whisper" else ()
+    return model_manifest.download_model(Path(entry["local_dir"]), state, fetch,
+                                         only=only, stop_event=stop_event,
+                                         required=(entry["probe_file"],), weights=weights)
+
+
+def _write_manifest_for(entry: dict, files=None) -> None:
     if entry["model_key"] == "whisper":
         model_manager.write_ready_manifest(
-            entry["whisper_model_id"], Path(entry["local_dir"]))
+            entry["whisper_model_id"], Path(entry["local_dir"]), files=files)
     else:
         model_registry.write_manifest_v2(
-            entry["model_key"], model_dir=Path(entry["local_dir"]))
+            entry["model_key"], model_dir=Path(entry["local_dir"]), files=files)
 
 
 def _execute_repair(plan: dict, state: dict | None = None) -> None:
@@ -844,14 +957,13 @@ def _execute_repair(plan: dict, state: dict | None = None) -> None:
             manifest = model_manifest.read_manifest(target)
             # 必须先删坏文件：实测同尺寸坏文件 SDK 会跳过不重下（㉗ SDK 行为 2）
             # P317：safe_member 保证只删模型目录内的文件
-            for rel in plan["bad_files"]:
-                path = model_manifest.safe_member(target, rel)
-                if path.exists():
-                    path.unlink()
-            _snapshot_download(entry["repo"], target,
-                               allow_patterns=list(plan["bad_files"]),
-                               state=state,
-                               expected_bytes=plan["download_size_bytes"])
+            if runtime_paths.installed_data_dir() is None:
+                for rel in plan["bad_files"]:
+                    path = model_manifest.safe_member(target, rel)
+                    if path.exists():
+                        path.unlink()
+            _download_files(entry, state, only=list(plan["bad_files"]),
+                            expected_bytes=plan["download_size_bytes"])
             # 必须复验：allow_patterns 写错文件名 SDK 静默 0 文件（㉗ SDK 行为 3）
             still_bad = model_manifest.find_corrupt_files(
                 target, manifest, only=plan["bad_files"])
@@ -871,13 +983,11 @@ def _execute_repair(plan: dict, state: dict | None = None) -> None:
             state["downloaded_bytes"] = 0
             state["speed_bytes_per_sec"] = 0
             state["speed_text"] = "等待网络"
-        # 整模型兜底：删自管目录（若有）→ 全量重下 → 写 manifest v2
-        if target.exists():
+        # 安装版重新下载到独立目录，保留旧文件直到归属和下载内容都可核实。
+        if runtime_paths.installed_data_dir() is None and target.exists():
             shutil.rmtree(target)
-        target.mkdir(parents=True, exist_ok=True)
-        _snapshot_download(entry["repo"], target, state=state,
-                           expected_bytes=entry["size_bytes"])
-        _write_manifest_for(entry)
+        files = _download_files(entry, state)
+        _write_manifest_for(entry, files=files)
         ready = model_registry.is_model_ready(
             entry["model_key"], entry.get("whisper_model_id"))
         # 收口点②：先备 ready/error，最后翻 repairing:False。

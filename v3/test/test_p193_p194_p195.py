@@ -200,8 +200,9 @@ class TestMainWorkerProgressCallback(unittest.TestCase):
                         "success_count": 8,
                     },
                 )
-                self.assertEqual(main.JOBS["job-1"]["status"], "done")
-                self.assertEqual(main.JOBS["job-1"]["progress"], 100)
+                self.assertEqual(main.JOBS["job-1"]["status"], "error")
+                self.assertEqual(main.JOBS["job-1"]["failure_kind"], "unconfirmed_output")
+                self.assertIsNone(main.JOBS["job-1"]["progress"])
                 # P388：Worker 自报的路径不具权威性。这两个相对路径落在任务
                 # 目录之外、也没通过内容校验，因此不得被登记为可下载成品。
                 self.assertIsNone(main.JOBS["job-1"]["result_video"])

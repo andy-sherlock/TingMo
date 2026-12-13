@@ -4,13 +4,17 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>听墨 · TingMo</title>
+<script type="text/javascript">
+// 首次绘制前确定第五盏灯是否适用，五盏灯从同一帧开始。
+if(/Windows/i.test(navigator.userAgent))document.documentElement.classList.add('windows-ui');
+</script>
 <style>
 @font-face{font-family:"Sarasa UI SC";src:url("fonts/SarasaUiSC-Regular.ttf") format("truetype");font-weight:400;font-style:normal;font-display:swap}
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{
   --bg:#f5f5f7;--card:#fff;--text:#1d1d1f;--sub:#86868b;
   --blue:#0071e3;--red:#ff3b30;--green:#34c759;--yellow:#ff9500;
-  --border:#c7c7cc;--surface:#f0f0f0;
+  --border:#c7c7cc;--surface:#f0f0f0;--check:#34495E;
   --drawer-sub:#626269;--drawer-open:#eef5ff;--warning-ink:#805100;
   --r-sm:8px;--r-md:12px;--r-lg:16px;--r-pill:999px;
   transition:background-color .3s,color .3s;
@@ -18,7 +22,7 @@
 @media(prefers-color-scheme:dark){
   :root{
     --bg:#1c1c1e;--card:#2c2c2e;--text:#f5f5f7;--sub:#98989d;
-    --border:#636366;--surface:#3a3a3c;
+    --border:#636366;--surface:#3a3a3c;--check:#C0D6E8;
     --drawer-sub:#b7b7bf;--drawer-open:#313d4c;--warning-ink:#ffbd65;
   }
 }
@@ -178,18 +182,18 @@ button.update-pill:hover{background:#0066ce}
 .milestone span{font-size:10px;color:var(--sub)}
 .milestone.active span{color:var(--text);font-weight:600}
 .milestone.failed span{color:var(--red);font-weight:600}
+.milestone.skip .milestone-dot{border-style:dashed}
 .job-error-action{margin-left:8px;border:1px solid var(--blue);background:var(--card);color:var(--blue);border-radius:var(--r-sm);padding:2px 10px;font-size:11px;cursor:pointer}
 .job-card-error.job-retry-status{color:var(--sub);background:var(--surface);border-color:var(--border)}
 
 /* ── Env Bar ── */
 .env-bar{display:flex;gap:10px;margin-bottom:20px;flex-wrap:wrap;justify-content:center}
 .env-item{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--sub);background:var(--card);border-radius:20px;padding:6px 14px;position:relative}
-.env-dot{width:7px;height:7px;border-radius:50%;flex-shrink:0}
+.env-dot{width:7px;height:7px;border-radius:50%;flex:0 0 7px;box-shadow:none}
 .env-dot.ok{background:var(--green)}.env-dot.warn{background:var(--yellow)}.env-dot.err{background:var(--red)}
-.env-dot.checking{background:var(--border);box-shadow:none;animation:pulseDot 1.1s ease-in-out infinite}
-@keyframes pulseDot{0%,100%{opacity:.4}50%{opacity:1}}
-.env-status-line.env-first-result .env-dot{animation:env-dot-ready .3s ease-out}
-@keyframes env-dot-ready{from{background:var(--sub)}}
+.env-dot.checking{background:var(--check);box-shadow:none;animation:pulseDot 1.1s ease-in-out infinite}
+@keyframes pulseDot{0%,100%{opacity:.66}50%{opacity:1}}
+@media(prefers-reduced-motion:reduce){.env-dot.checking{animation:none}}
 .env-guide-btn{font-size:11px;background:none;border:none;color:var(--blue);cursor:pointer;padding:0}
 .env-guide{display:none;position:absolute;top:100%;left:0;margin-top:4px;background:var(--card);border:1px solid var(--border);border-radius:var(--r-sm);padding:10px 14px;font-size:11px;line-height:1.7;z-index:10;min-width:260px;box-shadow:0 4px 12px rgba(0,0,0,.1)}
 .env-guide.open{display:block}
@@ -416,8 +420,7 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 .job-card-body{background:var(--card);border-radius:var(--r-md);padding:14px 18px}
 .job-card-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
 .job-card-name{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.job-card-wait{margin-top:8px;font-size:12px;color:var(--drawer-sub);line-height:1.5;overflow-wrap:anywhere}
-.job-card:is(.job-card-done,.job-card-error-terminal,.job-card-interrupted,.job-card-partial) .job-card-wait{display:none}
+.job-card:is(.job-card-error-terminal,.job-card-interrupted,.job-card-partial) .progress-bar{display:none}
 .job-card .progress-bar{height:4px;background:var(--surface);border-radius:2px;overflow:hidden;margin:6px 0}
 .job-card .progress-fill{height:100%;width:0;background:var(--blue);border-radius:2px;transition:width .3s}
 .job-card .progress-fill.working{animation:pulse 2s ease-in-out infinite}
@@ -774,7 +777,6 @@ const DEFAULT_MODEL='large-v2';
 const desktopInvoke=window.__TAURI_INTERNALS__?.invoke;
 let desktopPort=0, desktopToken='', desktopLogPath='';
 let desktopWrites=0, desktopClosing=false;
-if(/Windows/i.test(navigator.userAgent))document.documentElement.classList.add('windows-ui');
 
 // 桌面资源页常驻，后端重启时也不用重新载入页面。浏览器仍使用原有的同源地址。
 function backendUrl(path){
@@ -822,21 +824,32 @@ function getSimulateParam(){
 
 // ============ Env（检测三层表达：启动检测横幅 / 顶部就绪状态行 / 异常橙色横幅） ============
 let _backendReachable=true;
-let _envCheckedOnce=false;
+const envCheckingMarkup=$('envPill').innerHTML;
+let envRequest=0;
 let _prepareBannerActive=false;
 let _prepareFailure=null;
 const CUDA_IGNORE_KEY='tingmo-cuda-ignored-version';
+function showEnvChecking(){
+  const pill=$('envPill');
+  pill.innerHTML=envCheckingMarkup;
+  pill.classList.add('show');
+}
 function reloadEnv(){
   const url='/api/env'+getSimulateParam();
   const model=State.settings.model;
   const generation=backendPollGeneration;
+  const request=++envRequest;
+  const current=()=>generation===backendPollGeneration&&State.settings.model===model&&request===envRequest;
+  showEnvChecking();
   return fetch(url,{cache:'no-store'}).then(r=>{
     if(!r.ok)throw new Error('环境查询失败');
     return r.json();
   }).then(d=>{
-    if(generation===backendPollGeneration&&State.settings.model===model){_backendReachable=true;renderEnv(d)}
+    if(current()){_backendReachable=true;renderEnv(d)}
   }).catch(()=>{
-    if(generation===backendPollGeneration&&State.settings.model===model)renderBackendUnreachable();
+    if(!current())return;
+    if(latestEnvStatus)renderEnv(latestEnvStatus);
+    renderBackendUnreachable();
   });
 }
 function renderBackendUnreachable(){
@@ -922,14 +935,11 @@ function renderEnv(d){
     items.push({key:'cuda',dot:cuda.status==='enabled'?'ok':failed?'err':'warn',name:'显卡组件',detail,open});
   }
   renderEnvStatusLine(items);
-  if(!_envCheckedOnce)$('envPill').classList.add('env-first-result');
-  else $('envPill').classList.remove('env-first-result');
   $('envPill').classList.add('show');
   if(!_prepareBannerActive&&!enabling){
     if(ignored)$('envBanner').classList.remove('show');
     else renderEnvBanner(d,blocking,cuda,cudaText,cudaProbeFailed,cudaOnly,version);
   }
-  _envCheckedOnce=true;
   if(typeof refreshStartupButton==='function')refreshStartupButton();
   // Fix #9: disable burn when libass missing; disable burn+mux when ffmpeg missing
   window._hasFfmpeg=Boolean(ff.installed);
@@ -977,7 +987,7 @@ function renderEnvBanner(d,blocking,cuda,cudaText,cudaProbeFailed,cudaOnly,ignor
   b.className='env-banner show warn';
   b.innerHTML='<div class="env-banner-row"><div class="env-banner-text grow"><strong id="envBannerTitle"></strong>'+
     (ffmpegMissing?videoHelp:'')+
-    (showLocation?'<div class="env-location"><span id="prepareSavePath"></span> <a href="#" id="prepareDataLocation">更改位置</a></div>':'')+
+    (showLocation?'<div class="env-location"><span id="prepareSavePath"></span> <a href="#" id="prepareDataLocation" hidden>更改位置</a></div>':'')+
     (cudaOnly?'<div class="env-location">仍可生成字幕。识别增强暂用处理器，速度可能较慢。语音识别会单独检查能否用显卡。 <a href="#" id="envBannerLogs">打开日志文件夹</a></div>':'')+'</div>'+
     (action?'<button type="button" class="btn-small" id="envBannerAction"></button>':'')+
     (ignoreVersion?'<button type="button" class="btn-plain" id="envBannerIgnore">忽略</button>':'')+'</div>';
@@ -993,10 +1003,7 @@ function renderEnvBanner(d,blocking,cuda,cudaText,cudaProbeFailed,cudaOnly,ignor
       try{await action.run()}finally{button.disabled=false}
     };
   }
-  if(showLocation){
-    updatePrepareSavePath();
-    $('prepareDataLocation').onclick=e=>{e.preventDefault();return viewDataDirectories()};
-  }
+  if(showLocation)updatePrepareSavePath();
   if(ignoreVersion)$('envBannerIgnore').onclick=()=>{
     if(_prepareBannerActive)return;
     localStorage.setItem(CUDA_IGNORE_KEY,ignoreVersion);
@@ -1227,23 +1234,33 @@ $('savePathBtn').addEventListener('click',()=>{
   if(!settingsLocked)viewDataDirectories(true);
 });
 let actualOutputDirectory='', downloadDirectory='', outputDirectoryRequest=0;
+let canChangeDataRoot=false;
 function updateSavePathDisplay(){$('savePathDisplay').textContent=actualOutputDirectory||State.settings.savePath||'默认成品文件夹'}
 function updatePrepareSavePath(){
   const path=$('prepareSavePath');
   if(path)path.textContent=downloadDirectory?'模型与组件将下载到：'+downloadDirectory:'正在读取模型与组件保存位置…';
+  const link=$('prepareDataLocation');
+  if(link){
+    link.hidden=!canChangeDataRoot;
+    link.onclick=canChangeDataRoot?e=>{e.preventDefault();return viewDataDirectories()}:null;
+  }
 }
 function showActualOutputDirectory(data){
   if(typeof data?.output==='string'&&data.output){actualOutputDirectory=data.output;updateSavePathDisplay()}
-  if(typeof data?.root==='string'&&data.root){downloadDirectory=data.root;updatePrepareSavePath()}
+  canChangeDataRoot=data?.fixed_root===false&&typeof data.root==='string'&&!!data.root;
+  if(typeof data?.root==='string'&&data.root)downloadDirectory=data.fixed_root&&data.models?data.models:data.root;
+  updatePrepareSavePath();
 }
 async function loadActualOutputDirectory(){
   const request=++outputDirectoryRequest;
   try{
     const response=await fetchWithTimeout('/api/data-directory',{cache:'no-store'},3000);
-    if(!response.ok)return;
+    if(!response.ok)throw new Error('无法读取资料位置');
     const data=await response.json();
     if(request===outputDirectoryRequest)showActualOutputDirectory(data);
-  }catch(e){}
+  }catch(e){
+    if(request===outputDirectoryRequest){canChangeDataRoot=false;updatePrepareSavePath()}
+  }
 }
 
 // ============ Subtitle ============
@@ -2150,6 +2167,8 @@ function hasNameWarning(summary){
 function taskStateView(state,details={}){
   const result=(state&&state.result)||{},quality=result.quality||{},actions=(state&&state.actions)||{},counts=(state&&state.progress)||{};
   return {status:state&&state.status,stage:state&&state.phase,progress:state&&state.percent,
+    substage:state?.substage,output_mode:state?.output_mode,translation_skipped:state?.translation_skipped===true,
+    delivery_status:result.delivery_status,
     failure_kind:result.failure_kind,download_error_reason:result.download_error_reason,
     message:state&&state.display_message,detail:state&&state.activity,
     output_ready:Boolean(result.output_ready),can_show_output_folder:Boolean(result.can_show_output_folder),
@@ -2214,7 +2233,7 @@ function reconnectJobs(){
       else if(state.status==='partial'){if(isPartialIgnored(jid,view)&&!view.export_layout_notice){removeActiveJobId(jid);return}addJobCard(jid,filename);markRestoredCard(jid,'partial');handlePartialState(jid,view,mayShow||$('vbSub')?.videoChoice?.jobId===jid)}
       else if(state.status==='error'){addJobCard(jid,filename);markRestoredCard(jid,'error');renderCardError(jid,view);showTranscriptionShortfall(view,true,jid);if(!state.actions.resume_action&&view.failure_kind!=='no_key')removeActiveJobId(jid)}
       else if(state.status==='model_missing'){showRecoveryModelMissingModal({config:details.config||{}},filename);removeActiveJobId(jid)}
-      else if(state.status==='interrupted'){if(!['accept','save','download'].includes((state.actions||{}).resume_action)&&!isOriginalModelReady(details.config||{})){showRecoveryModelMissingModal({config:details.config||{}},filename);removeActiveJobId(jid);return}addJobCard(jid,filename);markRestoredCard(jid,'interrupted');renderInterruptedCard(jid,(state.actions||{}).resume_action);delete activeJobs[jid]}
+      else if(state.status==='interrupted'){if(!['accept','save','download'].includes((state.actions||{}).resume_action)&&!isOriginalModelReady(details.config||{})){showRecoveryModelMissingModal({config:details.config||{}},filename);removeActiveJobId(jid);return}addJobCard(jid,filename);markRestoredCard(jid,'interrupted');renderInterruptedCard(jid,(state.actions||{}).resume_action,taskStateView(state));delete activeJobs[jid]}
       else{removeActiveJobId(jid)}
     }).catch(()=>{setTimeout(()=>reconnectOne(jid),2000)});
   };
@@ -2286,9 +2305,10 @@ function openRepairModal(target,onReady){
   ]);
 }
 async function viewDataDirectories(showOutput=false){
+  let request;
   try{
     await _configSavePromise;
-    const request=++outputDirectoryRequest;
+    request=++outputDirectoryRequest;
     const response=await fetch('/api/data-directory',{cache:'no-store'});
     if(!response.ok)throw new Error();
     const data=await response.json();
@@ -2303,14 +2323,21 @@ async function viewDataDirectories(showOutput=false){
     if(data.previous?.length)lines.push('仍可使用以前保存的模型和任务  '+data.previous.join('、'));
     if(data.warning)lines.push(data.warning);
     if(data.error)lines.push(data.error);
-    const actions=[{label:'更改模型和任务文件的位置',onClick:()=>chooseDataDirectory(data.root,showOutput)}];
+    const actions=[];
+    if(canChangeDataRoot)actions.push({label:'更改模型和任务文件的位置',onClick:()=>chooseDataDirectory(data.root,showOutput)});
     if(showOutput)actions.push({label:'更改成品位置',onClick:()=>chooseDataDirectory(data.output,true,true)});
     actions.push({label:'关闭'});
     setInfoModal(showOutput?'保存位置':'模型和任务文件的位置',lines.join('\n'),actions);
-  }catch(e){showToast('暂时无法查看保存位置，请稍后重试')}
+  }catch(e){
+    if(request!==undefined&&request!==outputDirectoryRequest)return;
+    canChangeDataRoot=false;updatePrepareSavePath();
+    showToast('暂时无法查看保存位置，请稍后重试');
+  }
 }
 async function chooseDataDirectory(current,showOutput,outputOnly=false){
+  if(!outputOnly&&!canChangeDataRoot)return;
   const change=async root=>{
+    if(!outputOnly&&!canChangeDataRoot)return;
     if(settingsLocked){showToast('请等当前任务结束后再更改位置');return}
     try{
       if(outputOnly){
@@ -2581,7 +2608,8 @@ function handleFoundJob(d,filename,showCurrent=true){
       config:details.config||{},video_filename:state.video_filename||details.video_filename||filename};
   }
   let card=document.getElementById('card-'+d.job_id);
-  if(d.status==='model_missing'||((d.status==='interrupted'||d.status==='error')&&!['accept','save','download'].includes(d.resume_action)&&!isOriginalModelReady(d.config||{}))){
+  const outputError=['invalid_export_material','unconfirmed_output','partial_delivery_failed','project_record_save_failed','product_delivery_failed'].includes(d.failure_kind);
+  if(d.status==='model_missing'||(!outputError&&(d.status==='interrupted'||d.status==='error')&&!['accept','save','download'].includes(d.resume_action)&&!isOriginalModelReady(d.config||{}))){
     if(!showCurrent)return;
     showRecoveryModelMissingModal(d,filename);
     checkAllDone();sbtn.disabled=false;refreshStartBtn();
@@ -2608,7 +2636,7 @@ function handleFoundJob(d,filename,showCurrent=true){
   if(d.status==='interrupted'){
     // D-1 补修 C2：只显示原中断卡（带一键继续），不接回、不开跑。
     if(!card)addJobCard(d.job_id,d.video_filename||filename,d.config);
-    renderInterruptedCard(d.job_id,d.resume_action);delete activeJobs[d.job_id];
+    renderInterruptedCard(d.job_id,d.resume_action,d);delete activeJobs[d.job_id];
     if(showCurrent){checkAllDone();refreshStartBtn()}return
   }
   if(d.status==='error'){
@@ -2624,7 +2652,7 @@ function handleFoundJob(d,filename,showCurrent=true){
     if(step){step.textContent='正在恢复处理…';step.style.color=''}
     if(fill){fill.style.width='0%';fill.style.background=''}
     if(!activeJobs[d.job_id]){activeJobs[d.job_id]={ws:null,pollTimer:null,filename:card.querySelector('.job-card-name').textContent,config:{...d.config}}}
-connectCard(d.job_id)
+    connectCard(d.job_id,{stage:d.stage,skipTranslation:d.translation_skipped});
     if(showCurrent){card.scrollIntoView({behavior:'smooth'});showToast('已恢复任务，正在继续处理…')}
   }
   saveActiveJobs();
@@ -2824,30 +2852,30 @@ function syncUI(){
 // ── Multi-job ──
 const activeJobs={};
 let settingsLocked=false;
-function formatJobProgressText({phase,substage,display_message,activity,output_mode,percent}){
+function formatJobProgressText({phase,substage,display_message,activity,output_mode}){
   const labels={
-    download:'正在下载视频',extract:'正在分析视频',transcribe:'正在识别语音',
-    translate:'正在翻译字幕',subtitle:'正在生成字幕文件'
+    download:'正在下载视频',extract:'正在分析视频',transcribe:'正在听写',
+    translate:'正在翻译字幕',subtitle:output_mode==='txt'?'正在生成文稿':'正在生成字幕文件',
+    validate:'正在检查成品',copy:output_mode==='txt'?'正在保存文稿':'正在保存成品'
   };
   let text;
   if(phase==='burn'){
-    if(percent===100)return '处理完成';
     text=substage==='video_ready'?'带字幕的视频已生成':'正在生成带字幕的视频';
     if(output_mode==='burn')text+='（字幕固定在画面上）';
     if(output_mode==='mux')text+='（字幕可在播放器里开关）';
   }else if(phase==='transcribe'){
+    const preparingText=output_mode==='txt'?'正在整理文稿':'正在整理字幕';
     const steps={
-      preparing_recognition:'正在启动语音引擎，加载后马上开始…',
-      recognizing_speech:'正在识别语音',
-      analyzing_sound:'正在分辨说话声和其他声音',
-      completed:'语音识别完成',
-      checking_speech_timing:'正在校准人声时间',
+      preparing_recognition:'正在准备听写',
+      recognizing_speech:/^正在听写 · 已处理 (?:\d+ 分钟(?:\d+ 秒)?|\d+ 秒)音频$/.test(display_message)?display_message:'正在听写',
+      organizing:preparingText,analyzing_sound:preparingText,completed:preparingText,
+      checking_speech_timing:output_mode==='txt'?'正在检查文稿':'正在校准人声时间',
       checking_subtitles:'正在检查字幕文字'
     };
     text=steps[substage];
   }
   text=text||display_message||labels[phase]||'处理中…';
-  return activity?`${text}（${activity}）`:text;
+  return activity&&!(phase==='copy'&&activity.includes('100%'))?`${text}（${activity}）`:text;
 }
 function formatJobErrorText(message){
   const raw=message||'处理失败';
@@ -2871,12 +2899,11 @@ function addJobCard(jid,filename,config=State.settings,online=false){
   card.innerHTML=
     '<div class="job-card-body">'+
     '<div class="job-card-header"><span class="job-card-name"></span></div>'+
-    `<div class="progress-bar"><div class="progress-fill${online?' indeterminate':''}" id="fill-${jid}"></div></div>`+
+    `<div class="progress-bar"><div class="progress-fill indeterminate" id="fill-${jid}"></div></div>`+
     `<div class="milestones" id="ms-${jid}">`+
       _MILESTONES.map(m=>`<div class="milestone"><div class="milestone-dot"></div><span>${m}</span></div>`).join('')+
     `</div>`+
-    `<div class="job-card-status-row"><div class="job-card-step" id="step-${jid}">${initialStep}</div><div class="job-card-percent" id="pct-${jid}">0%</div><button class="job-card-stop" id="stop-${jid}" onclick="cancelCard('${jid}')">删除任务</button></div>`+
-    `<p class="job-card-wait" id="wait-${jid}" hidden></p>`+
+    `<div class="job-card-status-row"><div class="job-card-step" id="step-${jid}">${initialStep}</div><div class="job-card-percent" id="pct-${jid}"></div><button class="job-card-stop" id="stop-${jid}" onclick="cancelCard('${jid}')">删除任务</button></div>`+
     `<div class="job-card-quality" id="quality-${jid}"></div>`+
     `<div class="job-card-result" id="result-${jid}"></div>`+
     `<div class="job-card-error" id="err-${jid}"></div>`+
@@ -2887,17 +2914,20 @@ function addJobCard(jid,filename,config=State.settings,online=false){
   activeJobs[jid]={ws:null,pollTimer:null,filename:safeName,config:{...config}};
 }
 function normalizeJobPercent(percent){
-  const n=Number(percent);
-  if(!Number.isFinite(n))return 0;
-  return Math.max(0,Math.min(100,Math.round(n)));
+  if(!Number.isFinite(percent)||percent<0||percent>100)return null;
+  return Math.min(99,Math.round(percent));
+}
+function clearCardProgress(jid){
+  const job=activeJobs[jid];if(job)job.lastWorkflowProgress=undefined;
+  const fill=$('fill-'+jid),pct=$('pct-'+jid);
+  if(fill){fill.style.width='0%';fill.style.background='';fill.classList.remove('working','indeterminate')}
+  if(pct)pct.textContent='';
 }
 function applyWorkflowProgress(jid,workflowProgress,runId){
-  if(workflowProgress==null||workflowProgress==='')return;
-  const value=Number(workflowProgress);
-  if(!Number.isFinite(value)||value<0||value>100)return;
   const job=activeJobs[jid];if(!job)return;
   if(runId!=null&&runId!==job.lastRunId){job.lastRunId=runId;job.lastWorkflowProgress=undefined}
-  const pct=value;
+  const pct=normalizeJobPercent(workflowProgress);
+  if(pct===null){clearCardProgress(jid);return}
   if(job.lastWorkflowProgress!==undefined&&pct<job.lastWorkflowProgress)return;
   job.lastWorkflowProgress=pct;
   const fill=$('fill-'+jid),pctEl=$('pct-'+jid);
@@ -2911,23 +2941,28 @@ function setJobProgress(jid,state){
   applyWorkflowProgress(jid,percent,run_id);
   if(fill){
     fill.style.background='';
-    fill.classList.toggle('indeterminate',status==='queued'||(status==='running'&&phase==='download'&&pct===0));
-    fill.classList.toggle('working',phase==='transcribe'&&pct>=10&&pct<35);
+    fill.classList.toggle('indeterminate',pct===null||status==='queued'||(status==='running'&&phase==='download'&&pct===0));
+    fill.classList.toggle('working',phase==='transcribe'&&pct!==null&&pct>=10&&pct<35);
   }
   if(step){step.textContent=formatJobProgressText(state);step.style.color=''}
-  updateMilestones(jid,phase,substage,pct);
+  updateMilestones(jid,phase,substage,pct,state.translation_skipped);
 }
 // 进度条下的里程碑圆点：走到哪个亮哪个，完成的变绿
-function updateMilestones(jid,stage,substage,percent){
+function updateMilestones(jid,stage,substage,percent,skipTranslation=false,failed=false){
   const box=$('ms-'+jid);if(!box)return;
-  let idx=({download:0,extract:0,transcribe:1,translate:3,subtitle:4,burn:4})[stage];
-  if(idx===undefined)return;
-  // 实时识别到 32%，从 33% 开始检查人声时间和字幕文字。
-  if(stage==='transcribe'&&(percent>=33||['checking_speech_timing','checking_subtitles'].includes(substage)))idx=2;
+  let idx=({start:0,download:0,extract:0,transcribe:1,subtitle_check:2,translate:3,
+    subtitle:4,burn:4,validate:4,copy:4,save:4})[stage]??-1;
+  if(stage==='transcribe'&&(percent>=33||['organizing','analyzing_sound','completed','checking_speech_timing','checking_subtitles'].includes(substage)))idx=2;
   box.querySelectorAll('.milestone').forEach((el,i)=>{
-    el.classList.remove('failed');
-    el.classList.toggle('done',i<idx);
-    el.classList.toggle('active',i===idx);
+    const skip=i===3&&idx===4&&skipTranslation;
+    if(i===3){
+      const label=el.querySelector?.('span');
+      if(label)label.textContent=skip?'无需翻译':'翻译';
+      el.classList.toggle('skip',skip);
+    }
+    el.classList.toggle('failed',failed&&i===idx);
+    el.classList.toggle('done',!skip&&i<idx);
+    el.classList.toggle('active',!failed&&i===idx);
   });
 }
 function finishMilestones(jid){
@@ -2956,23 +2991,23 @@ function terminalJobReason(message){
 function terminalVideoSubtitle(message){
   return terminalJobReason(message)==='interrupted'?'任务已中断':'处理失败';
 }
-function errorStageText(stage,failureKind){
+function errorStageText(stage,failureKind,substage,mode){
   if(failureKind==='no_key')return '等待填写 API Key';
   if(failureKind==='url_download_failed')return '画面下载失败';
   if(failureKind==='url_audio_missing'||failureKind==='url_audio_ambiguous')return '音频下载失败';
-  const stageLabel={download:'下载视频',extract:'分析视频',transcribe:'识别语音',translate:'翻译字幕',subtitle:'生成字幕文件',burn:'生成带字幕的视频'}[stage]||'处理任务';
+  if(failureKind==='project_record_save_failed')return '成品已保存，记录待更新';
+  if(failureKind==='partial_delivery_failed')return '配套字幕待保存';
+  if(failureKind==='invalid_export_material')return '无法继续保存';
+  if(failureKind==='unconfirmed_output')return '成品尚未确认';
+  if(failureKind==='product_delivery_failed')return mode==='txt'?'文稿保存失败':'成品保存失败';
+  if(stage==='subtitle_check'||(stage==='transcribe'&&['checking_subtitles','checking_speech_timing'].includes(substage)))return mode==='txt'?'检查文稿失败':'检查字幕失败';
+  const stageLabel={download:'下载视频',extract:'分析视频',transcribe:'识别语音',translate:'翻译字幕',
+    subtitle:mode==='txt'?'生成文稿':'生成字幕文件',burn:'生成带字幕的视频',validate:'成品校验',copy:'成品保存',save:'成品保存'}[stage]||'处理任务';
   if(['output_mux_failed','output_mux_timeout','output_burn_failed','output_burn_timeout','output_identity_unknown','ffmpeg_not_installed'].includes(failureKind))return '生成带字幕的视频失败';
   return stageLabel+'失败';
 }
-function failMilestones(jid,stage){
-  const box=$('ms-'+jid);if(!box)return;
-  const index={download:0,extract:0,transcribe:1,translate:3,subtitle:4,burn:4}[stage];
-  if(index===undefined)return;
-  box.querySelectorAll('.milestone').forEach((element,i)=>{
-    element.classList.toggle('done',i<index);
-    element.classList.toggle('failed',i===index);
-    element.classList.remove('active');
-  });
+function failMilestones(jid,stage,substage,skipTranslation){
+  updateMilestones(jid,stage,substage,null,skipTranslation,true);
 }
 // B2：成品已经交付到用户目录，应用内不再提供下载，只提供「在文件夹中显示」。
 // 显示与否只看后端的 can_show_output_folder，前端不推导、不保存任何路径。
@@ -3045,17 +3080,27 @@ function renderTranslationSummary(jid,msg){
   return nameWarning;
 }
 function renderCardError(jid,msg){
-  const fill=$('fill-'+jid),pct=$('pct-'+jid),step=$('step-'+jid),card=$('card-'+jid),err=$('err-'+jid);
+  const step=$('step-'+jid),card=$('card-'+jid),err=$('err-'+jid);
   const stop=$('stop-'+jid);if(stop)stop.textContent='删除任务';
   const downloadFailed=msg.resume_action==='download';
+  const saveFailed=['product_delivery_failed','partial_delivery_failed','project_record_save_failed',
+    'invalid_export_material','unconfirmed_output'].includes(msg.failure_kind);
+  const retrySave=msg.can_resume&&msg.resume_action==='save'&&!['invalid_export_material','unconfirmed_output'].includes(msg.failure_kind);
   const box=$('vbSub');
-  if(box?.videoChoice?.jobId===jid)box.textContent=terminalVideoSubtitle(msg.message);
-  if(fill){fill.style.width='100%';fill.style.background='var(--red)';fill.classList.remove('working','indeterminate')}
-  if(pct)pct.textContent=downloadFailed?'—':'100%';
-  if(step){step.textContent=errorStageText(msg.stage,msg.failure_kind);step.style.color='var(--red)'}
-  if(card)card.classList.add('job-card-error-terminal');
+  if(box?.videoChoice?.jobId===jid){
+    const header={partial_delivery_failed:'已保存 1 / 2 份',project_record_save_failed:'已保存 · 记录待更新',
+      invalid_export_material:'定稿待核对',unconfirmed_output:'成品尚未确认',
+      product_delivery_failed:msg.output_mode==='txt'?'文稿待保存':'成品待保存'};
+    box.textContent=header[msg.failure_kind]||terminalVideoSubtitle(msg.message);
+  }
+  clearCardProgress(jid);
+  if(step){step.textContent=errorStageText(msg.stage,msg.failure_kind,msg.substage,msg.output_mode);step.style.color='var(--red)'}
+  if(card){
+    card.classList.remove('job-card-done','job-card-partial','job-card-interrupted','job-card-download-failed');
+    card.classList.add('job-card-error-terminal');
+  }
   if(downloadFailed&&card)card.classList.add('job-card-download-failed');
-  failMilestones(jid,msg.stage);
+  failMilestones(jid,saveFailed?'copy':msg.stage,msg.substage,msg.translation_skipped);
   const errorMessage=msg.message||'处理失败，请稍后重试。';
   if(err){err.textContent=msg.failure_kind?errorMessage:formatJobErrorText(errorMessage);err.classList.add('show');renderErrorActions(err,msg);if(typeof document!=='undefined'&&err.appendChild){
     if(msg.failure_kind==='no_key'){
@@ -3078,11 +3123,14 @@ function renderCardError(jid,msg){
         try{await resumeInterruptedJob(jid,retry)}finally{if(stop)stop.disabled=false}
       };
       err.appendChild(retry)
-    }else if(msg.resume_action==='retry'||msg.resume_action==='accept'||msg.resume_action==='save'){
+    }else if(retrySave||(!saveFailed&&['retry','accept'].includes(msg.resume_action))){
       const resume=document.createElement('button');resume.className='job-error-action';
-      resume.textContent=msg.resume_action==='retry'?'重试未翻译的句子':'继续保存成品';
-      resume.onclick=()=>resumeInterruptedJob(jid,resume,{exportOnly:msg.resume_action==='accept'||msg.resume_action==='save',recheck:msg.resume_action==='retry'});err.appendChild(resume)
-    }else{
+      const repair=msg.failure_kind==='project_record_save_failed';
+      resume.textContent=msg.resume_action==='retry'?'重试未翻译的句子':repair?'补写任务记录':'继续保存成品';
+      resume.onclick=()=>resumeInterruptedJob(jid,resume,{exportOnly:msg.resume_action!=='retry',
+        recheck:msg.resume_action==='retry',repair,delivery:msg.delivery_status,mode:msg.output_mode,
+        skipTranslation:msg.translation_skipped});err.appendChild(resume)
+    }else if(!saveFailed&&msg.resume_action!=='save'){
       // D-1 补修 C2（用户 2026-10-02 定）：重拖出错任务只显示原卡片，所以一般出错也要给一个能点的出口；
       // 与中断卡「一键继续」同一条路（先门口检测，接着用已有的中间结果）。
       const restart=document.createElement('button');restart.className='job-error-action';
@@ -3107,16 +3155,16 @@ async function openJobLog(jid,button){
     if(button)button.disabled=false;
   }
 }
-function renderInterruptedCard(jid,resumeAction){
+function renderInterruptedCard(jid,resumeAction,msg={}){
   // 中断任务仍需确认才能删除。重新接上运行时由 connectCard 摘掉中断样式。
   const card=$('card-'+jid);if(card)card.classList.add('job-card-interrupted');
   const stop=$('stop-'+jid);if(stop)stop.textContent='删除任务';
-  const step=$('step-'+jid),fill=$('fill-'+jid),pct=$('pct-'+jid),err=$('err-'+jid);
+  const step=$('step-'+jid),err=$('err-'+jid);
   if(step){step.textContent='任务已中断';step.style.color='var(--yellow)'}
   const box=$('vbSub');
   if(step&&box?.videoChoice?.jobId===jid)box.textContent=step.textContent;
-  if(fill){fill.style.width='0%';fill.style.background='var(--yellow)';fill.classList.remove('working','indeterminate')}
-  if(pct)pct.textContent='—';
+  clearCardProgress(jid);
+  updateMilestones(jid,msg.stage,msg.substage,null,msg.translation_skipped);
   if(err){
     const exportOnly=['accept','save'].includes(resumeAction);
     err.innerHTML='';err.classList.add('show');
@@ -3124,7 +3172,8 @@ function renderInterruptedCard(jid,resumeAction){
     button.textContent=resumeAction==='download'?'继续下载':exportOnly?'继续保存成品':'从上次保存的进度继续';
     // 链接输入框失焦会切换页面场景，避免在按下按钮与点中按钮之间移走卡片。
     button.onmousedown=event=>{if(document.activeElement===uri)event.preventDefault()};
-    button.onclick=()=>resumeInterruptedJob(jid,button,{exportOnly,recheck:resumeAction==='retry'});
+    button.onclick=()=>resumeInterruptedJob(jid,button,{exportOnly,recheck:resumeAction==='retry',
+      mode:msg.output_mode,skipTranslation:msg.translation_skipped});
     err.appendChild(button);
   }
 }
@@ -3195,17 +3244,26 @@ async function resumeInterruptedJob(jid,button,opts={}){
       if(button)button.disabled=false;
       return false;
     }
+    if(response.status===409&&opts.exportOnly){
+      // 点击前定稿或已交付文件可能已变化。让本轮核验结果决定还能做什么。
+      const latest=await fetch('/api/jobs/'+jid+'?require_fresh=true',{cache:'no-store'});
+      if(latest.ok){
+        const current=await latest.json();
+        if(current.state?.job_id===jid&&['done','partial','error','interrupted'].includes(current.state.status)){
+          finishFound(current);
+          return false;
+        }
+      }
+    }
     if(!response.ok||result.ok===false||result.status!=='running')throw new Error(result.error||'任务暂时无法继续');
     if(!activeJobs[jid]){const nameEl=(document.getElementById('card-'+jid)||{querySelector:()=>null}).querySelector('.job-card-name');activeJobs[jid]={ws:null,pollTimer:null,filename:nameEl?nameEl.textContent:'恢复任务',config:{}}}
     activeJobs[jid].config={...(result.config||activeJobs[jid].config||{}),...('savePath' in body?{savePath:body.savePath}:{})};
-    const step=$('step-'+jid),fill=$('fill-'+jid),err=$('err-'+jid);
+    const step=$('step-'+jid),err=$('err-'+jid);
     const card=$('card-'+jid);
-    if(card?.classList.contains('job-card-download-failed')){
-      if(fill)fill.style.width='0%';
-      const pct=$('pct-'+jid);if(pct)pct.textContent='0%';
-    }
-    if(step){step.textContent='正在继续处理…';step.style.color=''}
-    if(fill){fill.style.background='';fill.classList.add('working')}
+    const download=card?.classList.contains('job-card-download-failed');
+    const preparing=opts.repair?'正在核对成品，补写任务记录':opts.delivery==='partial'?'正在核对已保存的视频':
+      opts.mode==='txt'?'正在准备保存已有文稿':'正在准备保存成品';
+    if(step){step.textContent=opts.exportOnly?preparing:download?'正在准备重新下载…':'正在继续处理…';step.style.color=''}
     if(err){err.textContent='';err.classList.remove('show')}
     saveActiveJobs();
     const current=box.videoChoice===choice;
@@ -3216,7 +3274,7 @@ async function resumeInterruptedJob(jid,button,opts={}){
       lockUI();settingsLocked=true;
       setScene('processing');
     }
-    connectCard(jid);return true;
+    connectCard(jid,{stage:opts.exportOnly?'copy':download?'download':'start',skipTranslation:opts.skipTranslation});return true;
   }catch(error){
     if(button)button.disabled=false;
     showToast(error.message||'任务暂时无法继续');
@@ -3283,7 +3341,7 @@ async function requestPartialAction(jid,action,button){
       renderRetryProgress(jid,{retry_initial_failed_count:Number(actionState&&actionState.failed_count)||0,retry_processed_count:0,retry_new_success_count:0,retry_status:'running'});
     }
     if(action==='accept'&&actionState){writePartialIgnore(jid,actionState,'user_accepted');removeActiveJobId(jid)}
-    if(activeJobs[jid]&&!activeJobs[jid].ws)connectCard(jid);
+    if(activeJobs[jid]&&!activeJobs[jid].ws)connectCard(jid,{stage:action==='retry'?'translate':'copy',accept:action==='accept'});
     if(_partialPromptCurrent&&_partialPromptCurrent.jid===jid)closeInfoModal();
     return true;
   }catch(e){
@@ -3305,8 +3363,8 @@ function renderRetryProgress(jid,msg){
   // （刚点下「重试」那一瞬间）才回退到本地拼的那行。
   const live=typeof msg.message==='string'&&msg.message.trim()?msg.message.trim():'';
   if(step){step.textContent=live||(valid?'正在重试未翻译的句子':'暂时无法显示翻译进度');step.style.color=''}
-  if(fill){fill.style.width='0%';fill.style.background='';fill.classList.add('working')}
-  if(pct)pct.textContent='—';
+  if(fill){fill.style.width='0%';fill.style.background='';fill.classList.add('indeterminate')}
+  if(pct)pct.textContent='';
   if(stop)stop.textContent='删除任务';
   if(err){
     err.innerHTML='';
@@ -3323,14 +3381,32 @@ function renderRetryProgress(jid,msg){
 }
 function renderPartialCard(jid,msg){
   if(msg.retry_status==='running'){renderRetryProgress(jid,msg);return}
-  const copy=partialCopy(msg),step=$('step-'+jid),err=$('err-'+jid),card=$('card-'+jid),fill=$('fill-'+jid),pct=$('pct-'+jid),stop=$('stop-'+jid);
+  const copy=partialCopy(msg),step=$('step-'+jid),err=$('err-'+jid),card=$('card-'+jid),stop=$('stop-'+jid);
   const hasTerminalCounts=msg.success_count!==undefined&&msg.failed_count!==undefined&&msg.segment_count!==undefined,terminalCountsValid=!hasTerminalCounts||Number(msg.success_count)+Number(msg.failed_count)===Number(msg.segment_count);
   if(step)step.textContent=!terminalCountsValid?'暂时无法显示翻译进度':
     msg.output_ready?'字幕已保存，还剩 '+msg.failed_count+' 句没翻译':copy.title;
   const box=$('vbSub');
   if(step&&box?.videoChoice?.jobId===jid)box.textContent=step.textContent;
-  if(fill){fill.style.width='0%';fill.classList.remove('working','indeterminate')};if(pct)pct.textContent='—';if(stop)stop.textContent='关闭卡片';if(card){card.classList.remove('job-card-error-terminal');card.classList.remove('job-card-interrupted');card.classList.add('job-card-partial')}
-  if(err){err.classList.remove('job-retry-status');err.classList.add('show');err.innerHTML='';const text=document.createElement('div');text.textContent=terminalCountsValid?copy.body:'请查看任务日志。';if(!terminalCountsValid)console.error('terminal statistics invalid',msg);err.appendChild(text);if(terminalCountsValid&&(msg.failed_count||0)>0){const retry=document.createElement('button');retry.className='job-error-action';retry.textContent='重试未翻译的句子';retry.onclick=()=>requestPartialAction(jid,'retry',retry);err.appendChild(retry);const accept=document.createElement('button');accept.className='job-error-action';accept.textContent='保留未翻译字幕并生成文件';accept.onclick=()=>requestPartialAction(jid,'accept',accept);err.appendChild(accept)}}
+  clearCardProgress(jid);
+  updateMilestones(jid,'translate');
+  if(stop)stop.textContent='关闭卡片';
+  if(card){card.classList.remove('job-card-done','job-card-error-terminal','job-card-interrupted');card.classList.add('job-card-partial')}
+  if(err){
+    err.classList.remove('job-retry-status');err.classList.add('show');err.innerHTML='';
+    const text=document.createElement('div');text.textContent=terminalCountsValid?copy.body:'请查看任务日志。';
+    if(!terminalCountsValid)console.error('terminal statistics invalid',msg);
+    err.appendChild(text);
+    if(terminalCountsValid&&(msg.failed_count||0)>0){
+      if(msg.can_retry!==false){
+        const retry=document.createElement('button');retry.className='job-error-action';retry.textContent='重试未翻译的句子';
+        retry.onclick=()=>requestPartialAction(jid,'retry',retry);err.appendChild(retry);
+      }
+      if(!msg.output_ready){
+        const accept=document.createElement('button');accept.className='job-error-action';accept.textContent='保留未翻译字幕并生成文件';
+        accept.onclick=()=>requestPartialAction(jid,'accept',accept);err.appendChild(accept);
+      }
+    }
+  }
   renderOutputFolder(jid,msg);
   if(typeof renderTranslationSummary==='function')renderTranslationSummary(jid,msg);
 }
@@ -3361,7 +3437,7 @@ function showNextPartialPrompt(){
     if(!job||!job.partialState||job.partialActionPending||(job.partialState.failed_count||0)<=0||job.partialState.retry_count!==item.msg.retry_count||isPartialIgnored(item.jid,job.partialState))continue;
     _partialPromptCurrent=item;
     const copy=partialCopy(item.msg),actions=[];
-    if(item.msg.output_ready||(item.msg.consecutive_no_progress||0)<2)actions.push({label:'重试未翻译的句子',primary:true,action:'retry'});
+    if(item.msg.can_retry!==false&&(item.msg.output_ready||(item.msg.consecutive_no_progress||0)<2))actions.push({label:'重试未翻译的句子',primary:true,action:'retry'});
     if(!item.msg.output_ready)actions.push({label:'保留未翻译字幕并生成文件',action:'accept'});
     $('infoModalTitle').textContent=copy.title;
     const body=$('infoModalBody');body.textContent=copy.body;
@@ -3396,30 +3472,11 @@ function shouldApplyState(current,incoming){
   if(!current)return true;
   return (incoming.revision||0)>(current.revision||0);
 }
-function updateJobWait(job,note){
-  const state=job.lastState;
-  if(state?.status!=='running'||!state.phase||state.phase==='start'){
-    note.hidden=true;job.waitProgress=null;return;
-  }
-  const counts=state.progress||{};
-  const progress=JSON.stringify([state.run_id,state.phase,state.substage,state.percent,state.whisper_attempt,
-    state.transcription_progress_revision,counts.succeeded,counts.failed,
-    state.phase==='download'?state.display_message:null,state.activity]);
-  const now=Date.now();
-  if(job.waitProgress!==progress){job.waitProgress=progress;job.waitSince=now}
-  const minutes=Math.floor((now-job.waitSince)/60000);
-  note.hidden=minutes<2;
-  if(!note.hidden){
-    const message=`已等待 ${minutes} 分钟，如长时间无变化可删除重试或查看日志`;
-    if(note.textContent!==message)note.textContent=message;
-  }
-}
 function applyTaskState(jid,state){
   const job=activeJobs[jid];if(!job||!state)return false;
   const previous=job.lastState;
   if(!shouldApplyState(previous,state))return false;
   job.lastState=state;job.lastMsgAt=Date.now();
-  job.updateWait?.();
   // P516 / Z2：卡片名只认后台从原视频地址算出的名字（链接任务下载完成后从占位名换成真名）
   if(state.video_filename&&state.video_filename!==job.filename){
     job.filename=state.video_filename;
@@ -3428,7 +3485,7 @@ function applyTaskState(jid,state){
   }
   const status=state.status;
   if(status==='running'||status==='queued'||status==='unknown'){
-    // 显卡转写失败时处理器会从头转写，同一任务也要允许进度回到 5%。
+    // 显卡失败后处理器会从头听写，不能沿用上一次的音频位置。
     if(state.whisper_attempt>1&&state.whisper_attempt!==previous?.whisper_attempt)job.lastWorkflowProgress=undefined;
     setJobProgress(jid,state);
     return true;
@@ -3449,7 +3506,12 @@ function applyTaskState(jid,state){
     const details=job.pendingDetails;job.pendingDetails=null;
     job.terminal=true;
     if(job.ws)try{job.ws.close()}catch(e){};clearTimeout(job.pollTimer);
-    if(details)applyTaskDetails(jid,state,details);else fetchTaskDetails(jid,state);
+    if(details)applyTaskDetails(jid,state,details);
+    else{
+      // 先收起上一阶段的进度。详情查询慢或断开时，保留当前真实的未翻译数和操作。
+      handlePartialState(jid,taskStateView(state),false);
+      fetchTaskDetails(jid,state);
+    }
     checkAllDone('partial');
     return true;
   }
@@ -3463,7 +3525,7 @@ function applyTaskState(jid,state){
   if(status==='interrupted'){
     // D-1 补修 B1 后，关软件 / 后台被系统结束都会走到这里：移出「进行中」名单、解锁界面（任务编号留着，刷新后仍能看到中断卡）。
     job.terminal=true;if(job.ws)try{job.ws.close()}catch(e){};clearTimeout(job.pollTimer);
-    renderInterruptedCard(jid,(state.actions||{}).resume_action);delete activeJobs[jid];checkAllDone('interrupted');return true
+    renderInterruptedCard(jid,(state.actions||{}).resume_action,taskStateView(state));delete activeJobs[jid];checkAllDone('interrupted');return true
   }
   if(status==='cancelled'){removeCard(jid);return true}
   return true;
@@ -3472,7 +3534,7 @@ function shouldStopPolling(status){
   return status==='done'||status==='partial'||status==='error'
       ||status==='interrupted'||status==='cancelled';
 }
-function connectCard(jid){
+function connectCard(jid,restart){
   const job=activeJobs[jid];if(!job)return;
   // 一键继续、重新开始、重拖发现运行任务，都应退出卡片的旧终态样式。
   const card=$('card-'+jid);if(card)card.classList.remove('job-card-interrupted','job-card-error-terminal','job-card-done','job-card-name-warning','job-card-partial','job-card-download-failed');
@@ -3482,12 +3544,20 @@ function connectCard(jid){
     milestones.querySelectorAll('.milestone.failed').forEach(dot=>dot.classList.remove('failed'));
   }
   const stop=$('stop-'+jid);if(stop)stop.textContent='删除任务';
-  const wait=card?.querySelector?.('.job-card-wait');
-  if(wait){
-    wait.hidden=true;
-    job.updateWait=()=>updateJobWait(job,wait);
+  if(restart){
+    job.pendingDetails=null;
+    delete job.partialState;
+    clearCardProgress(jid);
+    $('fill-'+jid)?.classList.add('indeterminate');
+    for(const prefix of ['err-','quality-','result-']){
+      const target=$(prefix+jid);
+      if(target){target.textContent='';target.classList.remove('show','job-retry-status')}
+    }
+    if(restart.accept&&$('step-'+jid))$('step-'+jid).textContent='正在准备保存成品';
+    updateMilestones(jid,restart.stage,null,null,restart.skipTranslation);
+    const warning=$('shortfallWarn');
+    if(warning?.dataset?.jid===jid)warning.classList.remove('active','yellow','red');
   }
-  job.waitProgress=null;
   // P520：重新在跑就不再是「已结束的恢复卡」，删除前要先确认。
   delete job.restoredStatus;
   const proto=location.protocol==='https:'?'wss:':'ws:';
@@ -3507,7 +3577,6 @@ function connectCard(jid){
   }catch(e){job.ws=null}
   const schedule=first=>{
     if(!current())return;
-    if(!first)job.updateWait?.();
     const silentMs=Date.now()-(job.lastMsgAt||0);
     const delay=computePollDelay({first:!!first,wsHealthy:!!job.wsHealthy,
                                   wsClosed:!job.ws,silentMs:silentMs});
@@ -3522,9 +3591,12 @@ function connectCard(jid){
       if(result.kind==='temporary'){schedule(false);return}
       const payload=result.job,state=payload&&payload.state;
       if(!state){schedule(false);return}
-      job.pendingDetails=payload.details||{};
-      applyTaskState(jid,state);
-      if(shouldStopPolling(state.status)){clearTimeout(job.pollTimer);return}
+      if(job.terminal)return;
+      if(shouldApplyState(job.lastState,state)){
+        job.pendingDetails=shouldStopPolling(state.status)?payload.details||{}:null;
+        applyTaskState(jid,state);
+        if(shouldStopPolling(state.status)){clearTimeout(job.pollTimer);return}
+      }
       schedule(false);
     }).catch(()=>schedule(false))};
   schedule(true);
@@ -3536,19 +3608,24 @@ function renderCardDone(jid,msg){
   const fill=document.getElementById('fill-'+jid);const step=document.getElementById('step-'+jid);
   const pct=document.getElementById('pct-'+jid);const card=document.getElementById('card-'+jid);const result=document.getElementById('result-'+jid);
   const priorStatus=document.getElementById('err-'+jid);if(priorStatus){priorStatus.innerHTML='';priorStatus.classList.remove('show','job-retry-status')}
-  if(fill){fill.style.width='100%';fill.classList.remove('working','indeterminate')}
-  if(pct)pct.textContent='100%';
+  const confirmed=msg.status==='done'&&msg.progress===100&&msg.output_ready===true&&msg.delivery_status==='delivered'&&!msg.failed_count;
+  if(fill){fill.style.width=confirmed?'100%':'0%';fill.style.background='';fill.classList.remove('working','indeterminate')}
+  if(pct)pct.textContent=confirmed?'100%':'';
   // B2：成品已交付到用户目录；能不能给「在文件夹中显示」只看后端的
   // can_show_output_folder，它只在本轮 delivery.delivered 存在时为真。
   const canShow=Boolean(msg.can_show_output_folder);
-  if(step)step.textContent=canShow?(msg.output_in_products_folder?'已完成，成品已保存到「成品」文件夹':'已完成，成品已保存到目标文件夹'):(msg.output_ready?'已完成':'处理已结束，但没有找到这次生成的字幕文件。');
+  if(step){
+    step.style.color='';
+    step.textContent=!confirmed?'处理已结束，但未能确认本轮成品。请查看任务日志。':
+      canShow?(msg.output_in_products_folder?'已完成，成品已保存到「成品」文件夹':'已完成，成品已保存到目标文件夹'):'已完成';
+  }
   const box=document.getElementById('vbSub');
   if(step&&box?.videoChoice?.jobId===jid)box.textContent=step.textContent;
   hideMilestones(jid);
   const nameWarning=typeof renderTranslationSummary==='function'&&renderTranslationSummary(jid,msg)===true;
   // 一张卡不能同时是「失败」和「成功」。renderCardError 加的标记全项目没人移除，
   // 而关闭卡片时要靠它判断该不该删后端记录——不摘掉，成功卡会被当成失败卡删掉记录。
-  if(card){card.classList.remove('job-card-error-terminal');card.classList.add('job-card-done');if(nameWarning)card.classList.add('job-card-name-warning');else card.classList.remove('job-card-name-warning')}
+  if(card){card.classList.remove('job-card-error-terminal','job-card-partial','job-card-interrupted');card.classList.add('job-card-done');if(nameWarning)card.classList.add('job-card-name-warning');else card.classList.remove('job-card-name-warning')}
   const stop=document.getElementById('stop-'+jid);if(stop)stop.textContent='关闭卡片';
   if(result){
     result.innerHTML='';result.children=[];
@@ -3964,6 +4041,7 @@ function resetBackendPolling(phase){
   backendHealthFailures=0;
   desktopPort=0;desktopToken='';
   startupLicenseRequest=null;
+  showEnvChecking();
   setBackendReconnecting(false);
   setStartupPhase(phase);
   backendDeadline=Date.now()+(phase==='checking'?STARTUP_CHECK_LIMIT:SERVICE_START_LIMIT);

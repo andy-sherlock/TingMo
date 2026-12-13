@@ -95,7 +95,7 @@ def get_entry(model_key: str, whisper_model_id: str | None = None) -> dict:
     return entry
 
 
-def write_manifest_v2(model_key: str, model_dir: Path | None = None) -> None:
+def write_manifest_v2(model_key: str, model_dir: Path | None = None, *, files=None) -> None:
     """下载/修复成功后写 manifest v2（含逐文件 size+sha256）。"""
     entry = get_entry(model_key)
     target = Path(model_dir or entry["local_dir"])
@@ -105,7 +105,7 @@ def write_manifest_v2(model_key: str, model_dir: Path | None = None) -> None:
         "model_key": model_key,
         "repo": entry["repo"],
         "created_at": int(time.time()),
-        "files": model_manifest.build_files_list(target),
+        "files": model_manifest.build_files_list(target) if files is None else files,
     }
     model_manifest.write_manifest(target, payload)
 

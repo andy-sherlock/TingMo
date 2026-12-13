@@ -318,6 +318,9 @@ def test_done_message_clears_partial_action_and_persists_output_paths(monkeypatc
         job_id: {"id": job_id, "status": "running", "progress": 90, "config": {},
                  "run_id": "run-1"}
     })
+    from test import completed_test_job
+    completed_test_job(job_dir, run_id="run-1", document=job_dir / "watch.srt",
+                       video=job_dir / "watch.mp4", mode="burn")
 
     main._sync_job_from_worker_message(job_id, {
         "type": "done", "run_id": "run-1",
@@ -458,7 +461,7 @@ def test_partial_action_cold_start_builds_complete_job_from_meta(monkeypatch, tm
     assert job["snapshot_source"] == "meta"
     assert job["snapshot_incomplete"] is False
     assert job["status"] == "running"
-    assert job["progress"] == 0
+    assert job["progress"] is None
 
 
 def test_partial_snapshot_recomputes_missing_counts_from_matching_checkpoint(tmp_path):
@@ -608,6 +611,8 @@ def test_done_job_is_not_demoted_by_old_failed_translation_cache(tmp_path, monke
     meta = {"status": "done", "file_hash": "testhash", "config": {}}
     (job_dir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
     monkeypatch.setattr(main, "JOBS_DIR", tmp_path)
+    from test import completed_test_job
+    completed_test_job(job_dir)
     monkeypatch.setattr(main, "JOBS", {})
     monkeypatch.setattr(main, "GLOBAL_HASH_INDEX", {})
     monkeypatch.setattr(main, "JOB_ID_TO_HASH", {})
@@ -725,7 +730,7 @@ def test_structured_error_persists_and_survives_cold_get(monkeypatch, tmp_path):
     main._sync_job_from_worker_message(job_id, message)
 
     assert main.JOBS[job_id]["status"] == "error"
-    assert main.JOBS[job_id]["progress"] == 100
+    assert main.JOBS[job_id]["progress"] is None
     assert main.JOBS[job_id]["failure_kind"] == "output_mux_failed"
     saved = json.loads((job_dir / "meta.json").read_text(encoding="utf-8"))
     assert saved["status"] == "error"
@@ -737,6 +742,7 @@ def test_structured_error_persists_and_survives_cold_get(monkeypatch, tmp_path):
     restored = main.get_job(job_id)
 
     assert restored["state"]["status"] == "error"
+    assert restored["state"]["percent"] is None
     assert restored["state"]["phase"] == "burn"
     assert restored["state"]["display_message"] == "字幕文件已生成，但视频封装失败。"
     public_json = json.dumps(restored, ensure_ascii=False)
@@ -849,7 +855,7 @@ def test_final_output_validation_respects_mode_format_and_job_boundary(monkeypat
     }) is False
 
 
-def test_reconcile_only_recomputes_active_statuses(monkeypatch, tmp_path):
+def test_reconcile_rechecks_completed_status_and_recomputes_active_statuses(monkeypatch, tmp_path):
     job_dir = tmp_path / "reconcile"
     job_dir.mkdir()
     srt = job_dir / "watch.srt"
@@ -864,7 +870,11 @@ def test_reconcile_only_recomputes_active_statuses(monkeypatch, tmp_path):
             "result_srt": str(srt),
             "result_video": str(video),
         }
-        assert main._reconcile_job_status_on_disk(job_dir, meta) == status
+        expected = "error" if status == "done" else status
+        assert main._reconcile_job_status_on_disk(job_dir, meta) == expected
+        if status == "done":
+            assert meta["failure_kind"] == "unconfirmed_output"
+            assert not meta["output_ready"]
 
     running_only_srt = {
         "status": "running",
@@ -922,6 +932,8 @@ def test_reconcile_recovers_done_checkpoint_before_meta_received_output_paths(
     }
     (job_dir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
 
+    from test import record_test_delivery
+    record_test_delivery(job_dir, "run-1", srt, folder=save_dir)
     assert main._reconcile_job_status_on_disk(job_dir, meta) == "done"
     saved = json.loads((job_dir / "meta.json").read_text(encoding="utf-8"))
     assert saved["result_srt"] == str(srt)
@@ -929,12 +941,10 @@ def test_reconcile_recovers_done_checkpoint_before_meta_received_output_paths(
     assert saved["result_run_id"] == "run-1"
 
 
-def test_reconcile_recovers_valid_outputs_before_checkpoint_reaches_done(
+def test_reconcile_requires_done_checkpoint_even_when_files_look_valid(
     monkeypatch, tmp_path
 ):
-    """P372：成品已有效时，checkpoint 仍停在 translate 也应恢复完成。
-
-    B3 起恢复还要把交付补上，所以要隔离 JOBS_DIR。"""
+    """即使两个文件都在，也不能把未完成记录显示成已完成。"""
     monkeypatch.setattr(main, "JOBS_DIR", tmp_path)
     job_dir = tmp_path / "outputsbeforedone"
     video = job_dir / "input.mp4"
@@ -971,8 +981,7 @@ def test_reconcile_recovers_valid_outputs_before_checkpoint_reaches_done(
         "stage": "translate",
         "meta": config,
     }), encoding="utf-8")
-    # P388：本轮已经登记过成品，恢复走 meta 的明确指针；
-    # 停在 translate 的 checkpoint 本身不构成完成证据。
+    # 绑定路径和文件仍然不能代替本轮完成断点。
     meta = {
         "status": "running",
         "file_hash": digest,
@@ -986,10 +995,14 @@ def test_reconcile_recovers_valid_outputs_before_checkpoint_reaches_done(
     }
     (job_dir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
 
-    assert main._reconcile_job_status_on_disk(job_dir, meta) == "done"
+    from test import record_test_delivery
+    record_test_delivery(job_dir, "run-1", srt, folder=save_dir, video=output_video, mode="mux")
+    assert main._reconcile_job_status_on_disk(job_dir, meta) == "interrupted"
     saved = json.loads((job_dir / "meta.json").read_text(encoding="utf-8"))
-    assert saved["result_srt"] == str(srt)
-    assert saved["result_video"] == str(output_video)
+    assert not saved.get("output_ready")
+    assert not saved.get("result_srt") and not saved.get("result_video")
+    assert (save_dir / srt.name).read_bytes() == srt.read_bytes()
+    assert (save_dir / output_video.name).read_bytes() == output_video.read_bytes()
 
     # 同样的磁盘状态，只是结果属于上一轮 → 绝不能恢复成 done。
     stale = {**meta, "status": "running", "result_run_id": "run-0"}
@@ -1085,6 +1098,8 @@ def test_live_get_job_uses_same_done_checkpoint_recovery_as_startup(monkeypatch,
                  "config": config, "run_id": "run-1"}
     })
 
+    from test import record_test_delivery
+    record_test_delivery(job_dir, "run-1", srt, folder=save_dir)
     response = main.get_job(job_id)
 
     assert response["state"]["status"] == "done"
@@ -1172,6 +1187,8 @@ def test_done_job_with_unidentified_failed_cache_stays_done(monkeypatch, tmp_pat
     monkeypatch.setattr(main, "GLOBAL_HASH_INDEX", {})
     existing = {"job_id": old_id, "status": "done", "config": {}}
 
+    from test import completed_test_job
+    completed_test_job(old_dir)
     response = main._handle_existing_job(existing, new_dir, "", {})
 
     assert response["state"]["status"] == "done"

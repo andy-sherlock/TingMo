@@ -65,6 +65,7 @@ function allButtons(el){const out=[];for(const c of el.children){out.push(c);
 def _render_error_card_js(msg, tail):
     return "\n".join([
         _DOM_STUB,
+        _function_source("clearCardProgress"),
         _function_source("errorStageText"),
         _function_source("formatJobErrorText"),
         _function_source("hasUserAdvice"),

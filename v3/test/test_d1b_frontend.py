@@ -41,7 +41,7 @@ def _run_node(source):
 _STUB = """
 function element(){const s=new Set();return{
   textContent:'',innerHTML:'',disabled:false,className:'',style:{},children:[],offsetWidth:80,
-  classList:{add:c=>s.add(c),remove:c=>s.delete(c),contains:c=>s.has(c),toggle(){}},
+  classList:{add:(...cs)=>cs.forEach(c=>s.add(c)),remove:(...cs)=>cs.forEach(c=>s.delete(c)),contains:c=>s.has(c),toggle(){}},
   appendChild(x){this.children.push(x);return x},scrollIntoView(){},
   querySelector:selector=>['.job-card-meta','.job-card-wait'].includes(selector)?null:element(),querySelectorAll:()=>[],
 }}
@@ -70,7 +70,9 @@ const lpi={value:''};const uri={value:''};const df={style:{}};
 const addJobCard=()=>{};const removeActiveJobId=()=>{};
 let interrupted=[];const renderInterruptedCard=jid=>interrupted.push(jid);
 const currentScene=()=>'scene-selected';
-""" + "\n".join(_function_source(name) for name in ("findRunningJob", "checkAllDone"))
+""" + "\n".join(_function_source(name) for name in (
+    "findRunningJob", "checkAllDone", "clearCardProgress", "updateMilestones",
+))
 
 
 # ── A1：检测的和提交的是同一份设置 ────────────────────────────────────
@@ -242,7 +244,7 @@ def test_rerun_switch_is_gone():
 
 def test_missing_subtitle_message_no_longer_points_to_rerun():
     assert "请重新处理该视频" not in HTML
-    assert "处理已结束，但没有找到这次生成的字幕文件。" in HTML
+    assert "处理已结束，但未能确认本轮成品。请查看任务日志。" in HTML
 
 
 # ── C2 补（用户 2026-10-02 定）：一般出错卡给「重新开始」 ─────────────
@@ -301,6 +303,7 @@ def test_live_interrupted_state_releases_the_ui():
         _STUB.replace("function checkAllDone(", "function unusedCheckAllDone("),
         "let allDone=[];const checkAllDone=r=>allDone.push(r);const setJobProgress=()=>{};",
         "const shouldApplyState=()=>true;",
+        _function_source("taskStateView"),
         _function_source("applyTaskState"),
         """
 activeJobs.J={ws:null,pollTimer:null,filename:'a.mp4',config:{}};

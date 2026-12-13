@@ -353,7 +353,7 @@ def test_worker_delivers_then_announces_and_cleans_up(monkeypatch, tmp_path):
     # mux 模式送视频 + 字幕
     assert (save_dir / "input_zh_sub.mp4").is_file(), "成品视频必须送到保存目录"
     assert (save_dir / "input.srt").is_file(), "字幕必须送到保存目录"
-    assert not list(save_dir.glob(".video-subber-*.part")), "临时文件必须清理"
+    assert not list(save_dir.glob("*.part")), "临时文件必须清理"
     # 第 12 步只清 cache 里的 audio.wav：任务目录内的成品副本要留给父进程核对，
     # 磁盘占用由独立的清缓存功能负责。
     assert (job_dir / "input_zh_sub.mp4").is_file(), "成品副本要留给父进程核对"

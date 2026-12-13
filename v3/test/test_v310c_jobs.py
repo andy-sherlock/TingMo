@@ -215,7 +215,10 @@ def test_whisper_reports_segments_before_iteration_finishes_and_resets_for_cpu(m
 
     assert [item["processed_duration"] for item in during_iteration] == [60, 20]
     assert [(item["whisper_attempt"], item["completed_segments"], item["processed_duration"])
-            for item in progress] == [(1, 1, 60), (2, 0, 0), (2, 1, 20), (2, 2, 90)]
+            for item in progress if "processed_duration" in item] == [(1, 1, 60), (2, 0, 0), (2, 1, 20), (2, 2, 90)]
+    assert [(item["whisper_attempt"], item["phase"]) for item in progress if "phase" in item] == [
+        (1, "recognizing_speech"), (2, "preparing_recognition"), (2, "recognizing_speech"),
+    ]
     assert [segment.text for segment in output] == ["cpu", "end"]
 
 
@@ -235,10 +238,11 @@ def test_progress_and_effective_output_mode_reach_polling_and_websocket(task):
     assert snapshot["percent"] == 18
     assert main.JOBS[task.name]["progress"] == 18
     snapshot = main._sync_job_from_worker_message(task.name, {
-        "type": "transcription_progress", "run_id": "example", "percent": 5,
-        "whisper_attempt": 2, "audio_processed_duration": 0,
+        "type": "transcription_progress", "run_id": "example", "percent": None,
+        "whisper_attempt": 2, "audio_processed_duration": 0, "transcription_phase": "preparing_recognition",
     })
-    assert snapshot["percent"] == 5 and snapshot["whisper_attempt"] == 2
+    assert snapshot["percent"] is None and snapshot["whisper_attempt"] == 2
+    assert job["progress"] is None and snapshot["display_message"] == "正在准备听写"
     assert "audio_processed_duration" not in snapshot
     assert snapshot["transcription_progress_revision"] > 0
     assert main._public_job_response(task.name, job)["state"] == snapshot

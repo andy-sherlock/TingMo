@@ -88,7 +88,7 @@ def _deliver(scene, **overrides):
 
 
 def _part_files(save_dir: Path):
-    return list(save_dir.glob(".video-subber-*.part"))
+    return list(save_dir.glob("*.part"))
 
 
 # ── 主干 ──
@@ -101,13 +101,54 @@ def test_01_delivers_srt_into_save_dir(scene):
     assert not _part_files(scene.save_dir), "临时文件必须清理干净"
 
 
-def test_redelivery_cleans_only_its_previous_partial(scene, monkeypatch):
+def test_txt_flushes_writable_part_before_verification_and_landing(scene, monkeypatch):
+    """小文稿仍在写缓冲区时不能刷盘，刷盘时不能换成只读句柄。"""
+    source = scene.job_dir / "听写 文稿.txt"
+    source.write_bytes(("稿" * 349).encode() + b"\r\n")
+    target = scene.save_dir / source.name
+    target.write_bytes(b"user file")
+    numbered = scene.save_dir / "听写 文稿 (2).txt"
+    events = []
+    real_fsync, real_sha = os.fsync, worker._sha256_of
+
+    def observe_sync(fd):
+        info = os.fstat(fd)
+        if any(os.path.samestat(part.stat(), info) for part in _part_files(scene.save_dir)):
+            assert info.st_size == source.stat().st_size, "刷盘前没有先写出缓冲区"
+            try:
+                os.write(fd, b"")  # 不改变内容，拒绝只读文件句柄
+            except OSError as exc:
+                pytest.fail(f".part 刷盘使用了不可写的文件句柄，{exc}")
+            assert not numbered.exists()
+            events.append("sync")
+        return real_fsync(fd)
+
+    def observe_sha(path):
+        digest = real_sha(path)
+        if Path(path).suffix == ".part":
+            assert not numbered.exists()
+            events.append("verify")
+        return digest
+
+    monkeypatch.setattr(os, "fsync", observe_sync)
+    monkeypatch.setattr(worker, "_sha256_of", observe_sha)
+    scene.config["outputMode"] = "txt"
+    assert _deliver(scene, output_mode="txt", srt_path=None, txt_path=source,
+                    on_delivered=lambda: events.append("done")) is True
+    assert events == ["sync", "verify", "done"]
+    assert target.read_bytes() == b"user file"
+    assert numbered.read_bytes() == source.read_bytes()
+    assert not _part_files(scene.save_dir)
+
+
+def test_redelivery_protects_files_recreated_under_previous_partial_names(scene, monkeypatch):
     parts = []
     real_copy = worker._copy_with_progress
 
-    def remember_partial(source, partial):
-        parts.append(partial)
-        real_copy(source, partial)
+    def remember_partial(source, dst):
+        part, = [p for p in _part_files(scene.save_dir) if os.path.samestat(p.stat(), os.fstat(dst.fileno()))]
+        parts.append(part)
+        real_copy(source, dst)
 
     monkeypatch.setattr(worker, "_copy_with_progress", remember_partial)
     assert _deliver(scene) is True
@@ -130,7 +171,7 @@ def test_redelivery_cleans_only_its_previous_partial(scene, monkeypatch):
     other_part.write_bytes(b"other job copying")
 
     assert _deliver(scene) is True
-    assert not own_part.exists()
+    assert own_part.read_bytes() == b"interrupted copy"
     assert other_part.read_bytes() == b"other job copying"
     assert scene.target.read_text(encoding="utf-8") == SRT_BODY
 
@@ -190,17 +231,17 @@ def test_05_picks_next_free_name_when_2_is_taken(scene):
 
 def test_06_checksum_mismatch_aborts_without_landing(scene, monkeypatch):
     """复制出来的字节和源对不上 → 不改名、不宣告完成、临时文件清掉。"""
-    real_fsync = worker._fsync_path
+    real_copy = worker._copy_with_progress
 
-    def fsync_then_corrupt(path):
-        """在临时文件落盘之后、核对之前弄坏它 —— 真实的字节不符。"""
-        real_fsync(path)
-        candidate = Path(path)
-        if candidate.name.startswith(".video-subber-"):
-            with open(candidate, "ab") as handle:
-                handle.write(b"X")
+    def copy_then_corrupt(source, dst):
+        """写完再改一个字节，大小不变，必须靠内容摘要拦下。"""
+        real_copy(source, dst)
+        dst.seek(0)
+        dst.write(b"X")
+        dst.flush()
+        assert os.fstat(dst.fileno()).st_size == source.stat().st_size
 
-    monkeypatch.setattr(worker, "_fsync_path", fsync_then_corrupt)
+    monkeypatch.setattr(worker, "_copy_with_progress", copy_then_corrupt)
 
     with pytest.raises(worker.DeliveryError):
         _deliver(scene)
@@ -216,13 +257,29 @@ def test_07_temp_file_cleaned_when_rename_fails(scene, monkeypatch):
     def boom(*args, **kwargs):
         raise OSError("模拟改名失败")
 
-    monkeypatch.setattr(worker.os, "link", boom)
-    monkeypatch.setattr(worker.os, "rename", boom)
+    monkeypatch.setattr(worker, "_land_no_replace", boom)
 
     with pytest.raises(worker.DeliveryError):
         _deliver(scene)
 
     assert not _part_files(scene.save_dir), "改名失败后临时文件泄漏了"
+    assert scene.calls == []
+
+
+def test_no_replace_if_another_writer_takes_the_name_at_publication(scene, monkeypatch):
+    """选完名字才出现的文件也要保留。让实际系统调用自行拒绝覆盖。"""
+    land = worker._land_no_replace
+
+    def race(part, target):
+        target.write_bytes(b"late user file")
+        return land(part, target)
+
+    monkeypatch.setattr(worker, "_land_no_replace", race)
+    with pytest.raises(worker.DeliveryError):
+        _deliver(scene)
+    assert scene.target.read_bytes() == b"late user file"
+    assert scene.srt.read_text(encoding="utf-8") == SRT_BODY
+    assert not _part_files(scene.save_dir)
     assert scene.calls == []
 
 
@@ -249,16 +306,16 @@ def test_09_stale_run_blocked_before_done(scene, monkeypatch):
     """旧 run 在写 done 之前被拦 → 货可能已送达，但绝不宣告完成。
 
     这就是方案 §5.2 Finding A 承认并接受的窗口。"""
-    real_fsync = worker._fsync_path
+    real_land = worker._land_no_replace
 
-    def fsync_then_rotate_run(path):
-        real_fsync(path)
-        if Path(path) == scene.save_dir:      # 第 9 步：fsync 目标父目录
-            _write_meta(scene.job_dir, "run-B")
+    def land_then_rotate_run(part, target):
+        real_land(part, target)
+        _write_meta(scene.job_dir, "run-B")
 
-    monkeypatch.setattr(worker, "_fsync_path", fsync_then_rotate_run)
+    monkeypatch.setattr(worker, "_land_no_replace", land_then_rotate_run)
 
     assert _deliver(scene) is False
+    assert scene.target.read_bytes() == scene.srt.read_bytes()
     assert scene.calls == [], "已经不是当前轮却宣告了完成"
 
 

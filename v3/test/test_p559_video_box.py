@@ -28,6 +28,7 @@ applyTaskState('older',state('older','done'));
 const before=nodes.vbSub.textContent;
 const current=state('current','done',{name_mismatch:true});
 current.result.output_ready=current.result.can_show_output_folder=READY;
+current.result.delivery_status=READY?'delivered':'none';
 applyTaskState('current',current);
 console.log(JSON.stringify({before,after:nodes.vbSub.textContent,
   card:nodes['step-current'].textContent,warning:nodes['quality-current'].textContent,
@@ -36,7 +37,7 @@ console.log(JSON.stringify({before,after:nodes.vbSub.textContent,
     result = _run_node(script)
     assert result["before"] == "处理中"
     assert result["after"] == result["card"]
-    assert ("成品已保存" if ready else "没有找到") in result["after"]
+    assert ("成品已保存" if ready else "未能确认本轮成品") in result["after"]
     assert "人名地名可能不一致" in result["warning"]
     assert result["otherRunning"]
 

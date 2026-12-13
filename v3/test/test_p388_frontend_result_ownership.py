@@ -65,7 +65,7 @@ def _done_harness(msg_js):
         "console.log(JSON.stringify({"
         "labels:els['result-j'].children.map(b=>b.textContent),"
         "show:els['result-j'].classList.contains('show'),"
-        "step:els['step-j'].textContent}));",
+        "percent:els['pct-j'].textContent,step:els['step-j'].textContent}));",
     ])
 
 
@@ -84,9 +84,11 @@ def test_done_card_explains_in_chinese_when_no_trusted_subtitle():
         "{output_ready:false,can_show_output_folder:false}"
     ))
     with_result = _run_node(_done_harness(
-        "{output_ready:true,can_show_output_folder:true}"
+        "{status:'done',progress:100,delivery_status:'delivered',output_ready:true,can_show_output_folder:true}"
     ))
 
+    assert no_result["percent"] == ""
+    assert with_result["percent"] == "100%"
     assert no_result["step"], "必须给出应用内说明"
     assert re.search(r"[一-鿿]", no_result["step"]), "说明必须是中文"
     assert "可以下载" not in no_result["step"], (
@@ -105,7 +107,7 @@ def test_done_card_entry_follows_delivery_not_result_paths():
     assert not_delivered["labels"] == [], "还没交付就不得给入口"
 
     delivered = _run_node(_done_harness(
-        "{output_ready:true,can_show_output_folder:true}"
+        "{status:'done',progress:100,delivery_status:'delivered',output_ready:true,can_show_output_folder:true}"
     ))
     assert delivered["labels"] == ["在文件夹中显示"]
     assert delivered["show"] is True

@@ -230,6 +230,8 @@ def test_resume_message_matches_the_card_text(isolated, tmp_path):
 
 def test_force_flag_no_longer_bypasses_a_finished_job(isolated, tmp_path):
     _write_job(tmp_path, "done1", status="done")
+    from test import completed_test_job
+    completed_test_job(tmp_path / "done1")
     existing = {"job_id": "done1", "status": "done",
                 "config": {"model": "large-v2"}, "file_hash": "f" * 64}
 

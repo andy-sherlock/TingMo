@@ -116,6 +116,8 @@ def test_terminal_snapshot_is_frozen_inside_the_job_lock(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "GLOBAL_HASH_INDEX", {})
     monkeypatch.setattr(main, "JOB_ID_TO_HASH", {})
     _ffprobe_ok(monkeypatch)
+    from test import completed_test_job
+    completed_test_job(job_dir, run_id="run-1", document=srt)
 
     real_lock = main._job_run_lock("a5job")
     observed = {}

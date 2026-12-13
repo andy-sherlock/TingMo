@@ -463,7 +463,8 @@ def test_t7_second_pass_mismatch_stops_worker_and_marks_task_error(
     })
 
     assert main.JOBS[job_id]["status"] == "error"
-    assert main.JOBS[job_id]["progress"] == 100
+    assert main.JOBS[job_id]["progress"] is None
+    assert main.job_state.build_public_task_state(main.JOBS[job_id])["percent"] is None
     assert main.JOBS[job_id].get("result_srt") is None
     assert main.JOBS[job_id].get("output_ready") is not True
     saved = json.loads((job_dir / "meta.json").read_text(encoding="utf-8"))

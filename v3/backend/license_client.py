@@ -38,7 +38,11 @@ def get_license_status() -> dict:
         device = get_device_hash()
     except DeviceIdError:
         return {"enforced": True, "activated": False, "reason": "device_id_error"}
-    result = license_verify.verify_license_file(get_license_path(), device, get_effective_public_key())
+    try:
+        path = get_license_path()
+    except OSError:
+        return {"enforced": True, "activated": False, "reason": "io_error"}
+    result = license_verify.verify_license_file(path, device, get_effective_public_key())
     payload = result.payload or {}
     return {"enforced": True, "activated": result.valid, "reason": result.reason,
             "code_label": payload.get("code_label"), "activated_at": payload.get("activated_at")}

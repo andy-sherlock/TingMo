@@ -19,7 +19,7 @@ import json
 import asyncio
 import threading
 
-from test import locked_decision
+from test import completed_test_job, locked_decision
 
 import pytest
 from unittest.mock import AsyncMock
@@ -234,8 +234,10 @@ def test_qwen_chunked_reports_real_completed_chunks_and_audio_end(monkeypatch):
 
     assert len(result.chunks) == 2  # P464：返回 QwenAsrOutcome，块在 .chunks 上
     assert events == [
+        {"phase": "recognizing_speech"},
         {"completed_segments": 1, "processed_duration": 300.0},
         {"completed_segments": 2, "processed_duration": 620.0},
+        {"phase": "organizing"},
     ]
 
 
@@ -327,7 +329,8 @@ def test_process_exit_adopts_latest_partial_snapshot_from_disk(monkeypatch, tmp_
 
     assert snapshot["status"] == "partial"
     assert main.JOBS[job_id]["status"] == "partial"
-    assert main.JOBS[job_id]["progress"] == 100
+    assert main.JOBS[job_id]["progress"] is None
+    assert snapshot["percent"] is None
     assert main.JOBS[job_id]["process_alive"] is False
     assert main.JOBS[job_id]["success_count"] == 24
     assert main.JOBS[job_id]["failed_count"] == 216
@@ -459,7 +462,8 @@ def test_worker_reader_never_writes_business_error_before_exit_convergence(tmp_p
     assert exits == [("job", "run-1", process, 9, None)]
 
 
-def test_terminal_disk_write_failure_never_reports_done(monkeypatch, tmp_path):
+@pytest.mark.parametrize("delivered", [False, True])
+def test_terminal_disk_write_failure_never_reports_done(monkeypatch, tmp_path, delivered):
     """meta 写盘失败时，内存和页面不能假报任务已经完成。"""
     from backend import main
 
@@ -467,15 +471,19 @@ def test_terminal_disk_write_failure_never_reports_done(monkeypatch, tmp_path):
     job_dir = tmp_path / job_id
     job_dir.mkdir()
     meta_path = job_dir / "meta.json"
-    meta_path.write_text('{"status":"running","run_id":"run-1"}', encoding="utf-8")
+    meta = {"status": "running", "run_id": "run-1", "config": {"outputMode": "srt"}}
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
     srt = job_dir / "result.srt"
     srt.write_text("1\n00:00:00,000 --> 00:00:01,000\n你好\n", encoding="utf-8")
+    if delivered:
+        meta = completed_test_job(job_dir, run_id="run-1", document=srt)
+        assert main._recover_completed_checkpoint(job_dir, meta)["status"] == "done"
     monkeypatch.setattr(main, "JOBS_DIR", tmp_path)
+    monkeypatch.setattr(main, "LOG_DIR", tmp_path / "logs")
     monkeypatch.setattr(
         main,
         "JOBS",
-        {job_id: {"id": job_id, "status": "running", "progress": 85,
-                  "run_id": "run-1"}},
+        {job_id: {"id": job_id, "progress": 85, **meta}},
     )
     monkeypatch.setattr(
         main,
@@ -490,8 +498,15 @@ def test_terminal_disk_write_failure_never_reports_done(monkeypatch, tmp_path):
     )
 
     assert main.JOBS[job_id]["status"] == "error"
-    assert main.JOBS[job_id]["progress"] == 100
-    assert "保存任务状态失败" in main.JOBS[job_id]["error"]
+    assert main.JOBS[job_id]["progress"] is None
+    assert main.job_state.build_public_task_state(main.JOBS[job_id])["percent"] is None
+    if delivered:
+        assert main.JOBS[job_id]["failure_kind"] == "project_record_save_failed"
+        assert main.JOBS[job_id]["delivery_status"] == "delivered"
+        assert "成品已保存" in main.JOBS[job_id]["error"]
+        assert (tmp_path / f"saved-{job_id}" / srt.name).read_bytes() == srt.read_bytes()
+    else:
+        assert "保存任务状态失败" in main.JOBS[job_id]["error"]
     assert json.loads(meta_path.read_text())["status"] == "running"
 
 
@@ -757,9 +772,10 @@ def test_retry_done_persists_current_round_result(monkeypatch, tmp_path):
         "status": "running",
         "run_id": "current-run",
         "run_kind": "partial_retry",
-        "config": {},
+        "config": {"outputMode": "srt"},
     }
     (job_dir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    meta = completed_test_job(job_dir, run_id="current-run")
     monkeypatch.setattr(main, "JOBS_DIR", tmp_path)
     monkeypatch.setattr(main, "JOBS", {
         job_id: {"id": job_id, "progress": 40, **meta},
@@ -768,9 +784,10 @@ def test_retry_done_persists_current_round_result(monkeypatch, tmp_path):
     state = main._sync_job_from_worker_message(job_id, {
         "type": "done",
         "run_id": "current-run",
-        "result_srt": "result.srt",
+        "result_srt": str(job_dir / "verified.srt"),
         "segment_count": 10,
         "success_count": 10,
+        "failed_count": 0,
         "retry_started_at": 100.0,
         "retry_initial_failed_count": 3,
         "retry_processed_count": 3,
@@ -779,6 +796,8 @@ def test_retry_done_persists_current_round_result(monkeypatch, tmp_path):
     })
 
     saved = json.loads((job_dir / "meta.json").read_text(encoding="utf-8"))
+    assert state["status"] == saved["status"] == "done"
+    assert state["percent"] == 100 and state["result"]["output_ready"] is True
     assert main.JOBS[job_id]["retry_new_success_count"] == 3
     assert main.JOBS[job_id]["retry_status"] == "completed"
     assert saved["retry_processed_count"] == 3
@@ -926,21 +945,23 @@ def test_transcription_progress_reports_real_audio_times(
     monkeypatch.setattr(worker.time, "monotonic", lambda: next(monotonic_values))
 
     def fake_transcribe(*args, **kwargs):
+        engine = "whisper" if whisper_streaming else "qwen"
         kwargs["progress_callback"]({
+            "primary_engine": engine,
             "completed_segments": 10,
             "processed_duration": 30.0,
             **({"whisper_attempt": 1} if whisper_streaming else {}),
         })
         segment = worker.Segment(0, 0.0, 30.0, "hello")
         receipt = worker.TranscriptionReceipt(
-            routed_primary="whisper",
-            actual_primary="whisper",
-            word_source="whisper_word_timestamps",
+            routed_primary=engine,
+            actual_primary=engine,
+            word_source=f"{engine}_word_timestamps",
             source_text="hello",
             source_words=[{"text": "hello", "start": 0.0, "end": 30.0}],
-                      language_decision=locked_decision(),
-        artifact_language_check="ok",
-                  )
+            language_decision=locked_decision(),
+            artifact_language_check="ok",
+        )
         return worker.TranscriptionEnvelope([segment], receipt)
 
     monkeypatch.setattr(worker, "transcribe_v2", fake_transcribe)
@@ -955,12 +976,14 @@ def test_transcription_progress_reports_real_audio_times(
         if json.loads(line).get("type") == "transcription_progress"
     ]
     running = next(event for event in events if event["completed_segments"] == 10)
+    assert events[0]["percent"] is None
+    assert running["percent"] == 12  # 两个引擎均按主听写实际位置计算
+    assert running["message"] == "正在听写 · 已处理 30 秒音频"
+    assert events[-1]["percent"] is None
     if whisper_streaming:
-        assert running["percent"] == 12  # 5 + 27 × 30/120，四舍五入
         assert running["whisper_attempt"] == 1
-        assert events[-1]["percent"] == 32
     else:
-        assert "percent" not in running
+        assert "whisper_attempt" not in running
     assert running["transcription_started_at"] == 1000.0
     assert running["audio_total_duration"] == 120.0
     assert running["audio_processed_duration"] == 30.0
@@ -1009,7 +1032,7 @@ def test_transcription_progress_falls_back_to_real_segments_and_elapsed_time(
         if json.loads(line).get("type") == "transcription_progress"
     ]
     running = next(event for event in events if event["completed_segments"] == 7)
-    assert "percent" not in running
+    assert running["percent"] is None
     assert running["duration_reliable"] is False
     assert running["audio_total_duration"] is None
     assert running["audio_processed_duration"] is None
@@ -1037,8 +1060,11 @@ def test_parallel_qwen_callback_cannot_overwrite_a_whisper_cpu_restart(monkeypat
         def whisper_attempts():
             entered_whisper.set()
             for attempt, segments, seconds in ((1, 8, 72), (2, 0, 0), (2, 1, 12)):
-                progress_callback({"whisper_attempt": attempt, "completed_segments": segments,
-                                   "processed_duration": seconds})
+                progress_callback({"primary_engine": "whisper", "whisper_attempt": attempt,
+                                   "phase": "recognizing_speech" if segments else "preparing_recognition",
+                                   "completed_segments": segments, "processed_duration": seconds})
+            progress_callback({"primary_engine": "whisper", "whisper_attempt": 1,
+                               "completed_segments": 19, "processed_duration": 115})
             finished_whisper.set()
 
         qwen = threading.Thread(target=progress_callback, args=(
@@ -1073,7 +1099,9 @@ def test_parallel_qwen_callback_cannot_overwrite_a_whisper_cpu_restart(monkeypat
         tmp_path, {}, _CheckpointRecorder(),
     )
     events = [json.loads(line) for line in output.getvalue().splitlines()]
-    assert [event["percent"] for event in events if "whisper_attempt" in event] == [21, 5, 8, 32]
+    assert [(e["whisper_attempt"], e["percent"]) for e in events if "whisper_attempt" in e] == [
+        (1, 21), (2, None), (2, 8), (2, None),
+    ]
 
 
 def test_transcription_progress_is_available_to_websocket_and_polling(

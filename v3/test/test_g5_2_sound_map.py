@@ -2139,6 +2139,8 @@ def test_terminal_messages_persist_visible_unavailable_sound_summary(
         },
     }
 
+    from test import completed_test_job
+    completed_test_job(job_dir, run_id="run-1", document=srt, partial=terminal_type == "partial")
     main._sync_current_job_message(job_id, job, message)
 
     expected = {
@@ -2341,6 +2343,8 @@ def test_done_checkpoint_recovery_keeps_the_public_sound_reference_summary(
         lambda *_args, **_kwargs: (checkpoint, data),  # P516：断点匹配不再返回旧地址
     )
 
+    from test import record_test_delivery
+    record_test_delivery(job_dir, "run-1", srt)
     recovered = main._recover_completed_checkpoint(
         job_dir,
         {
@@ -2414,6 +2418,8 @@ def test_done_dedup_response_uses_the_public_sound_reference_projection(
     monkeypatch.setattr(main, "JOBS_DIR", tmp_path)
     monkeypatch.setattr(main, "JOBS", {})
 
+    from test import completed_test_job
+    completed_test_job(job_dir)
     response = main._handle_existing_job(
         {
             "job_id": job_id,

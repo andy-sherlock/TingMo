@@ -95,8 +95,8 @@ def _load_worker(monkeypatch):
             TRANSCRIPTION_WORD_SOURCES_BY_PRIMARY=_real_word_sources,
         ),
     )
-    monkeypatch.delitem(sys.modules, "backend.worker", raising=False)
-    return importlib.import_module("backend.worker")
+    from test import isolated_worker_import
+    return isolated_worker_import(monkeypatch)
 
 
 def _transcription_envelope(worker, text):

@@ -5,7 +5,9 @@ import threading
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+from test.test_d1b_frontend import _function_source
 
+_CHECKING = 'const envCheckingMarkup="检查中";\n' + _function_source("showEnvChecking") + "\n"
 ROOT = Path(__file__).resolve().parents[1]
 HTML = (ROOT / "frontend/index.html").read_text()
 RUST = (ROOT / "src-tauri/src/main.rs").read_text()
@@ -150,7 +152,7 @@ const State = {videoFile:{name:'原片.mp4'}, settings:{model:'large-v2', apiKey
 const localStorage = {getItem:()=>null,setItem:(k,v)=>{ keyStore=v; }};
 const DEFAULT_SUBTITLE_FONT = 'Sarasa UI SC';
 const $ = id => nodes[id] ||= {
-  hidden:false, open:false, textContent:'',
+  hidden:false, open:false, textContent:'', classList:{add(){}},
   addEventListener(){}, showModal(){this.open=true;}, close(){this.open=false;}
 };
 let click, _backendReachable;
@@ -223,14 +225,12 @@ const checkLicenseStatus=async()=>{}, fetchModelStatus=async()=>{}, restoreActiv
   assert.equal(State.settings.outputMode,'srt');
 })().catch(error=>{console.error(error);process.exitCode=1});
 """
-    script = harness + config + wiring + "sbtn.addEventListener('click'," + click + case
+    script = harness + _CHECKING + config + wiring + "sbtn.addEventListener('click'," + click + case
     result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
 
 
 def test_cuda_completion_waits_for_idle_and_only_checks_health_on_the_new_backend():
-    from test.test_d1b_frontend import _function_source
-
     bridge = HTML[HTML.index("const desktopInvoke="):HTML.index("// ============ State ============")]
     startup = HTML.split("// ============ Init ============", 1)[1].split(
         "document.addEventListener('DOMContentLoaded'", 1,
@@ -243,7 +243,7 @@ let timerId=0, busy=true, statuses=[], preparing=true, modalOpen=false, configNe
 let startupSettingsBaseline=null, _prepareBannerActive=false, _prepareFailure=null, _backendReachable=true;
 let modelDownloads={}, latestEnvStatus=null;
 const env={cuda_component:{available:true,status:'restart_required',ready:true}};
-const $=id=>nodes[id]??={textContent:'',style:{},close(){modalOpen=false},showModal(){modalOpen=true}};
+const $=id=>nodes[id]??={textContent:'',style:{},classList:{add(){}},close(){modalOpen=false},showModal(){modalOpen=true}};
 const sbtn={disabled:false,toggleAttribute(){},setAttribute(){}};
 const setTimeout=fn=>{timers.set(++timerId,fn);return timerId};
 const clearTimeout=id=>{timers.delete(id);cleared.push(id)};
@@ -329,6 +329,6 @@ const fetchWithTimeout=(url,options)=>fetch(url,options);
     source = "\n".join(_function_source(name) for name in (
         "renderPrepareBanner", "pollPrepareUntilDone", "prepareFailureFromStatus",
     ))
-    script = harness + bridge + startup + source + case
+    script = harness + _CHECKING + bridge + startup + source + case
     result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr

@@ -1,11 +1,10 @@
-use crate::uninstall::{self, Inventory, Locations, Notice, Plan};
+use crate::uninstall::{self, Cleanup, Inventory, Mode, Notice, Target};
 use serde::Serialize;
 use std::{
-    collections::BTreeSet,
     env,
     ffi::OsString,
     fs::File,
-    io::{self, Read},
+    io::{self, Read, Write},
     os::windows::{ffi::OsStringExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -17,46 +16,52 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 const CONFIRM_UNINSTALL: i32 = 42;
 const REQUEST_UPDATE: i32 = 43;
-const INVENTORY_LIMIT: u64 = 2 * 1024 * 1024;
+const FULL_REMOVAL: i32 = 44;
+const CUSTOM_REMOVAL: i32 = 45;
+const INVENTORY_LIMIT: u64 = 16 * 1024 * 1024;
 const FEEDBACK_EMAIL: Option<&str> = option_env!("TINGMO_FEEDBACK_EMAIL");
 
-#[derive(Clone, PartialEq, Eq)]
-struct Preview {
-    inventory: Option<Inventory>,
-    plan: Option<Plan>,
-}
-
 struct Maintenance {
-    paths: Locations,
+    install: PathBuf,
     state: Mutex<Progress>,
 }
 
 #[derive(Default)]
 struct Progress {
-    preview: Option<Preview>,
-    uninstall_lock: Option<File>,
+    preview: Option<Inventory>,
+    uninstall_lock: Option<(File, i32)>,
 }
 
 #[derive(Serialize)]
 struct Panel {
     available: bool,
-    output_dirs: Vec<PathBuf>,
+    cleanup_targets: Vec<Target>,
+    unresolved: Vec<Notice>,
     feedback_email: Option<&'static str>,
 }
 
-#[derive(Serialize)]
-struct Cleanup {
-    available: bool,
-    notices: Vec<Notice>,
-}
-
-fn bounded_stdout(command: &mut Command, limit: u64, timeout: Duration) -> io::Result<Vec<u8>> {
+fn bounded_stdout(
+    command: &mut Command,
+    limit: u64,
+    timeout: Duration,
+    input: Option<Vec<u8>>,
+) -> io::Result<Vec<u8>> {
     let mut child = command
         .creation_flags(0x08000000)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()?;
+    if let Some(request) = input {
+        let mut stdin = child.stdin.take().expect("cleanup stdin is piped");
+        thread::spawn(move || {
+            let _ = stdin.write_all(&request);
+        });
+    }
     let stdout = child.stdout.take().expect("maintenance stdout is piped");
     let (send, read) = mpsc::sync_channel(1);
     thread::spawn(move || {
@@ -88,16 +93,48 @@ fn bounded_stdout(command: &mut Command, limit: u64, timeout: Duration) -> io::R
     Ok(bytes)
 }
 
-fn read_inventory(install: &Path) -> Result<Inventory, String> {
+fn backend(install: &Path, request: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
+    if !matches!(crate::update::install_pending(install), Ok(false))
+        || !matches!(crate::update::setup_lease_held(install), Ok(true))
+        || crate::install_layout::preflight(install).is_err()
+    {
+        return Err(format!(
+            "无法核对安装或维护进程，请重新打开卸载窗口。\n{}",
+            install.display()
+        ));
+    }
     let mut command = Command::new(install.join("backend-dist").join("tingmo-backend.exe"));
     command
-        .arg("--uninstall-inventory")
+        .arg(if request.is_some() {
+            "--uninstall-cleanup"
+        } else {
+            "--uninstall-inventory"
+        })
         .current_dir(install)
         .env("VSUB_INSTALL_DIR", install)
         .env("PYTHONUTF8", "1");
-    let bytes = bounded_stdout(&mut command, INVENTORY_LIMIT, Duration::from_secs(20))
-        .map_err(|_| "包内后端未能提供可信的卸载清单。")?;
-    uninstall::parse_inventory(&bytes)
+    // 核实大模型需要逐文件读完，不能沿用旧版只查目录名的 20 秒时限。
+    bounded_stdout(
+        &mut command,
+        INVENTORY_LIMIT,
+        Duration::from_secs(1800),
+        request,
+    )
+    .map_err(|_| {
+        format!(
+            "资料核对或清理已中断。请检查此位置，程序仍保留。\n{}",
+            install.with_file_name("Data").display()
+        )
+    })
+}
+
+fn read_inventory(install: &Path) -> Result<Inventory, String> {
+    let inventory = uninstall::parse_inventory(&backend(install, None)?)?;
+    let data = crate::install_layout::data_for_app(install).map_err(|_| "无法核对安装目录。")?;
+    if inventory.data_root != data {
+        return Err("资料目录与此安装不符。".into());
+    }
+    Ok(inventory)
 }
 
 fn require_closed_processes() -> Result<(), String> {
@@ -121,7 +158,7 @@ fn require_closed_processes() -> Result<(), String> {
     filter.push(OsString::from_wide(&name[..length]));
     let mut command = Command::new(crate::windows_system32().join("tasklist.exe"));
     command.args(["/FO", "CSV", "/NH", "/FI"]).arg(filter);
-    let listing = bounded_stdout(&mut command, INVENTORY_LIMIT, Duration::from_secs(6))
+    let listing = bounded_stdout(&mut command, INVENTORY_LIMIT, Duration::from_secs(6), None)
         .map_err(|_| unknown)?;
     uninstall::require_no_other_processes(&listing, std::process::id()).map_err(|reason| {
         match reason {
@@ -134,104 +171,107 @@ fn require_closed_processes() -> Result<(), String> {
     })
 }
 
-impl Maintenance {
-    fn preview(&self) -> Preview {
-        let inventory = if matches!(
-            crate::update::install_pending(&self.paths.install),
-            Ok(false)
-        ) {
-            read_inventory(&self.paths.install).ok()
-        } else {
-            None
-        };
-        let plan = inventory
-            .as_ref()
-            .map(|data| uninstall::plan(data, &self.paths));
-        Preview { inventory, plan }
+fn lock_for_removal(install: &Path) -> Result<File, String> {
+    let lock = crate::wait_exclusive_instance(Duration::from_millis(250))
+        .map_err(|_| "请先正常退出听墨，等手头任务保存后再回来卸载。")?;
+    require_closed_processes()?;
+    if !matches!(crate::update::setup_lease_held(install), Ok(true))
+        || crate::install_layout::preflight(install).is_err()
+    {
+        return Err(format!(
+            "无法核对卸载器或安装位置。请重新打开卸载窗口。\n{}",
+            install.display()
+        ));
     }
+    Ok(lock)
 }
 
 #[tauri::command]
 async fn maintenance_inventory(app: tauri::AppHandle) -> Result<Panel, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Maintenance>();
-        let preview = state.preview();
+        let preview = read_inventory(&state.install);
         let mut progress = state.state.lock().map_err(|_| "维护状态不可用。")?;
         if progress.uninstall_lock.is_some() {
             return Err("已确认卸载。".into());
         }
-        let panel = Panel {
-            available: preview.inventory.is_some(),
-            output_dirs: preview
-                .plan
-                .as_ref()
-                .map(|p| p.output_dirs.clone())
-                .unwrap_or_default(),
+        let mut panel = Panel {
+            available: false,
+            cleanup_targets: vec![],
+            unresolved: vec![],
             feedback_email: FEEDBACK_EMAIL.and_then(uninstall::feedback_email),
         };
-        progress.preview = Some(preview);
+        progress.preview = match preview {
+            Ok(inventory) => {
+                panel.available = inventory.ready;
+                panel.cleanup_targets = inventory.cleanup_targets.clone();
+                panel.unresolved = inventory.unresolved.clone();
+                Some(inventory)
+            }
+            Err(reason) => {
+                panel.unresolved.push(Notice {
+                    path: state.install.with_file_name("Data"),
+                    reason,
+                });
+                None
+            }
+        };
         Ok(panel)
     })
     .await
     .map_err(|_| "无法读取卸载清单。")?
 }
 
+// 仅卸程序不进入资料清理分支，界面也不会删除本地设置。
 #[tauri::command]
-async fn maintenance_cleanup(
-    app: tauri::AppHandle,
-    delete_outputs: bool,
-    delete_settings: bool,
-) -> Result<Cleanup, String> {
+async fn maintenance_program(app: tauri::AppHandle) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Maintenance>();
-        let mut progress = state.state.lock().map_err(|_| "维护状态不可用。")?;
+        let mut progress = state.state.try_lock().map_err(|_| "正在处理，请稍候。")?;
         if progress.uninstall_lock.is_some() {
             return Err("已确认卸载。".into());
         }
-        let original = progress.preview.as_ref().ok_or("请先读取卸载清单。")?;
-        if !matches!(
-            crate::update::setup_lease_held(&state.paths.install),
-            Ok(true)
-        ) {
-            return Err(
-                "卸载器已关闭或无法核对。请从 Windows 的已安装应用重新打开卸载面板。".into(),
-            );
+        progress.uninstall_lock = Some((lock_for_removal(&state.install)?, CONFIRM_UNINSTALL));
+        drop(progress);
+        app.exit(CONFIRM_UNINSTALL);
+        Ok(())
+    })
+    .await
+    .map_err(|_| "无法确认卸载。")?
+}
+
+#[tauri::command]
+async fn maintenance_cleanup(
+    app: tauri::AppHandle,
+    mode: Mode,
+    selected: Vec<String>,
+    consent: Vec<String>,
+) -> Result<Cleanup, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Maintenance>();
+        let mut progress = state.state.try_lock().map_err(|_| "正在处理，请稍候。")?;
+        if progress.uninstall_lock.is_some() {
+            return Err("已确认卸载。".into());
         }
-        let lock = crate::wait_exclusive_instance(Duration::from_millis(250))
-            .map_err(|_| "请先正常退出听墨，等手头任务保存后再回来卸载。")?;
-        let refreshed = state.preview();
-        if &refreshed != original {
-            let paths: BTreeSet<_> = [&original.plan, &refreshed.plan]
-                .into_iter()
-                .flatten()
-                .flat_map(Plan::reviewed_paths)
-                .map(|path| path.display().to_string())
-                .collect();
-            let mut message =
-                "卸载清单或目录已经变化。请重新查看路径并确认，用户数据已保留。".to_string();
-            for path in paths {
-                message.push('\n');
-                message.push_str(&path);
-            }
-            return Err(message);
+        let lock = lock_for_removal(&state.install)?;
+        let preview = progress.preview.take().ok_or("请先核对资料清单。")?;
+        let request = uninstall::cleanup(&preview, mode, selected, consent)?;
+        let bytes = backend(&state.install, Some(request))?;
+        let result: Cleanup = serde_json::from_slice(&bytes).map_err(|_| {
+            format!(
+                "清理结果无法核实，请查看资料位置。\n{}",
+                preview.data_root.display()
+            )
+        })?;
+        if !result.changed && result.notices.is_empty() {
+            let code = if mode == Mode::Full {
+                FULL_REMOVAL
+            } else {
+                CUSTOM_REMOVAL
+            };
+            progress.uninstall_lock = Some((lock, code));
         }
-        require_closed_processes()?;
-        if !matches!(
-            crate::update::setup_lease_held(&state.paths.install),
-            Ok(true)
-        ) {
-            return Err("卸载器已关闭。请重新打开卸载面板。用户数据已保留。".into());
-        }
-        let notices = refreshed
-            .plan
-            .as_ref()
-            .map(|plan| uninstall::cleanup(plan, delete_outputs, delete_settings, &state.paths))
-            .unwrap_or_default();
-        progress.uninstall_lock = Some(lock);
-        Ok(Cleanup {
-            available: refreshed.inventory.is_some(),
-            notices,
-        })
+        Ok(result)
     })
     .await
     .map_err(|_| "清理过程中发生异常。")?
@@ -242,16 +282,15 @@ fn maintenance_finish(
     app: tauri::AppHandle,
     state: tauri::State<'_, Maintenance>,
 ) -> Result<(), String> {
-    if state
+    let code = state
         .state
         .lock()
         .map_err(|_| "维护状态不可用。")?
         .uninstall_lock
-        .is_none()
-    {
-        return Err("请先确认卸载。".into());
-    }
-    app.exit(CONFIRM_UNINSTALL);
+        .as_ref()
+        .map(|(_, code)| *code)
+        .ok_or("请先确认卸载。")?;
+    app.exit(code);
     Ok(())
 }
 
@@ -318,53 +357,14 @@ pub(crate) fn run() {
         Some(path) => path,
         None => return,
     };
-    let home = crate::desktop_home();
-    let appdata = env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| home.join("AppData/Roaming"));
-    let mut protected_roots: Vec<_> = [
-        "Desktop",
-        "Documents",
-        "Downloads",
-        "Videos",
-        "Pictures",
-        "Music",
-        "AppData",
-    ]
-    .map(|part| home.join(part))
-    .into_iter()
-    .collect();
-    protected_roots.extend(
-        env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute()),
-    );
-    let protected_trees = [
-        "SystemRoot",
-        "ProgramFiles",
-        "ProgramFiles(x86)",
-        "ProgramData",
-    ]
-    .into_iter()
-    .filter_map(env::var_os)
-    .map(PathBuf::from)
-    .filter(|path| path.is_absolute())
-    .collect();
-    let paths = Locations {
-        install,
-        home,
-        appdata,
-        protected_roots,
-        protected_trees,
-    };
     let app = tauri::Builder::default()
         .manage(Maintenance {
-            paths,
+            install,
             state: Mutex::new(Progress::default()),
         })
         .invoke_handler(tauri::generate_handler![
             maintenance_inventory,
+            maintenance_program,
             maintenance_cleanup,
             maintenance_finish,
             maintenance_cancel,

@@ -236,6 +236,8 @@ def _wired_job(tmp_path, monkeypatch, output_mode="srt"):
 def test_terminal_registers_the_round_without_delivering(tmp_path, monkeypatch):
     """B3 回退：收到终态时货已经在用户目录里，父进程只登记并产生公开快照。"""
     job_dir, save_dir, srt = _wired_job(tmp_path, monkeypatch)
+    from test import completed_test_job
+    completed_test_job(job_dir, run_id="run-1", document=srt, folder=save_dir)
     published = []
 
     final = main._handle_worker_terminal(
@@ -267,7 +269,8 @@ def test_terminal_never_touches_the_save_path(tmp_path, monkeypatch):
         publish=lambda snapshot: None,
     )
 
-    assert final["status"] == "done"
+    assert final["status"] == "error"
+    assert final["percent"] is None and not final["result"]["can_show_output_folder"]
     assert list(save_dir.iterdir()) == [], "父进程动了用户保存目录"
     assert srt.exists(), "父进程不得删任务目录里的成品"
 

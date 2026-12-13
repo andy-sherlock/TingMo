@@ -1,10 +1,11 @@
-"""在系统应用数据目录原子保存签名授权。"""
+"""保存经签名的本机授权。Windows 安装版与设置共用同一资料根。"""
 
-import json
 import os
 import sys
-import tempfile
 from pathlib import Path
+
+from . import runtime_paths
+from .core.safe_archive import write_json_archive
 
 
 LICENSE_FILE_PATH: Path | None = None
@@ -21,6 +22,9 @@ def _license_base() -> Path:
 
 
 def default_license_path() -> Path:
+    installed = runtime_paths.installed_data_dir()
+    if installed is not None:
+        return installed / "license" / "license.json"
     return _license_base() / "TingMo" / "license.json"
 
 
@@ -32,6 +36,12 @@ def get_license_path() -> Path:
     if LICENSE_FILE_PATH is not None:
         return LICENSE_FILE_PATH
     current = default_license_path()
+    if runtime_paths.installed_data_dir() is not None:
+        try:
+            runtime_paths.check_private_file(current)
+        except FileNotFoundError:
+            pass  # 首次启动可能还没有授权目录，沿用未激活结果。
+        return current
     try:
         current.lstat()
     except FileNotFoundError:
@@ -46,19 +56,9 @@ def get_license_path() -> Path:
 def save_license_data(license_data: dict, path: Path | None = None) -> Path:
     target = path or LICENSE_FILE_PATH or default_license_path()
     envelope = {k: license_data[k] for k in ("format", "payload_b64", "signature")}
+    guard = runtime_paths.private_write_guard(target)
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent,
-                                         delete=False) as f:
-            tmp = Path(f.name)
-            json.dump(envelope, f, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-            if os.name == "posix":
-                os.fchmod(f.fileno(), 0o600)
-        os.replace(tmp, target)
-    finally:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
+    # 由共用写档入口在确认替换成功后登记内容和身份，不保存激活码。
+    if not write_json_archive(target, envelope, chmod=0o600, raise_oserror=True, before_replace=guard):
+        raise OSError("无法写入激活信息。")
     return target

@@ -166,6 +166,7 @@ def test_long_qwen_run_records_each_call_and_keeps_raw_chunk_words(
     monkeypatch.setattr(qwen_asr_runner, "_LONG_AUDIO_THRESHOLD_S", 10.0)
     monkeypatch.setattr(qwen_asr_runner, "_AUDIO_PAD_S", 0.0)
     monkeypatch.setattr(qwen_asr_runner, "_load_qwen_model", lambda: object())
+    monkeypatch.setattr(qwen_asr_runner, "_managed_aligner_path", lambda: str(tmp_path))
     monkeypatch.setattr(
         qwen_asr_runner, "_get_audio_duration", lambda _audio_path: 12.0
     )

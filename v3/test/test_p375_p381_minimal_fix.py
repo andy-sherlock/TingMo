@@ -79,7 +79,8 @@ def test_parallel_qwen_path_forwards_progress_callback():
     parallel_block = source[_start:source.index(
         "qwen_thread = threading.Thread", _start
     )]
-    assert "progress_callback=progress_callback" in parallel_block
+    assert 'qwen_progress = primary_progress("qwen") if qwen_primary else None' in source
+    assert "progress_callback=qwen_progress" in parallel_block
 
 
 def test_sensevoice_phase_is_emitted_only_when_it_will_run():
@@ -126,8 +127,9 @@ def test_transcription_ui_shows_phase_text_without_fake_numbers():
         "status": "running", "stage": "transcribe",
         "transcription_phase": "analyzing_sound",
     })
-    assert recognizing["display_message"] == "正在识别语音，请稍等"
-    assert analyzing["display_message"] == "正在分辨说话声和其他声音"
+    assert recognizing["display_message"] == "正在听写"
+    assert analyzing["display_message"] == "正在整理字幕"
+    assert recognizing["percent"] is analyzing["percent"] is None
     assert recognizing["progress"] == dict.fromkeys(job_state.PROGRESS_FIELDS)
 
 
@@ -164,24 +166,41 @@ def test_transcription_phase_and_phase_only_state_are_persisted(tmp_path,
     # P453：识别阶段不再显示段数
     assert "已识别" not in (state["activity"] or "")
 
-    worker_source = _source("backend/worker.py")
-    assert "last_completed_segments" in worker_source
-    assert "last_processed_duration" in worker_source
-    assert 'progress.get("phase")' in worker_source
+    _main._sync_job_from_worker_message(job_id, {
+        "type": "transcription_progress", "run_id": "r1", "percent": 19,
+        "transcription_phase": "recognizing_speech", "completed_segments": 3,
+        "audio_processed_duration": 180,
+    })
+    organized = _main._sync_job_from_worker_message(job_id, {
+        "type": "transcription_progress", "run_id": "r1", "percent": None,
+        "transcription_phase": "organizing", "completed_segments": 0,
+        "audio_processed_duration": None,
+    })
+    assert organized["percent"] is None and organized["substage"] == "organizing"
+    assert _main.JOBS[job_id]["audio_processed_duration"] is None
+    assert _main.JOBS[job_id]["completed_segments"] == 0
+    assert json.loads((job_dir / "meta.json").read_text())["stage"] == "subtitle_check"
 
 
 def test_workflow_progress_rejects_invalid_values_and_is_monotonic_per_run():
-    source = _source("frontend/index.html")
-    start = source.index("function applyWorkflowProgress")
-    block = source[start:source.index("function setJobProgress", start)]
-    compact = "".join(block.split())
-
-    assert "workflowProgress==null||workflowProgress===''" in compact
-    assert "Number.isFinite(value)" in block
-    assert "runId!==job.lastRunId" in compact
-    assert "job.lastWorkflowProgress=undefined" in compact
-    assert "pct<job.lastWorkflowProgress" in compact
-    assert "return" in block
+    from test.test_d1b_frontend import _STUB, _function_source, _run_node
+    script = "\n".join([_STUB, _function_source("normalizeJobPercent"),
+                        _function_source("applyWorkflowProgress"), """
+activeJobs.J={};
+const samples=[];
+function push(value,id='first'){
+  applyWorkflowProgress('J',value,id);
+  samples.push([$('pct-J').textContent,$('fill-J').style.width,activeJobs.J.lastWorkflowProgress]);
+}
+push(33);push(12);push(2,'next');push(100,'next');
+for(const invalid of [null,'',false,'9',Infinity,NaN,-1,101]){push(invalid);push(2)}
+console.log(JSON.stringify(samples));
+"""])
+    first, lower, reset, capped, *rest = _run_node(script)
+    assert first == lower == ["33%", "33%", 33]
+    assert reset == ["2%", "2%", 2]
+    assert capped == ["99%", "99%", 99]
+    assert rest == [["", "0%", None], reset] * 8
 
 
 def test_running_progress_callers_forward_run_id_and_transcription_does_not_write_total():
@@ -205,10 +224,11 @@ def test_engine_status_only_wins_during_translate_stage():
     `current_state.phase`（不再靠散装顶层字段猜阶段），条件本身一字未改——
     引擎状态仍然只在翻译阶段才抢占进度文案。"""
     from backend import job_state
-    state = job_state.build_public_task_state({
-        "id": "j", "status": "running", "stage": "transcribe",
-        "engine_status": {"phase": "trying_api", "engine_category": "api"},
-    })
+    job = {"id": "j", "status": "running", "stage": "transcribe",
+           "engine_status": {"phase": "trying_api", "engine_category": "api"}}
+    speech = job_state.build_public_task_state(job)
+    assert speech["phase"] == "transcribe" and speech["display_message"] == "正在听写"
+    state = job_state.build_public_task_state({**job, "stage": "translate"})
     assert state["phase"] == "translate"
     assert state["display_message"] == "正在使用用户配置的 API"
 

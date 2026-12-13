@@ -3,9 +3,12 @@ from contextlib import ExitStack
 import logging
 from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
 from pathlib import Path
+import os
+import re
 import threading
 
 from .key_manager import scrub_logs
+from . import runtime_paths
 
 user_log = logging.getLogger("tingmo.user")
 _log = logging.getLogger(__name__)
@@ -14,6 +17,90 @@ _cleanup = None
 _debug_handler = None
 _queue = None
 _listener = None
+
+
+def log_target(path: Path) -> Path:
+    """选择当前任务能安全使用的日志名。遇到个人文件则另存，不附加、不认领。"""
+    if runtime_paths.data_owner_path(path) is None:
+        return path
+    runtime_paths.check_installed_directory(path.parent)
+    if path.name == "user.log":
+        # 个人同名件可能已移走，或主名仍是空日志。打开和续写都沿用最近有内容的受管日志。
+        latest = None
+        for candidate in path.parent.iterdir():
+            if not re.fullmatch(r"user(?: \((?:[2-9]|[1-9][0-9]{1,2}|1000)\))?\.log", candidate.name):
+                continue
+            receipt = runtime_paths.owned_data_file(candidate)
+            if receipt and receipt["size"] and (not latest or receipt["mtime_ns"] > latest[0]):
+                latest = receipt["mtime_ns"], candidate
+        if latest:
+            runtime_paths.check_private_file(latest[1])
+            return latest[1]
+    for n in range(1, 1001):
+        candidate = path if n == 1 else path.with_name(f"{path.stem} ({n}){path.suffix}")
+        if not os.path.lexists(candidate):
+            return candidate
+        if runtime_paths.owned_data_file(candidate):
+            runtime_paths.check_private_file(candidate)
+            return candidate
+    raise OSError("找不到可用的听墨日志文件名。")
+
+
+class ManagedLogHandler(RotatingFileHandler):
+    """只有本进程创建或上次关闭时核实过的日志，才允许跟随本次卸载清理。"""
+    def __init__(self, filename, **options):
+        self._path = log_target(Path(filename))
+        self._stamp = None
+        self._managed = runtime_paths.data_owner_path(self._path) is not None
+        if self._managed:
+            runtime_paths.check_private_file(self._path, writing=True)
+        super().__init__(self._path, **options)
+        if self._managed:
+            self._stamp = self._current()
+
+    def _current(self):
+        try:
+            info = os.fstat(self.stream.fileno())
+            if info.st_nlink == 1 and os.path.samestat(info, self._path.lstat()):
+                return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+        except (OSError, AttributeError, ValueError):
+            pass
+        return None
+
+    def emit(self, record):
+        if self._managed and (not self._stamp or self._stamp != self._current()):
+            self._stamp = None
+            return
+        super().emit(record)
+        if self._stamp:
+            self._stamp = self._current()
+
+    def doRollover(self):
+        if not self._managed:
+            return super().doRollover()
+        backups = [Path(f"{self.baseFilename}.{n}") for n in range(1, self.backupCount + 1)]
+        if not self._stamp or any(os.path.lexists(p) and not runtime_paths.owned_data_file(p)
+                                  for p in backups):
+            return
+        super().doRollover()
+        for path in backups:
+            if path.is_file():
+                runtime_paths.record_managed_file(path)
+
+    def close(self):
+        if self._stamp and self._stamp == self._current():
+            self._stamp = None
+            runtime_paths.record_managed_file(self._path)
+        super().close()
+
+
+def append_job_line(path: Path, line: str) -> None:
+    """父进程补记异常也走相同的同名避让和归属登记。"""
+    handler = ManagedLogHandler(path, encoding="utf-8")
+    try:
+        handler.emit(logging.makeLogRecord({"msg": line}))
+    finally:
+        handler.close()
 
 
 class _ScrubFormatter(logging.Formatter):
@@ -58,11 +145,11 @@ def start_global_logging(directory: Path) -> None:
         try:
             directory.mkdir(parents=True, exist_ok=True)
             with ExitStack() as files:
-                user = RotatingFileHandler(directory / "user.log", encoding="utf-8",
+                user = ManagedLogHandler(directory / "user.log", encoding="utf-8",
                                            maxBytes=5 * 1024 ** 2, backupCount=3)
                 files.callback(user.close)
                 user.setFormatter(_UserFormatter("%(asctime)s %(message)s"))
-                debug = RotatingFileHandler(directory / "debug.log", encoding="utf-8",
+                debug = ManagedLogHandler(directory / "debug.log", encoding="utf-8",
                                             maxBytes=50 * 1024 ** 2, backupCount=3)
                 files.callback(debug.close)
                 debug.setFormatter(_ScrubFormatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))

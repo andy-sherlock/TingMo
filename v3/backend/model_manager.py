@@ -1,7 +1,6 @@
 """Model download manager — ModelScope download + local ready manifest."""
 from __future__ import annotations
 
-import json
 import logging
 import multiprocessing
 import os
@@ -11,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 
-from backend import runtime_paths
+from backend import model_manifest, runtime_paths
 from backend.core.whisper_runner import MLX_WHISPER_MODELS, choose_whisper_backend
 from backend.global_logs import download_log_queue, run_logged_download
 
@@ -93,6 +92,8 @@ def _manifest_path(model_dir: Path) -> Path:
 def _friendly_error(raw: str) -> str:
     """把下载的原始技术错误翻译成用户能看懂的人话。"""
     low = (raw or "").lower()
+    if low.startswith("无法确认文件归属，已保留。"):
+        return raw
     if "模型文件不完整" in low:
         return "下载的模型文件不完整，请重试。"
     if "proxy" in low:
@@ -149,10 +150,7 @@ def _has_required_model_files(model_dir: Path) -> bool:
 
 
 def _read_manifest(model_dir: Path) -> dict | None:
-    try:
-        return json.loads(_manifest_path(model_dir).read_text(encoding="utf-8"))
-    except Exception:
-        return None
+    return model_manifest.read_manifest(model_dir)
 
 
 def _manifest_matches(model_dir: Path, model_id: str, backend: str) -> bool:
@@ -195,16 +193,13 @@ def is_model_loadable(model_id: str, backend: str | None = None) -> bool:
     return _find_ready_model_dir(model_id, backend) is not None
 
 
-def write_ready_manifest(model_id: str, model_dir: Path, backend: str | None = None) -> None:
+def write_ready_manifest(model_id: str, model_dir: Path, backend: str | None = None, *, files=None) -> None:
     """原子写入 ready manifest：先写临时文件，再 rename。
 
     C3.5 (㉗): 升级为 v2 —— 附带逐文件 size+sha256 指纹（files 字段），
     供 /api/repair 文件级定位坏文件。旧字段保留，_manifest_matches 不受影响。
     """
-    from backend import model_manifest
-
     selected_backend = backend or choose_whisper_backend()
-    model_dir.mkdir(parents=True, exist_ok=True)
     payload = {
         "status": "ready",
         "version": 2,
@@ -212,11 +207,9 @@ def write_ready_manifest(model_id: str, model_dir: Path, backend: str | None = N
         "backend": selected_backend,
         "repo": MODELS[model_id]["repo"],
         "created_at": int(time.time()),
-        "files": model_manifest.build_files_list(model_dir),
+        "files": model_manifest.build_files_list(model_dir) if files is None else files,
     }
-    tmp = model_dir / f"{MANIFEST_NAME}.tmp"
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(_manifest_path(model_dir))
+    model_manifest.write_manifest(model_dir, payload)
 
 
 def _legacy_hf_model_dir(model_id: str) -> Path | None:
@@ -262,6 +255,8 @@ def _find_ready_model_dir(model_id: str, backend: str | None = None) -> Path | N
     own_dir = _model_storage_dir(model_id, selected_backend)
     if is_model_ready(model_id, selected_backend):
         return own_dir
+    if runtime_paths.installed_data_dir() is not None:
+        return None
 
     if MODEL_ROOT is None:
         for root in runtime_paths.previous_data_roots():
@@ -301,12 +296,17 @@ def _make_progress_callback(state: dict, expected_bytes: int | None, stop_event=
 
     class ModelDownloadProgress(ProgressCallback):
         _lock = threading.Lock()
+        completed_files = set()
         _downloaded = 0
         _last_bytes = 0
         _last_at = None
 
         def __init__(self, filename: str, file_size: int):
             super().__init__(filename, file_size)
+            if state.get("_download_folder"):
+                # 父进程强制停止下载时，也能只记录这次真实请求的断点。
+                with self._lock:
+                    state["_started_files"] = [*state.get("_started_files", ()), filename]
             # 单文件下载可直接用 SDK 给出的字节数。多文件下载仍使用整包大小。
             self.total_bytes = file_size if expected_bytes is None else expected_bytes
             if expected_bytes is None:
@@ -348,7 +348,10 @@ def _make_progress_callback(state: dict, expected_bytes: int | None, stop_event=
                     self.__class__._last_bytes = downloaded
 
         def end(self):
-            return None
+            with self._lock:
+                self.completed_files.add(self.filename)
+                if state.get("_download_folder"):
+                    state["_completed_files"] = list(self.completed_files)
 
     return ModelDownloadProgress
 
@@ -399,7 +402,7 @@ def start_download(model_id: str) -> dict:
 
     target = _model_storage_dir(model_id)
     expected = _parse_size_to_bytes(MODELS[model_id]["size"])
-    if not _has_enough_disk_space(target.parent, expected):
+    if not _has_enough_disk_space(target.parent, max(0, expected - model_manifest.pending_bytes(target))):
         return {"error": "磁盘空间不足，请清理后重试"}
 
     manager = _get_manager()
@@ -442,6 +445,8 @@ def cancel_download(model_id: str) -> dict:
             if process.is_alive() and hasattr(process, "kill"):
                 process.kill()
                 process.join(timeout=1)
+            if not process.is_alive() and dl.get("_download_folder"):
+                model_manifest.preserve_stopped_download(dl)
         dl["cancelled"] = True
         dl["stopping"] = False
         return {"ok": True, "stopping": True, "message": "已停止下载，下次会继续"}
@@ -459,7 +464,14 @@ def delete_model(model_id: str, backend: str | None = None) -> dict:
     if not target.exists():
         return {"ok": True, "deleted": False}
     try:
-        shutil.rmtree(target)
+        if runtime_paths.installed_data_dir() is not None:
+            model_manifest.remove_model_files(target)
+        else:
+            shutil.rmtree(target)
+    except model_manifest.ProtectedFileError as exc:
+        return {"error": str(exc)}
+    except (RuntimeError, ValueError):
+        return {"error": str(model_manifest.ProtectedFileError(target))}
     except PermissionError:
         return {"error_code": "model_in_use",
                 "error": "模型可能还在使用中，请等任务结束后再删除。也可以重新打开听墨后再试。"}
@@ -477,18 +489,19 @@ def _download_model(model_id: str, state: dict, stop_event=None):
         os.environ["INTRA_CLOUD_ACCELERATION"] = "false"
         from modelscope.hub.snapshot_download import snapshot_download
 
-        target.mkdir(parents=True, exist_ok=True)
         progress_callback = _make_progress_callback(state, expected, stop_event)
-        snapshot_download(
-            model_id=repo,
-            local_dir=str(target),
-            progress_callbacks=[progress_callback],
-        )
+
+        def fetch(folder):
+            snapshot_download(model_id=repo, local_dir=str(folder), progress_callbacks=[progress_callback])
+            return getattr(progress_callback, "completed_files", ())
+
+        files = model_manifest.download_model(target, state, fetch, stop_event=stop_event,
+                                              required=("config.json",), weights=_MODEL_WEIGHT_SUFFIXES)
         if stop_event is not None and stop_event.is_set():
             raise DownloadStopped("用户已停止下载")
-        if not _has_required_model_files(target):
+        if files is None and not _has_required_model_files(target):
             raise RuntimeError("模型文件不完整：缺少 config.json 或权重文件")
-        write_ready_manifest(model_id, target)
+        write_ready_manifest(model_id, target, files=files)
         state["progress"] = 100
         state["downloading"] = False
         state["speed_bytes_per_sec"] = 0

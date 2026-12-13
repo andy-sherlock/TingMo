@@ -345,6 +345,8 @@ def test_done_registers_result_run_id_of_the_current_round(monkeypatch, tmp_path
         "p388job": {"id": "p388job", "status": "running", "run_id": "run-new"}
     })
 
+    from test import completed_test_job
+    completed_test_job(job_dir, run_id="run-new", document=srt)
     main._sync_job_from_worker_message("p388job", {
         "type": "done",
         "run_id": "run-new",
@@ -373,6 +375,8 @@ def test_done_does_not_inherit_previous_round_video(monkeypatch, tmp_path):
         }
     })
 
+    from test import completed_test_job
+    completed_test_job(job_dir, run_id="run-new", document=srt)
     main._sync_job_from_worker_message("p388job", {
         "type": "done",
         "run_id": "run-new",
@@ -397,6 +401,8 @@ def test_error_terminal_clears_stale_output_ready(monkeypatch, tmp_path):
         }
     })
 
+    _meta["run_id"] = "run-new"
+    (job_dir / "meta.json").write_text(json.dumps(_meta), encoding="utf-8")
     main._sync_job_from_worker_message("p388job", {
         "type": "error",
         "run_id": "run-new",
@@ -421,6 +427,8 @@ def test_partial_terminal_registers_result_run_id(monkeypatch, tmp_path):
         "p388job": {"id": "p388job", "status": "running", "run_id": "run-new"}
     })
 
+    from test import completed_test_job
+    completed_test_job(job_dir, run_id="run-new", document=srt, partial=True)
     main._sync_job_from_worker_message("p388job", {
         "type": "partial",
         "run_id": "run-new",
@@ -533,6 +541,8 @@ def test_done_checkpoint_of_current_run_recovers_with_explicit_paths(
     }), encoding="utf-8")
     _isolate(monkeypatch, tmp_path)
 
+    from test import record_test_delivery
+    record_test_delivery(job_dir, "run-cur", real_srt, folder=save_dir)
     status = main._reconcile_job_status_on_disk(job_dir, meta)
 
     assert status == "done", "同一轮的 done checkpoint 带明确路径才允许恢复"

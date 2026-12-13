@@ -11,6 +11,7 @@ import gc
 import logging
 
 from backend.core.hardware_detector import torch_cuda_available
+from backend.core.stage_timing import measure
 from backend.core.whisper_runner import empty_cuda_cache
 
 _log = logging.getLogger("qwen_aligner")
@@ -48,11 +49,13 @@ class QwenAligner:
         self._closed = False
 
         try:
-            import torch
+            with measure("aligner.import"):
+                import torch
 
             if model_id is None:
-                from backend.model_registry import resolve_model_path
-                model_id = resolve_model_path("qwen_fa")
+                with measure("aligner.resolve"):
+                    from backend.model_registry import resolve_model_path
+                    model_id = resolve_model_path("qwen_fa")
                 self._model_id = model_id
 
             if device is None:
@@ -70,8 +73,9 @@ class QwenAligner:
                     raise
                 _log.warning("Qwen3-ForcedAligner CUDA 加载失败，改用 CPU：%s", str(exc))
             if self._model is None:
-                gc.collect()
-                empty_cuda_cache()
+                with measure("aligner.release", device=device):
+                    gc.collect()
+                    empty_cuda_cache()
                 self._load_on_device("cpu")
             _log.info("Qwen3-ForcedAligner 加载完成")
         except ImportError as e:
@@ -82,17 +86,25 @@ class QwenAligner:
             self._model = None
 
     def _load_on_device(self, device):
-        from qwen_asr import Qwen3ForcedAligner
-        from backend.core.qwen_asr_runner import _prefer_cuda_float16
-
-        options = {"dtype": "float16"} if _prefer_cuda_float16(device) else {}
+        with measure("aligner.prepare", device=device):
+            from qwen_asr import Qwen3ForcedAligner
+            from backend.core.qwen_asr_runner import _prefer_cuda_float16
+            options = {"dtype": "float16"} if _prefer_cuda_float16(device) else {}
         _log.info("加载 Qwen3-ForcedAligner: %s (device=%s, dtype=%s)",
                   self._model_id, device, options.get("dtype", "默认"))
-        model = Qwen3ForcedAligner.from_pretrained(self._model_id, **options)
-        model.model.to(device)
+        with measure("aligner.read_build", device=device):
+            model = Qwen3ForcedAligner.from_pretrained(self._model_id, **options)
+        with measure("aligner.place", device=device):
+            model.model.to(device)
         model.device = model.model.device
         self._model = model
         self._device = device
+        self._calls = 0
+
+    def _infer(self, kwargs):
+        self._calls += 1
+        with measure("aligner.infer", device=self._device, call=self._calls):
+            return self._model.align(**kwargs)
 
     def align(self, audio_path: str, text: str, language: str = "zh") -> list[dict]:
         """Align text to audio, returning per-word timestamps.
@@ -126,17 +138,18 @@ class QwenAligner:
         # Use the official API — no hand-written forward pass, no silent fallback
         kwargs = {"audio": audio_path, "text": text, "language": lang_name}
         try:
-            align_results = self._model.align(**kwargs)
+            align_results = self._infer(kwargs)
         except Exception as exc:
             if not self._device.startswith("cuda"):
                 raise
             _log.warning("Qwen3-ForcedAligner CUDA 对齐失败，改用 CPU 重试：%s", str(exc))
             self._model = None
         if self._model is None:
-            gc.collect()
-            empty_cuda_cache()
+            with measure("aligner.release", device=self._device):
+                gc.collect()
+                empty_cuda_cache()
             self._load_on_device("cpu")
-            align_results = self._model.align(**kwargs)
+            align_results = self._infer(kwargs)
 
         # Convert ForcedAlignResult → our dict format
         result = []
@@ -158,9 +171,10 @@ class QwenAligner:
     def close(self):
         """Release the model from memory. Idempotent."""
         if not self._closed and self._model is not None:
-            self._model = None
-            gc.collect()
-            empty_cuda_cache()
+            with measure("aligner.release", device=getattr(self, "_device", "")):
+                self._model = None
+                gc.collect()
+                empty_cuda_cache()
             _log.info("Qwen3-ForcedAligner 模型已释放")
         self._closed = True
 
@@ -214,13 +228,15 @@ def align_segments(aligner: "QwenAligner", audio_path: str,
     import tempfile
     import os
 
-    import librosa
-    import soundfile as sf
-
-    audio, sr = librosa.load(audio_path, sr=16000, mono=True)
+    # 这里可能沿用已导入的库；load 也可能包含首次初始化、解码和重采样。
+    with measure("aligner.audio_imports"):
+        import librosa
+        import soundfile as sf
+    with measure("aligner.audio_read"):
+        audio, sr = librosa.load(audio_path, sr=16000, mono=True)
 
     all_results = []
-    for seg in segments:
+    for index, seg in enumerate(segments, 1):
         txt = (getattr(seg, "text", "") or "").strip()
         if not txt:
             continue
@@ -228,17 +244,20 @@ def align_segments(aligner: "QwenAligner", audio_path: str,
         t_start = max(0.0, getattr(seg, "start", 0.0))
         t_end = max(t_start + 0.1, getattr(seg, "end", t_start + 0.5))
 
-        start_sample = int(t_start * sr)
-        end_sample = min(len(audio), int(t_end * sr))
-        chunk = audio[start_sample:end_sample]
+        with measure("aligner.slice", call=index):
+            start_sample = int(t_start * sr)
+            end_sample = min(len(audio), int(t_end * sr))
+            chunk = audio[start_sample:end_sample]
 
         if len(chunk) < int(sr * 0.1):  # skip sub-100ms chunks
             continue
 
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
-            chunk_path = f.name
+        with measure("aligner.tempfile", call=index):
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+                chunk_path = f.name
         try:
-            sf.write(chunk_path, chunk, sr)
+            with measure("aligner.write", call=index):
+                sf.write(chunk_path, chunk, sr)
             result = aligner.align(chunk_path, txt, language=language)
             if preserve_punctuation:
                 from backend.core.qwen_asr_runner import attach_full_text_punctuation_checked

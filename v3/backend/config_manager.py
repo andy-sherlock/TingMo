@@ -3,17 +3,16 @@ import copy
 import json
 import logging
 import stat
-import sys
 import threading
 from pathlib import Path
 
 from . import runtime_paths
-from .core.safe_archive import read_json_archive, write_json_archive
+from .core.safe_archive import write_json_archive
 from .global_logs import user_log
 from .output_artifacts import CUSTOM_OUTPUT_NAME, ensure_output_folder, output_folder_identity
 
-# 逐句项目档仍用这个旧路径的父目录。个人设置的实际位置由 _config_file_path 决定。
-_PROJECT_SETTINGS_PATH = runtime_paths.settings_root() / "config.json"
+# 非安装版与测试仍能单独指定配置文件。Windows 安装版由总目录确定。
+_PROJECT_SETTINGS_PATH = runtime_paths.config_file_path()
 CONFIG_PATH = _PROJECT_SETTINGS_PATH
 OUTPUT_HISTORY = "_outputHistory"
 _SETTINGS_LOCK = threading.RLock()
@@ -70,41 +69,16 @@ _MISSING = object()
 
 
 def _config_file_path() -> Path:
-    if sys.platform != "win32" or CONFIG_PATH != _PROJECT_SETTINGS_PATH:
+    if CONFIG_PATH != _PROJECT_SETTINGS_PATH:
         return CONFIG_PATH
     return runtime_paths.config_file_path()
-
-
-def _migrate_config(path: Path) -> dict:
-    if path == CONFIG_PATH:
-        return {}
-    with _SETTINGS_LOCK:
-        if path.exists():
-            current = read_json_archive(path)
-            return current if isinstance(current, dict) else {}
-        # 曾从只读安装目录回退时，后续保存都在 .tingmo，旧版副本不应盖回去。
-        for source in (Path.home() / ".tingmo" / "config.json",
-                       runtime_paths.legacy_data_root() / "config.json"):
-            if source == path:
-                continue
-            data = read_json_archive(source)
-            if isinstance(data, dict):
-                path.parent.mkdir(parents=True, exist_ok=True)
-                if write_json_archive(path, data, chmod=0o600, indent=2,
-                                      before_replace=lambda: not path.exists()):
-                    return data
-                current = read_json_archive(path)
-                return current if isinstance(current, dict) else data
-    return {}
 
 
 def _read_config_data() -> dict:
     try:
         path = _config_file_path()
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            data = _migrate_config(path)
+        runtime_paths.check_private_file(path)
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -163,6 +137,8 @@ def save_config(config: dict):
             dedicated = bool(new_value and Path(new_value).name == CUSTOM_OUTPUT_NAME)
             if not new_value:
                 _check_default_output(root)
+            elif runtime_paths.installed_data_dir() is not None and not dedicated:
+                runtime_paths.output_directory(new_value)
             elif dedicated:
                 folder = _check_output_location(Path(new_value), root)
                 if not Path(new_value).is_absolute() or Path(new_value) != folder:
@@ -175,8 +151,9 @@ def save_config(config: dict):
         if history:
             data[OUTPUT_HISTORY] = history
         path = _config_file_path()
+        guard = runtime_paths.private_write_guard(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        if not write_json_archive(path, data, chmod=0o600, indent=2):
+        if not write_json_archive(path, data, chmod=0o600, indent=2, before_replace=guard):
             raise OSError("无法保存设置，请检查磁盘空间和文件权限。")
         if new_value != old_value:
             user_log.info("已更改成品保存位置：%s", new_value or "数据目录内的默认成品文件夹")
@@ -224,6 +201,8 @@ def _remember_output(history: dict, value, root: Path, *, dedicated=False) -> No
 
 def _check_output_location(folder: Path, root: Path) -> Path:
     paths = runtime_paths
+    if paths.installed_data_dir() is not None:
+        return paths.output_directory(str(folder))
     folder = paths.validate_data_root(str(folder))
     if any(folder.is_relative_to((data_root / name).resolve())
            for data_root in (root, paths.data_root(), *paths.previous_data_roots())
@@ -238,7 +217,10 @@ def _check_existing_directory(folder: Path) -> None:
 
 
 def _check_default_output(root: Path) -> None:
-    folder = _check_output_location(runtime_paths.output_directory(root=root), root)
+    folder = runtime_paths.output_directory(root=root)
+    if runtime_paths.installed_data_dir() is not None:
+        runtime_paths.check_installed_directory(root)
+    folder = _check_output_location(folder, root)
     ensure_output_folder(folder)
     runtime_paths.check_writable_directory(folder)
 
@@ -274,7 +256,8 @@ def validate_output_choice(value) -> str:
 def data_directory_status(root: Path | None = None, *, include_cuda: bool = True) -> dict:
     """列出实际生效的目录，并在下载前检查写权限。"""
     paths = runtime_paths
-    root = paths.data_root() if root is None else root
+    fixed = paths.installed_data_dir()
+    root = fixed or (paths.data_root() if root is None else root)
     save_path = load_config().get("savePath")
     try:
         output = paths.output_directory(save_path, root=root)
@@ -297,19 +280,26 @@ def data_directory_status(root: Path | None = None, *, include_cuda: bool = True
                 else:
                     paths.check_writable_directory(_check_output_location(folder, root))
             else:
+                if fixed is not None:
+                    paths.check_installed_directory(folder, create=True)
                 paths.validate_data_root(str(folder))
                 paths.check_writable_directory(folder)
         except (OSError, ValueError, RuntimeError):
             _log.debug("目录检查失败：%s %s", key, folder, exc_info=True)
-            errors.append(f"{labels[key]}无法保存到这个文件夹，请更改位置。")
+            if fixed is not None and key != "output":
+                errors.append(f"{labels[key]}无法写入，请检查资料目录权限，或重新安装到可写位置。")
+            else:
+                errors.append(f"{labels[key]}无法保存到这个文件夹，请更改位置。")
     previous = [str(path) for path in paths.previous_data_roots() if path != root
                 and any((path / name).is_dir() for name in ("models", "jobs", "cuda-runtime"))]
-    return {"root": str(root), **{k: str(v) for k, v in folders.items()},
+    return {"root": str(root), "fixed_root": fixed is not None, **{k: str(v) for k, v in folders.items()},
             "previous": previous, "warning": warning, "error": " ".join(errors)}
 
 
 def set_data_directory(value: str) -> dict:
     paths = runtime_paths
+    if paths.installed_data_dir() is not None:
+        raise ValueError("资料位置由安装总目录确定。可单独更改成品位置。")
     with _SETTINGS_LOCK:
         root = paths.validate_data_root(value)
         status = data_directory_status(root)
@@ -332,17 +322,3 @@ def set_data_directory(value: str) -> dict:
         if root != old_root:
             user_log.info("已更改模型与组件、任务缓存的数据目录：%s", root)
         return {**status, "warning": ""}
-
-
-def remember_windows_data_directory() -> None:
-    """记录安装位置推得的首个数据根，重装到另一处后仍能找到。"""
-    paths = runtime_paths
-    if sys.platform != "win32" or not paths.is_frozen() or paths._data_locations().get("root"):
-        return
-    root, warning = paths.default_data_location()
-    target = paths.data_locations_path()
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        write_json_archive(target, {"root": str(root), "default_warning": warning}, chmod=0o600)
-    except OSError:
-        pass

@@ -133,6 +133,12 @@ def test_output_copy_keeps_backend_busy_until_task_is_saved(data_api, tmp_path, 
 
     def announce():
         assert (Path(choice["savePath"]) / artifact.name).read_bytes() == artifact.read_bytes()
+        from backend.core.checkpoint import Checkpoint
+        meta = json.loads((job / "meta.json").read_text())
+        digest = meta["file_hash"]
+        ck = job / "cache" / digest[:12] / "checkpoint.json"
+        Checkpoint(str(ck), str(source), input_hash=digest).save(
+            "done", meta=meta["config"], run_id=run_id, output_mode="srt", result_srt=str(artifact))
         main._handle_worker_terminal(job_id, {"type": "done", "run_id": run_id, "result_srt": str(artifact)})
 
     monkeypatch.setattr(worker, "_copy_with_progress", check_during_copy)
@@ -519,20 +525,23 @@ def test_cuda_manifest_failure_does_not_start_wheel(tmp_path, monkeypatch, failu
 
 
 @pytest.mark.parametrize("per_user_install", [False, True])
-def test_windows_unwritable_adjacent_path_falls_back_with_notice(tmp_path, monkeypatch, per_user_install):
+def test_windows_unwritable_data_stops_instead_of_leaving_install_root(tmp_path, monkeypatch, per_user_install):
     user = tmp_path / "Local"
-    install = (user if per_user_install else tmp_path / "Program Files") / "TingMo"
-    legacy = tmp_path / "home" / ".video-subber"
-    monkeypatch.setattr(runtime_paths, "installation_dir", lambda: install)
-
-    def deny_adjacent(path):
-        assert path == install.parent / "TingMo-data"
+    root = (user if per_user_install else tmp_path / "Program Files") / "TingMo"
+    data = root / "Data"
+    data.mkdir(parents=True)
+    (root / "App").mkdir()
+    monkeypatch.setattr(runtime_paths, "installed_data_dir", lambda: data)
+    monkeypatch.setattr(runtime_paths, "windows_path_is_private", lambda _: True)
+    monkeypatch.setattr(config_manager, "load_config", lambda: {"savePath": ""})
+    def deny_write(path):
+        assert path.is_relative_to(data)
         raise PermissionError(path)
-
-    monkeypatch.setattr(runtime_paths, "check_writable_directory", deny_adjacent)
-    fallback, message = runtime_paths._default_data_location("win32", install, legacy, str(user))
-    assert fallback == (legacy if per_user_install else user / "TingMo")
-    assert str(install.parent / "TingMo-data") in message
+    monkeypatch.setattr(runtime_paths, "check_writable_directory", deny_write)
+    status = config_manager.data_directory_status(include_cuda=False)
+    assert status["fixed_root"] and status["root"] == str(data)
+    assert "无法写入" in status["error"] and "可写位置" in status["error"]
+    assert not (user / "TingMo-data").exists()
 
 
 def test_switch_root_reuses_old_models_tasks_and_delivered_directory(tmp_path, monkeypatch):
@@ -562,6 +571,8 @@ def test_switch_root_reuses_old_models_tasks_and_delivered_directory(tmp_path, m
         "status":"done", "run_id":"run", "result_run_id":"run", "file_hash":"hash",
         "output_ready":True, "result_srt":str(srt), "config":{"outputMode":"srt"},
     }))
+    from test import completed_test_job
+    completed_test_job(job_dir, run_id="run", document=srt, folder=product)
     request = SimpleNamespace(headers={
         "host":"localhost", "x-video-subber-action":"change-data-directory",
     })
@@ -616,7 +627,7 @@ def test_manually_moved_cache_keeps_internal_paths_and_external_original(tmp_pat
     cached = job / "链接下载.mp4"
     cached.write_bytes(b"downloaded")
     result = job / "字幕.srt"
-    result.write_text("字幕", encoding="utf-8")
+    result.write_text("1\n00:00:00,000 --> 00:00:01,000\n字幕\n", encoding="utf-8")
     config = {"outputMode": "srt"}
     (job / "meta.json").write_text(json.dumps({
         "file_hash": "hash", "source_path": str(cached), "result_srt": str(result),
@@ -625,7 +636,8 @@ def test_manually_moved_cache_keeps_internal_paths_and_external_original(tmp_pat
     old_output = legacy / "成品"
     old_output.mkdir()
     (old_output / result.name).write_bytes(result.read_bytes())
-    output_artifacts.record_output_folder(job, "run", old_output)
+    from test import completed_test_job
+    completed_test_job(job, run_id="run", document=result, folder=old_output)
 
     other = legacy / "jobs" / "local"
     other.mkdir()

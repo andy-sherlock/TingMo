@@ -173,9 +173,10 @@ def _lifecycle(body):
 
 _STATE = r"""
 function state(jid,status,summary){return {schema_version:1,job_id:jid,run_id:'run-'+jid,
-  revision:1,status,phase:'translate',percent:100,display_message:'',activity:'',
+  revision:1,status,phase:'translate',percent:status==='done'?100:null,display_message:'',activity:'',
   actions:{can_resume:false,can_retry:false,resume_action:null},progress:{total:1,succeeded:1,failed:0},
-  result:{output_ready:true,can_show_output_folder:true,quality:{translation_summary:summary,
+  result:{output_ready:status==='done',can_show_output_folder:status==='done',
+    delivery_status:status==='done'?'delivered':'none',quality:{translation_summary:summary,
     sound_reference:null,transcription_shortfall:null}}}}
 function details(model){return {video_filename:'测试视频.mp4',config:{model}}}
 """

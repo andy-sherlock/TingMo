@@ -34,6 +34,8 @@ def _temporary_job(tmp_path, *, checkpoint_run="run-1", meta_run="run-1", warnin
     meta = {"status": "running", "file_hash": digest, "config": config,
             "run_id": meta_run, "source_path": str(video)}
     (job_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    from test import record_test_delivery
+    record_test_delivery(job_dir, checkpoint_run, srt)
     return job_dir, meta, checkpoint
 
 
@@ -242,7 +244,8 @@ def test_owned_output_does_not_attach_other_run_warning(tmp_path, monkeypatch):
                  "result_run_id": "当前轮", "output_ready": True})
     monkeypatch.setattr(main, "JOBS_DIR", tmp_path)
 
-    assert main._reconcile_job_status_on_disk(job_dir, meta) == "done"
+    assert main._reconcile_job_status_on_disk(job_dir, meta) == "interrupted"
+    assert not meta["output_ready"]
     assert "translation_summary" not in meta
 
 

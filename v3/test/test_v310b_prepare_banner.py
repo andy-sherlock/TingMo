@@ -27,7 +27,7 @@ const localStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k
 const document={getElementById:()=>null,createElement:element};
 const window={};
 let latestEnvStatus=null,_envCheckedOnce=false,_prepareBannerActive=false,_prepareFailure=null;
-let backendPollGeneration=0;
+let backendPollGeneration=0, canChangeDataRoot=true, directoryReply=null;
 let downloadDirectory='C:/TingMo/数据<目录>',outputDirectoryRequest=0;
 const State={settings:{model:'large-v2'}};
 const _configSavePromise=Promise.resolve(true);
@@ -51,7 +51,7 @@ const fetch=async(url,options={})=>{
   const body=options.body?JSON.parse(options.body):null;
   calls.push({url,body,...(url==='/api/logs/open'?{method:options.method,headers:options.headers}:{})});
   const data=url==='/api/models/status'?{prepare:status}:
-    url==='/api/data-directory'?{root:body?.root||downloadDirectory,models:'models',jobs:'jobs',output:'成品'}:prepareResult;
+    url==='/api/data-directory'?directoryReply||{root:body?.root||downloadDirectory,fixed_root:false,models:'models',jobs:'jobs',output:'成品'}:prepareResult;
   return {ok:true,json:async()=>data};
 };
 function screen(){
@@ -62,7 +62,7 @@ function screen(){
     buttonCount:(html.match(/class="btn-small"/g)||[]).length,
     detail:$('envBanner').detail,
     path:$('prepareSavePath').textContent,
-    locationLink:html.includes('更改位置'),
+    locationLink:html.includes('更改位置')&&!$('prepareDataLocation').hidden,
     outputLink:html.includes('更改成品位置'),
     cuda:$('envStatecuda').title||'',
     dots:$('envPill').innerHTML,
@@ -337,6 +337,26 @@ def test_repair_button_uses_the_existing_repair_endpoint_for_damaged_files():
         {"repair": "whisper"},
         {"url": "/api/prepare", "body": {"model": "large-v2", "cuda_only": False}},
     ]
+
+
+def test_installed_data_root_stays_fixed_while_output_location_can_change():
+    data = _run_page("""
+(async()=>{
+  renderEnv({...base,whisper:absent,model_repair:{has_downloads:false}});
+  directoryReply={fixed_root:true,root:'D:/听墨/Data',models:'D:/听墨/Data/models',
+    jobs:'D:/听墨/Data/jobs',output:'E:/听墨成品'};
+  await viewDataDirectories(true);
+  const fixed=screen();
+  const link=$('prepareDataLocation').onclick;
+  showActualOutputDirectory({root:'C:/未知版本'});
+  console.log(JSON.stringify({fixed,link,actions:modals.at(-1)[2].map(a=>a.label),
+    missingFlag:screen().locationLink}));
+})();
+""")
+    assert data["fixed"]["path"] == "模型与组件将下载到：D:/听墨/Data/models"
+    assert not data["fixed"]["locationLink"] and data["link"] is None
+    assert data["actions"] == ["更改成品位置", "关闭"]
+    assert data["missingFlag"] is False
 
 
 def test_choose_installed_model_saves_the_setting_for_the_global_log():

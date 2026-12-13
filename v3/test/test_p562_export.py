@@ -13,7 +13,7 @@ from backend.core import subtitler
 from backend.core.checkpoint import Checkpoint
 
 
-def _job_with_bound_rows(tmp_path, monkeypatch, *, source_exists=True):
+def _job_with_bound_rows(tmp_path, monkeypatch, *, source_exists=True, translated=False):
     """用现有格式造有明确原文/译文绑定的两句旧任务，不使用真实用户目录。"""
     monkeypatch.setattr(main, "JOBS_DIR", tmp_path)
     monkeypatch.setattr(main, "JOBS", {})
@@ -44,6 +44,8 @@ def _job_with_bound_rows(tmp_path, monkeypatch, *, source_exists=True):
         {"id": 1, "start": 0.0, "end": 1.0, "text": "Hello.", "zh": "你好。"},
         {"id": 2, "start": 1.0, "end": 2.0, "text": "Goodbye.", "zh": "[翻译失败]"},
     ]
+    if translated:
+        rows[-1]["zh"] = "再见。"
     meta = {
         "status": "error", "run_id": "before-save", "run_kind": "accept_partial",
         "partial_resume_action": "accept", "file_hash": file_hash,
@@ -51,6 +53,8 @@ def _job_with_bound_rows(tmp_path, monkeypatch, *, source_exists=True):
         "success_count": 1, "failed_count": 1, "failed_keys": [[2, 1.0, 2.0]],
         "retry_count": 0, "output_ready": False,
     }
+    if translated:
+        meta.update(success_count=2, failed_count=0, failed_keys=[])
     (job / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
     cache = job / "cache" / file_hash[:12]
     cache.mkdir(parents=True)
@@ -64,7 +68,7 @@ def _job_with_bound_rows(tmp_path, monkeypatch, *, source_exists=True):
         }), encoding="utf-8")
     segments = [worker.Segment(r["id"], r["start"], r["end"], r["text"]) for r in rows]
     worker._write_translation_snapshot(
-        cache / ".snapshot.json", {1: "你好。"},
+        cache / ".snapshot.json", {1: "你好。", 2: "再见。"} if translated else {1: "你好。"},
         refined_fingerprint=worker._segments_text_fingerprint(segments),
         name_state=worker._empty_translation_name_state(),
         source_bindings=[{"id": str(s.id), "text": s.text} for s in segments],
@@ -218,7 +222,9 @@ def test_trusted_subtitle_can_be_saved_when_sentence_archive_is_missing(tmp_path
     terminal = _finish_started_worker(job, started, monkeypatch)
 
     assert (destination / "clip.srt").is_file()
-    assert terminal["type"] == "error" and "任务记录没能更新" in terminal["message"]
+    assert terminal["type"] == "error" and "任务记录未能更新" in terminal["message"]
+    assert not terminal.get("resume_action")
+    assert not main.get_job(job.name)["state"]["actions"]["can_resume"]
     assert "字幕" in terminal["message"] and "已保存" in terminal["message"]
     assert not (tmp_path / "projects/p562job.json").exists()
 
@@ -236,10 +242,10 @@ def test_changed_subtitle_file_is_not_delivered_as_the_original(tmp_path, monkey
     destination.unlink()
     destination.mkdir()
 
-    assert main.resume_job("p562job", {})["status"] == "running"
-    terminal = _finish_started_worker(job, started, monkeypatch)
-
-    assert terminal["type"] == "error" and "不一致" in terminal["message"]
+    before = len(started)
+    response = main.resume_job("p562job", {})
+    assert response.status_code == 409 and "不一致" in json.loads(response.body)["error"]
+    assert len(started) == before
     assert not (destination / "clip.srt").exists()
 
 
@@ -306,7 +312,7 @@ def test_user_switches_from_saving_to_retry_without_reusing_old_export(tmp_path,
 
 
 def test_interrupted_after_subtitle_can_resume_save_without_source_or_model(tmp_path, monkeypatch):
-    job, started = _job_with_bound_rows(tmp_path, monkeypatch, source_exists=False)
+    job, started = _job_with_bound_rows(tmp_path, monkeypatch, source_exists=False, translated=True)
     path = job / "meta.json"
     meta = json.loads(path.read_text())
     meta.pop("partial_resume_action")
@@ -356,7 +362,7 @@ def test_all_translated_delivery_failure_exposes_same_result_for_saving(tmp_path
 
 
 def test_old_all_translated_delivery_failure_is_found_as_pure_export(tmp_path, monkeypatch):
-    job, _started = _job_with_bound_rows(tmp_path, monkeypatch)
+    job, _started = _job_with_bound_rows(tmp_path, monkeypatch, translated=True)
     meta_path = job / "meta.json"
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     meta.pop("partial_resume_action")

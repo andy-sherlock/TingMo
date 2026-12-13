@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import tomllib
 
+import pytest
+
 
 V3 = Path(__file__).resolve().parents[1]
 TAURI = V3 / "src-tauri"
@@ -51,7 +53,8 @@ def test_update_waiting_window_shows_only_after_the_old_instance_exits():
     helper = updater.split("pub(crate) fn run_helper(", 1)[1].split("#[cfg(windows)]", 1)[0]
     install = updater.split("    pub(super) fn run(", 1)[1].split("    pub(super) fn update_message(", 1)[0]
     assert ".visible(false)" in helper
-    assert install.index("wait_exclusive_instance(") < install.index("window.show()")
+    assert install.index("wait_exclusive_instance_at(install,") < install.index("window.show()")
+    assert install.index("directory.push(install.parent()") < install.index(".raw_arg(directory)")
     assert "file.display()" not in install
 
 
@@ -76,8 +79,22 @@ def test_uninstall_holds_the_setup_gate_across_the_panel_and_program_removal():
     post = hooks.split("!macro NSIS_HOOK_POSTUNINSTALL\n", 1)[1].split("!macroend", 1)[0]
     assert "TINGMO_RELEASE_LEASE" in post
     native = (TAURI / "src/maintenance.rs").read_text(encoding="utf-8")
+    for name, code in (("CONFIRM_UNINSTALL", 42), ("FULL_REMOVAL", 44), ("CUSTOM_REMOVAL", 45)):
+        assert f"const {name}: i32 = {code};" in native
+        assert f"$0 <> {code}" in panel
+    assert "StrCpy $TingMoRemoval $0" in panel
+    template = (files / "prepare_installer.py").read_text(encoding="utf-8")
+    assert '--tingmo-setup finish "$INSTDIR" "$TingMoRemoval"' in template
+    lock = native.split("fn lock_for_removal(", 1)[1].split("async fn maintenance_inventory(", 1)[0]
+    assert lock.index("wait_exclusive_instance") < lock.index("require_closed_processes") < lock.index("setup_lease_held")
+    assert "install_layout::preflight(install)" in lock
+    program = native.split("async fn maintenance_program(", 1)[1].split("async fn maintenance_cleanup(", 1)[0]
+    assert program.index("lock_for_removal(&state.install)") < program.index("app.exit(CONFIRM_UNINSTALL)")
+    assert "uninstall::cleanup" not in program
     cleanup = native.split("async fn maintenance_cleanup(", 1)[1].split("fn maintenance_finish(", 1)[0]
-    assert cleanup.index("wait_exclusive_instance") < cleanup.index("require_closed_processes") < cleanup.index("uninstall::cleanup")
+    assert cleanup.index("lock_for_removal(&state.install)") < cleanup.index("uninstall::cleanup")
+    assert cleanup.index("uninstall::cleanup") < cleanup.index("backend(&state.install, Some(request))")
+    assert "if !result.changed && result.notices.is_empty()" in cleanup
 
 
 def test_windows_bundle_inventory_receives_an_isolated_install_and_user(tmp_path, monkeypatch):
@@ -85,13 +102,17 @@ def test_windows_bundle_inventory_receives_an_isolated_install_and_user(tmp_path
     spec = importlib.util.spec_from_file_location("check_tingmo_bundle", script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    install = tmp_path / "听墨 安装"
-    install.mkdir()
+    install = tmp_path / "听墨 安装" / "App"
+    install.mkdir(parents=True)
+    data = install.parent / "Data"
     backend = install / "backend-dist/tingmo-backend.exe"
     home = tmp_path / "隔离用户"
     env = {"USERPROFILE": str(home), "APPDATA": str(home / "AppData/Roaming")}
-    inventory = dict(schema_version=1, current_output=None, output_dirs=[], protected_cache_paths=[],
-                     unresolved=[], cleanup_targets=[])
+    from backend import runtime_paths, uninstall_inventory
+
+    monkeypatch.setattr(runtime_paths, "installed_data_dir", lambda: data)
+    inventory = uninstall_inventory.build_inventory()
+    assert inventory["ready"] is False and inventory["cleanup_targets"] == []
 
     def run(args, *, cwd, env, capture_output, timeout):
         assert args == [backend, "--uninstall-inventory"]
@@ -103,3 +124,10 @@ def test_windows_bundle_inventory_receives_an_isolated_install_and_user(tmp_path
 
     monkeypatch.setattr(module.subprocess, "run", run)
     module.check_uninstall_inventory(backend, install, env)
+    assert not data.exists()
+    original = inventory
+    for change in ({"schema_version": 1}, {"ready": True}, {"data_root": str(home)},
+                   {"snapshot": "f" * 64}, {"unresolved": []}, {"cleanup_targets": [str(home)]}):
+        inventory = {**original, **change}
+        with pytest.raises(RuntimeError, match="卸载清单"):
+            module.check_uninstall_inventory(backend, install, env)

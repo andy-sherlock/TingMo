@@ -4,14 +4,21 @@ Solution A: Uses asyncio.run_coroutine_threadsafe to safely forward messages
 from reader thread to the main event loop where WebSocket connections live.
 """
 import subprocess, sys, json, threading, asyncio, logging, os, signal, uuid
+import re
 from pathlib import Path
 
 from .core.safe_archive import write_json_archive
+from .core.stage_timing import measure
 from .env_check import check_ffmpeg
 from .runtime_paths import bundle_root, is_frozen, prepend_bundled_bin_to_path, subprocess_no_window_kwargs
 
 _log = logging.getLogger(__name__)
 _POPEN_TYPE = subprocess.Popen
+_EARLY_TIMING = re.compile(
+    r"tm_perf (?:startup\.(?:extension|probe|torch|cuda_check|worker_imports)|qwen\.import|"
+    r"worker\.(?:read_config|acquire_lock|setup_log)) "
+    r"start_ms=[0-9]+ duration_us=[0-9]+ device=0 call=0 ok=[01]"
+)
 
 
 def _kill_worker(proc, *, stop_download_children=False):
@@ -156,8 +163,9 @@ class WorkerManager:
         config["video_path"] = video_path
         config_path = job_dir / "config.json"
         disk_config = {key: value for key, value in config.items() if key != "apiKeys"}
-        if not write_json_archive(config_path, disk_config):
-            raise OSError("无法写入任务设置，请检查磁盘空间和文件权限。")
+        with measure("parent.write_config"):
+            if not write_json_archive(config_path, disk_config):
+                raise OSError("无法写入任务设置，请检查磁盘空间和文件权限。")
 
         # 先定下本轮身份，再启动进程，让 Worker 从环境里拿到同一个编号。
         actual_run_id = run_id or uuid.uuid4().hex
@@ -167,19 +175,23 @@ class WorkerManager:
         else:
             command = [sys.executable, "-m", worker_module, str(config_path)]
         new_session = os.name != "nt"
-        proc = subprocess.Popen(
-            command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            bufsize=1,
-            cwd=str(bundle_root()),
-            env=_worker_env(actual_run_id, run_kind),
-            stdin=subprocess.DEVNULL,
-            start_new_session=new_session,
-            **subprocess_no_window_kwargs(),
-        )
+        with measure("parent.environment"):
+            cwd = str(bundle_root())
+            env = _worker_env(actual_run_id, run_kind)
+        with measure("parent.spawn"):
+            proc = subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                bufsize=1,
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                start_new_session=new_session,
+                **subprocess_no_window_kwargs(),
+            )
         if new_session and issubclass(type(proc), _POPEN_TYPE):
             proc._video_subber_owns_process_group = True
         # A7: Popen 之后的每一步都必须全有或全无。半途失败若把进程留着，
@@ -346,6 +358,10 @@ class WorkerManager:
     def _read_stderr(self, job_id: str, proc: subprocess.Popen):
         for line in proc.stderr:
             line_str = line.rstrip()
+            if line_str.startswith("tm_perf "):
+                if _EARLY_TIMING.fullmatch(line_str):
+                    _log.debug("%s", line_str)
+                continue
             try:
                 print(f"[worker:{job_id}] {line_str}", flush=True)
             except UnicodeEncodeError:

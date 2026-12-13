@@ -415,6 +415,8 @@ def test_all_entry_paths_apply_task_state_and_cancel_modal_preserve_filename_saf
         "openInfoModal",
         "setInfoModal",
         "renderCardDone",
+        "clearCardProgress",
+        "updateMilestones",
         "renderCardError",
         "renderInterruptedCard",
         "showMissingJobCard",

@@ -18,71 +18,87 @@ from backend.core import extractor, hardware_detector, qwen_aligner, qwen_asr_ru
 
 @pytest.fixture
 def desktop(tmp_path, monkeypatch):
-    home = tmp_path / "user"
-    install = tmp_path / "TingMo"
+    home = tmp_path.resolve() / "user"
+    install = tmp_path.resolve() / "TingMo/App"
+    data = install.with_name("Data")
     legacy = home / ".video-subber"
     legacy.mkdir(parents=True)
     (legacy / "projects").mkdir()
     (legacy / "projects" / "task.json").write_text("{}", encoding="utf-8")
     (legacy / "data-paths.json").write_text("{}", encoding="utf-8")
-    install.mkdir()
+    install.mkdir(parents=True)
+    data.mkdir()
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setenv("VSUB_INSTALL_DIR", str(install))
-    old_path = legacy / "config.json"
-    monkeypatch.setattr(config_manager, "CONFIG_PATH", old_path)
-    monkeypatch.setattr(config_manager, "_PROJECT_SETTINGS_PATH", old_path, raising=False)
-    return SimpleNamespace(home=home, install=install, legacy=legacy)
+    monkeypatch.setattr(runtime_paths, "windows_path_is_private", lambda _: True)
+    monkeypatch.setattr(config_manager, "CONFIG_PATH", config_manager._PROJECT_SETTINGS_PATH)
+    return SimpleNamespace(home=home, install=install, data=data, legacy=legacy)
 
 
-@pytest.mark.parametrize("read_only", [False, True], ids=["install", "home"])
+@pytest.mark.parametrize("read_only", [False, True], ids=["writable", "read-only"])
 @pytest.mark.parametrize("source_dir", [".video-subber", ".tingmo"])
-def test_config_uses_two_locations_and_migrates_once(desktop, monkeypatch, read_only, source_dir):
+def test_config_stays_in_data_without_import_or_profile_fallback(desktop, monkeypatch, read_only, source_dir):
     old = desktop.home / source_dir / "config.json"
     old.parent.mkdir(exist_ok=True)
     old.write_text('{"model":"large-v3","apiKeys":[{"key":"dummy"}]}', encoding="utf-8")
-    check_writable = runtime_paths.check_writable_directory
+    original = {p: p.read_bytes() for p in desktop.home.rglob("*") if p.is_file()}
+    destination = desktop.data / "settings/config.json"
+    assert runtime_paths.config_file_path() == destination
+    assert config_manager.load_config()["model"] == config_manager.DEFAULT_MODEL
+    assert config_manager.load_config()["apiKeys"] == []
+    assert not destination.exists()
+    if read_only:
+        def denied(*args, **kwargs):
+            raise PermissionError("Data is read-only")
+        monkeypatch.setattr(config_manager, "write_json_archive", denied)
+        with pytest.raises(PermissionError):
+            config_manager.save_config({"model": "large-v3-turbo"})
+        assert not destination.exists()
+    else:
+        config_manager.save_config({"model": "large-v3-turbo"})
+        assert config_manager.load_config()["model"] == "large-v3-turbo"
+        assert "dummy" not in destination.read_text(encoding="utf-8")
+        assert runtime_paths.owned_data_file(destination)
+    assert not list(desktop.install.iterdir())
+    assert not runtime_paths.data_locations_path().exists()
+    assert project_archive.project_path("task") == desktop.data / "projects/task.json"
+    assert original == {p: p.read_bytes() for p in desktop.home.rglob("*") if p.is_file()}
 
-    def check(path):
-        if read_only and path == desktop.install:
-            raise PermissionError("Program Files is read-only")
-        check_writable(path)
 
-    monkeypatch.setattr(runtime_paths, "check_writable_directory", check)
-    destination = (desktop.home / ".tingmo" if read_only else desktop.install) / "config.json"
-    assert config_manager.load_config()["model"] == "large-v3"
-    assert json.loads(destination.read_text(encoding="utf-8"))["apiKeys"] == [{"key": "dummy"}]
-    config_manager.save_config({"model": "large-v3-turbo"})
-    if old != destination:
-        old.write_text('{"model":"large-v3"}', encoding="utf-8")
-    assert config_manager.load_config()["model"] == "large-v3-turbo"
-    assert json.loads(destination.read_text(encoding="utf-8"))["model"] == "large-v3-turbo"
-    assert runtime_paths.data_locations_path() == desktop.legacy / "data-paths.json"
-    assert project_archive.project_path("task").is_file()
-
-
-def test_writable_install_migrates_previous_tingmo_settings_before_stale_legacy_copy(desktop):
+def test_writable_install_reuses_only_its_own_data_across_restart(desktop):
     (desktop.legacy / "config.json").write_text('{"model":"large-v3"}', encoding="utf-8")
     fallback = desktop.home / ".tingmo" / "config.json"
     fallback.parent.mkdir()
     fallback.write_text('{"model":"large-v3-turbo"}', encoding="utf-8")
 
-    assert config_manager.load_config()["model"] == "large-v3-turbo"
-    assert json.loads((desktop.install / "config.json").read_text(encoding="utf-8"))["model"] == "large-v3-turbo"
+    old_install = desktop.install / "config.json"
+    old_install.write_bytes(b'{"apiKeys":["dummy"]}')
+    assert config_manager.load_config()["model"] == config_manager.DEFAULT_MODEL
+    config_manager.save_config({"model": "large-v3", "outputMode": "txt"})
+    fallback.write_text('{"model":"large-v2"}', encoding="utf-8")
+    config = config_manager.load_config()
+    assert (config["model"], config["outputMode"], config["apiKeys"]) == ("large-v3", "txt", [])
+    assert old_install.read_bytes() == b'{"apiKeys":["dummy"]}'
 
 
 def test_uninstall_lists_only_the_known_installed_config(desktop, monkeypatch):
-    settings = desktop.install / "config.json"
-    settings.write_text("{}", encoding="utf-8")
-    (desktop.install / "unrelated.json").write_text("{}", encoding="utf-8")
+    settings = desktop.data / "settings/config.json"
+    config_manager.save_config({"model": "large-v3", "apiKeys": [{"key": "fixture-only"}]})
+    foreign = settings.with_name("unrelated.json")
+    foreign.write_text("{}", encoding="utf-8")
+    (desktop.install / "config.json").write_text("{}", encoding="utf-8")
+    before = {p: p.read_bytes() for p in desktop.home.parent.rglob("*") if p.is_file()}
     monkeypatch.setenv("APPDATA", str(desktop.home / "AppData"))
     probe = Mock(side_effect=AssertionError("卸载清单只读"))
     monkeypatch.setattr(runtime_paths, "check_writable_directory", probe)
-    monkeypatch.setattr(runtime_paths, "windows_path_is_private", lambda _: True)
     inventory = uninstall_inventory.build_inventory()
-    settings_targets = {Path(item["path"]) for item in inventory["cleanup_targets"]
-                        if item["kind"] == "settings"}
-    assert settings_targets == {settings, desktop.legacy / "data-paths.json"}
+    assert inventory["ready"] and inventory["schema_version"] == 2
+    targets = {(item["kind"], Path(item["path"])) for item in inventory["cleanup_targets"]}
+    assert targets == {("settings", settings), ("keys", settings)}
+    assert {Path(row["path"]) for row in inventory["unresolved"]} == {foreign}
+    assert "fixture-only" not in str(inventory)
+    assert before == {p: p.read_bytes() for p in desktop.home.parent.rglob("*") if p.is_file()}
     probe.assert_not_called()
 
 
@@ -486,11 +502,16 @@ def test_resume_cleans_only_its_partial_in_previous_output_directory(tmp_path, m
     previous_output = tmp_path / "previous output"
     previous_output.mkdir()
     owner = hashlib.sha256(bytes(job.resolve())).hexdigest()[:32]
-    own = previous_output / f".video-subber-{owner}-old.part"
-    other = previous_output / f".video-subber-{'b' * 32}-active.part"
+    own = previous_output / f".tingmo-{owner}-old.part"
+    other = previous_output / f".tingmo-{'b' * 32}-active.part"
     own.write_bytes(b"interrupted")
     other.write_bytes(b"another task is still writing")
-    (job / ".delivery-part.json").write_text(json.dumps({"directory": str(previous_output)}), encoding="utf-8")
+    source = job / "draft.txt"
+    source.write_bytes(b"interrupted while copying")
+    record = dict(directory=str(previous_output), name=own.name, device=own.stat().st_dev,
+                  file_id=own.stat().st_ino, source=str(source),
+                  sha256=hashlib.sha256(source.read_bytes()).hexdigest())
+    (job / ".delivery-part.json").write_text(json.dumps(record), encoding="utf-8")
     (job / "meta.json").write_text('{"run_id":"run2"}', encoding="utf-8")
     cfg = job / "config.json"
     cfg.write_text('{"_export_only":true}', encoding="utf-8")
