@@ -87,7 +87,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
           $report = Join-Path $env:RUNNER_TEMP 'tingmo-windows-backend-check.txt'
-          & python -I -X utf8 scripts/check_bundled_backend.py src-tauri/resources 2>&1 | Tee-Object -FilePath $report
+          & python -I -X utf8 scripts/check_bundled_backend.py src-tauri/resources 2>&1 | Tee-Object -FilePath $report -Append
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: 安装桌面构建依赖
         run: npm ci

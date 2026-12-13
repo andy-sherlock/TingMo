@@ -75,24 +75,43 @@ def _create_private_data(home, env):
         pass
     else:
         raise RuntimeError("验包前已存在资料目录")
-    script = """
-$ErrorActionPreference='Stop'
-$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$acl=New-Object System.Security.AccessControl.DirectorySecurity
-$acl.SetSecurityDescriptorSddlForm(('O:{0}D:P(A;OICI;FA;;;{0})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)' -f $sid))
-[void][IO.Directory]::CreateDirectory($env:TINGMO_SETUP_DATA,$acl)
-"""
-    shell = Path(env["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    result = subprocess.run(
-        [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
-        cwd=home, env=dict(env, TINGMO_SETUP_DATA=str(data)), capture_output=True, timeout=30,
-        **subprocess_no_window_kwargs(),
-    )
-    if result.returncode:
-        raise RuntimeError(f"验包创建私有资料目录失败（退出码 {result.returncode}）")
+    _create_windows_private_test_directory(data)
     runtime_paths.direct_path_stat(data)
     if not data.is_dir() or not runtime_paths.windows_path_is_private(data):
         raise RuntimeError("无法确认验包资料目录仅供当前账户使用")
+
+
+def _create_windows_private_test_directory(data):
+    """用安装器的安全描述符原子创建新测试目录，不启动外部 PowerShell。"""
+    import ctypes
+    from ctypes import wintypes
+
+    security, kernel = runtime_paths._windows_security_api()
+    pointer = ctypes.c_void_p
+
+    class SecurityAttributes(ctypes.Structure):
+        _fields_ = [("length", wintypes.DWORD), ("descriptor", pointer),
+                    ("inherit_handle", wintypes.BOOL)]
+
+    convert = security.ConvertStringSecurityDescriptorToSecurityDescriptorW
+    convert.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(pointer),
+                        ctypes.POINTER(wintypes.DWORD)]
+    convert.restype = wintypes.BOOL
+    create = kernel.CreateDirectoryW
+    create.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(SecurityAttributes)]
+    create.restype = wintypes.BOOL
+
+    account = runtime_paths._windows_account_sid()
+    sddl = f"O:{account}D:P(A;OICI;FA;;;{account})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+    descriptor = pointer()
+    if not convert(sddl, 1, ctypes.byref(descriptor), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        attributes = SecurityAttributes(ctypes.sizeof(SecurityAttributes), descriptor, False)
+        if not create(str(data), ctypes.byref(attributes)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.LocalFree(descriptor)
 
 
 def _use_current_user_as_windows_smoke_owner():
