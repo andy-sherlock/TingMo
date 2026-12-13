@@ -540,8 +540,6 @@ def main():
     resources = args.resources.resolve(strict=True)
     if os.name == "nt":
         check_windows_cuda_files(resources)
-    if sys.platform == "win32":
-        _use_current_user_as_windows_smoke_owner()
     require_mlx = prepare_mlx_check(resources, force=args.require_mlx)
     backend = resources / "backend-dist" / ("tingmo-backend.exe" if os.name == "nt" else "tingmo-backend")
     # 已有服务占着端口时直接报错，避免从另一份程序取得假阳性。
@@ -563,6 +561,8 @@ def main():
             raise RuntimeError(f"worker 入口异常 ({worker.returncode}): {worker.stderr.decode(errors='replace')}")
         media = check_sound_map(backend, resources, Path(tmp), env)
         if os.name == "nt":
+            if sys.platform == "win32":
+                _use_current_user_as_windows_smoke_owner()
             check_document_delivery(backend, Path(tmp), env, media)
         with _start_isolated_popen(
             [backend, "--host", "127.0.0.1", "--port", str(args.port), "--no-reload"],
