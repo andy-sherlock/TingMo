@@ -57,7 +57,7 @@ def save_license_data(license_data: dict, path: Path | None = None) -> Path:
     target = path or LICENSE_FILE_PATH or default_license_path()
     envelope = {k: license_data[k] for k in ("format", "payload_b64", "signature")}
     guard = runtime_paths.private_write_guard(target)
-    target.parent.mkdir(parents=True, exist_ok=True)
+    runtime_paths.ensure_private_directory(target.parent)
     # 由共用写档入口在确认替换成功后登记内容和身份，不保存激活码。
     if not write_json_archive(target, envelope, chmod=0o600, raise_oserror=True, before_replace=guard):
         raise OSError("无法写入激活信息。")

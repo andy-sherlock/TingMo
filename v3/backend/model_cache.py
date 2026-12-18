@@ -73,7 +73,7 @@ def _model_record(model_id, model):
 def save_catalog(providers, *, path=None):
     target = Path(path or _catalog_path())
     guard = runtime_paths.private_write_guard(target)
-    target.parent.mkdir(parents=True, exist_ok=True)
+    runtime_paths.ensure_private_directory(target.parent)
     if not write_json_archive(target, {"version": 1, "providers": providers},
                               before_replace=guard, raise_oserror=True):
         raise OSError("无法保存公开型号资料。")

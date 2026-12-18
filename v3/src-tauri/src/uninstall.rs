@@ -77,6 +77,7 @@ enum Kind {
     Updates,
     Temp,
     Records,
+    Webview,
     Output,
 }
 
@@ -88,6 +89,21 @@ pub(crate) struct Target {
     path: PathBuf,
     size: u64,
     risks: Vec<Risk>,
+}
+
+// 本项只由本机维护面板追加。后台只接收原有的逐项文件编号。
+pub(crate) const WEBVIEW_SELECTION: &str = "window-profile";
+
+impl Target {
+    pub(crate) fn webview(path: PathBuf) -> Self {
+        Self {
+            id: WEBVIEW_SELECTION.into(),
+            kind: Kind::Webview,
+            path,
+            size: 0,
+            risks: vec![],
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -106,7 +122,7 @@ pub(crate) enum Mode {
     Custom,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Cleanup {
     pub(crate) changed: bool,
@@ -131,7 +147,8 @@ pub(crate) fn parse_inventory(raw: &[u8]) -> Result<Inventory, String> {
         || (!inventory.ready && (!targets.is_empty() || !inventory.snapshot.is_empty()))
         || ids.len() != targets.len()
         || targets.iter().any(|item| {
-            !digest(&item.id)
+            matches!(item.kind, Kind::Webview)
+                || !digest(&item.id)
                 || !confined(&item.path)
                 || item.risks.iter().any(|risk| {
                     !confined(&risk.path)
@@ -191,6 +208,28 @@ pub(crate) fn cleanup(
         "snapshot": inventory.snapshot, "mode": mode, "selected": selected, "consent": consent,
     }))
     .map_err(|_| "无法读取选择。".into())
+}
+
+// 浏览器资料等窗口关闭后再处理。其选择不能成为后台的文件编号或最后副本授权。
+pub(crate) fn cleanup_request(
+    inventory: &Inventory,
+    mode: Mode,
+    mut selected: Vec<String>,
+    consent: Vec<String>,
+    verified_webview: impl FnOnce() -> bool,
+) -> Result<(Option<Vec<u8>>, bool), String> {
+    let webview = selected.iter().position(|id| id == WEBVIEW_SELECTION);
+    if let Some(index) = webview {
+        if !inventory.ready || mode != Mode::Custom || !verified_webview() {
+            return Err("窗口目录与清单不符，请重新核对。".into());
+        }
+        selected.remove(index);
+        if selected.is_empty() && consent.is_empty() {
+            return Ok((None, true));
+        }
+    }
+    let request = cleanup(inventory, mode, selected, consent)?;
+    Ok((Some(request), webview.is_some()))
 }
 
 fn normal_absolute(path: &Path) -> bool {
@@ -323,6 +362,49 @@ mod panel_tests {
         let mut stale = example();
         stale["ready"] = json!(false);
         assert!(parse(stale).is_err());
+    }
+
+    #[test]
+    fn window_selection_never_authorizes_backend_data_or_last_copies() {
+        let preview = parse_inventory(&serde_json::to_vec(&example()).unwrap()).unwrap();
+        let window = Target::webview(preview.data_root.join(crate::install_layout::WEBVIEW_DIR)).id;
+        let output = "a".repeat(64);
+        let request =
+            |mode, ids, consent, valid| cleanup_request(&preview, mode, ids, consent, || valid);
+        assert_eq!(
+            request(Mode::Custom, vec![window.clone()], vec![], true).unwrap(),
+            (None, true)
+        );
+        let (body, delete_window) = request(
+            Mode::Custom,
+            vec![window.clone(), output.clone()],
+            vec![],
+            true,
+        )
+        .unwrap();
+        assert!(delete_window);
+        let body: serde_json::Value = serde_json::from_slice(&body.unwrap()).unwrap();
+        assert_eq!(body["selected"], json!([output]));
+        assert_eq!(body["consent"], json!([]));
+        for (mode, ids, consent, verified) in [
+            (Mode::Full, vec![window.clone()], vec![], true),
+            (Mode::Custom, vec![window.clone()], vec![], false),
+            (
+                Mode::Custom,
+                vec![window.clone(), window.clone()],
+                vec![],
+                true,
+            ),
+            (
+                Mode::Custom,
+                vec![window.clone()],
+                vec![output.clone()],
+                true,
+            ),
+        ] {
+            assert!(request(mode, ids, consent, verified).is_err());
+        }
+        assert!(!request(Mode::Custom, vec![output], vec![], true).unwrap().1);
     }
 
     #[test]

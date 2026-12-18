@@ -1,5 +1,6 @@
 """听墨独立后端入口，共用同一个可执行文件。"""
 
+import hashlib
 import importlib.metadata
 import json
 import logging
@@ -13,7 +14,7 @@ import sys
 
 from backend.core.stage_timing import measure
 from backend.runtime_paths import (
-    cuda_runtime_roots, direct_path_stat, is_frozen, is_link_or_reparse_point,
+    bundle_root, cuda_runtime_roots, direct_path_stat, is_frozen, is_link_or_reparse_point,
     settings_root, subprocess_no_window_kwargs,
 )
 
@@ -25,6 +26,7 @@ _INVENTORY_ARG = "--uninstall-inventory"
 _CLEANUP_ARG = "--uninstall-cleanup"
 # 首页等服务最多 90 秒，60 秒探针超时后仍留有时间启动 HTTP 服务。
 _PROBE_TIMEOUT_SECONDS = 60
+_PROBE_RECEIPT_ENV = "TINGMO_CUDA_PROBE_RECEIPT"
 _dll_handles = []
 _cuda_startup_result = {"status": "not_checked", "reason": None}
 
@@ -64,7 +66,7 @@ def _cuda_package_entries(folder, *, variant=None):
                 yield from _cuda_package_entries(path)
 
 
-def _validated_extension(folder, tag, *, allow_unready=False):
+def _validated_extension(folder, tag, *, allow_unready=False, inventory=None):
     manifest = _read_cuda_manifest(folder, tag)
     if not manifest["ready"] and not allow_unready:
         raise ValueError("manifest 尚未就绪")
@@ -75,8 +77,15 @@ def _validated_extension(folder, tag, *, allow_unready=False):
             or not stat.S_ISDIR(direct_path_stat(torch_lib).st_mode)):
         raise ValueError("扩展缺少独立的 torch 包或 torch/lib")
     # 内置依赖继续用锁定版本，外置包只允许提供 torch wheel 的文件。
-    for _ in _cuda_package_entries(packages, variant=_CUDA_VARIANT):
-        pass
+    files = []
+    for path, info in _cuda_package_entries(packages, variant=_CUDA_VARIANT):
+        if inventory is not None and stat.S_ISREG(info.st_mode):
+            relative = path.relative_to(packages)
+            # Python 首次导入会写字节码缓存，不属于安装组件。上面的链接校验仍覆盖它。
+            if "__pycache__" not in relative.parts:
+                files.append((str(relative), info.st_size, info.st_mtime_ns))
+    if inventory is not None:
+        inventory.extend((str(folder), manifest, sorted(files)))
     return packages
 
 
@@ -86,7 +95,7 @@ def is_cuda_wheel_package(name, *, variant=_CUDA_VARIANT):
     )
 
 
-def find_cuda_extension(tag, *, report_invalid=False):
+def find_cuda_extension(tag, *, report_invalid=False, inventory=None):
     invalid = False
     for root in cuda_runtime_roots():
         folder = root / tag
@@ -97,7 +106,7 @@ def find_cuda_extension(tag, *, report_invalid=False):
                 continue
             if not stat.S_ISDIR(info.st_mode):
                 raise ValueError("兼容目录不是文件夹")
-            return _validated_extension(folder, tag)
+            return _validated_extension(folder, tag, inventory=inventory)
         except (OSError, ValueError, RuntimeError) as exc:
             invalid = True
             _log.warning("跳过 Windows GPU 扩展目录：%s", exc)
@@ -167,6 +176,33 @@ def probe_cuda_runtime(folder=None):
         raise RuntimeError("显卡加速检查没通过，请检查显卡驱动，或重新安装显卡组件。")
 
 
+def _cuda_probe_fingerprint(torch_version, inventory):
+    from backend.core.hardware_detector import (
+        WHISPER_CUDA_DIR, WHISPER_CUDA_DLLS, windows_cuda_device_identity,
+    )
+
+    if not inventory:
+        return None
+    devices = windows_cuda_device_identity()
+    if not devices:
+        return None
+    libraries = []
+    library_dir = bundle_root() / WHISPER_CUDA_DIR
+    for name in WHISPER_CUDA_DLLS:
+        path = library_dir / name
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            libraries.append((str(path), None))
+        except OSError:
+            return None
+        else:
+            libraries.append((str(path), info.st_size, info.st_mtime_ns))
+    visible = [os.environ.get(key) for key in ("CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "CUDA_PATH")]
+    parts = [sys.executable, torch_version, devices, visible, libraries, inventory]
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+
+
 def _mount_windows_cuda_runtime(*, probe=False, staged_folder=None, early=False):
     if sys.platform != "win32" or not is_frozen():
         return False
@@ -176,10 +212,16 @@ def _mount_windows_cuda_runtime(*, probe=False, staged_folder=None, early=False)
             _cuda_startup_result.update(status=status, reason=reason, compat_tag=compat_tag)
         return status == "enabled"
 
+    # 只有后台能发布本次启动的通过记录。新启动、独立试算和安装预检均不采信旧记录。
+    inherited = os.environ.pop(_PROBE_RECEIPT_ENV, None)
+    inventory = [] if not probe and (not early or inherited) else None
+    fingerprint = None
+    reused = False
     stage = "incompatible"
     try:
         with measure("startup.extension", early=early):
-            tag = cuda_runtime_compat_tag(importlib.metadata.version("torch"))
+            torch_version = importlib.metadata.version("torch")
+            tag = cuda_runtime_compat_tag(torch_version)
             if staged_folder is not None:
                 folder = Path(staged_folder)
                 if (not probe or folder.name not in {tag, ".installing-" + tag}
@@ -187,7 +229,7 @@ def _mount_windows_cuda_runtime(*, probe=False, staged_folder=None, early=False)
                     raise ValueError("显卡组件临时目录无效")
                 packages = _validated_extension(folder, tag, allow_unready=True)
             else:
-                packages = find_cuda_extension(tag, report_invalid=True)
+                packages = find_cuda_extension(tag, report_invalid=True, inventory=inventory)
         if packages is None:
             if any(root.is_dir() for root in cuda_runtime_roots()):
                 _log.warning("Windows GPU 扩展没有匹配版本，使用内置 CPU 版 PyTorch（%s）", tag)
@@ -196,13 +238,32 @@ def _mount_windows_cuda_runtime(*, probe=False, staged_folder=None, early=False)
             return report("not_installed", "尚未找到与当前版本匹配的显卡组件")
         stage = "probe_failed"
         if not probe:
-            with measure("startup.probe", early=early):
-                probe_cuda_runtime()
+            try:
+                fingerprint = _cuda_probe_fingerprint(torch_version, inventory)
+            except Exception as exc:
+                _log.debug("无法确定显卡环境指纹，执行独立试算：%s", exc)
+            reused = bool(early and fingerprint and inherited == f"{os.getppid()}:{fingerprint}")
+            if reused:
+                _log.info("同次启动的显卡设备与组件核对一致，复用已通过的试算，继续本进程加载")
+            else:
+                with measure("startup.probe", early=early):
+                    probe_cuda_runtime()
         stage = "load_failed"
         if "torch" in sys.modules:
             raise RuntimeError("当前进程已加载 PyTorch")
-        with measure("startup.torch", early=early):
-            _load_external_torch(packages, tag, probe=probe)
+        try:
+            with measure("startup.torch", early=early):
+                _load_external_torch(packages, tag, probe=probe)
+        except Exception:
+            if not reused:
+                raise
+            # 实际加载异常使启动时的试算结论失效。独立重查通过才重试本进程。
+            stage = "probe_failed"
+            with measure("startup.probe", early=early):
+                probe_cuda_runtime()
+            stage = "load_failed"
+            with measure("startup.torch", early=early):
+                _load_external_torch(packages, tag, probe=False)
     except subprocess.TimeoutExpired as exc:
         _log.warning("Windows GPU 扩展探针等待超过 %s 秒，使用内置 CPU 版 PyTorch", exc.timeout)
         return report("probe_failed", "检查显卡用时过长，请稍后重试。")
@@ -214,6 +275,8 @@ def _mount_windows_cuda_runtime(*, probe=False, staged_folder=None, early=False)
             "load_failed": "听墨没能启用显卡加速，请检查显卡驱动，或重新安装显卡组件。",
         }
         return report(stage, reason[stage])
+    if not probe and not early and fingerprint:
+        os.environ[_PROBE_RECEIPT_ENV] = f"{os.getpid()}:{fingerprint}"
     return report("enabled", compat_tag=tag)
 
 

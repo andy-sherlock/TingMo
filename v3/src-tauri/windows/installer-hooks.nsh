@@ -1,6 +1,66 @@
 ; Current-user installs use the initiating account to read the installed backend inventory.
 Var TingMoLease
 Var TingMoRemoval
+Var TingMoStartTick
+Var TingMoLastTick
+Var TingMoTraceName
+Var TingMoTraceReady
+
+; EarlyChecks starts after the user clicks Install (also runs in silent mode).
+; Keep the early marks in the installer's private temporary directory until Data is verified.
+!macro TINGMO_TIME_MARK stage
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  System::Call 'kernel32::GetSystemTimeAsFileTime(*l .r3)'
+  System::Int64Op $3 - 116444736000000000
+  Pop $3
+  System::Int64Op $3 / 10000
+  Pop $3
+  System::Call 'kernel32::GetTickCount() i .r0'
+  ${If} $TingMoStartTick == ""
+    StrCpy $TingMoStartTick $0
+    StrCpy $TingMoLastTick $0
+    System::Call 'kernel32::GetCurrentProcessId() i .r1'
+    StrCpy $TingMoTraceName "$1-$3"
+    InitPluginsDir
+  ${EndIf}
+  IntOp $1 $0 - $TingMoStartTick
+  IntOp $2 $0 - $TingMoLastTick
+  StrCpy $TingMoLastTick $0
+  StrCpy $2 "stage=${stage} elapsed_ms=$1 duration_ms=$2 utc_ms=$3 version=${VERSION}"
+  DetailPrint "$2"
+  ClearErrors
+  FileOpen $1 "$PLUGINSDIR\tingmo-install-timing.log" a
+  ${Unless} ${Errors}
+    FileSeek $1 0 END
+    FileWrite $1 "$2$\r$\n"
+    FileClose $1
+  ${EndUnless}
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+  ClearErrors
+!macroend
+
+!macro TINGMO_SAVE_TIMING
+  ${If} $TingMoTraceReady == 1
+  ${AndIf} ${FileExists} "$PLUGINSDIR\tingmo-install-timing.log"
+    Push $0
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\TingMo-layout.exe" --tingmo-setup install-log "$INSTDIR" "$TingMoTraceName"' $0
+    ${IfNot} ${Errors}
+    ${AndIf} $0 = 0
+      Delete "$PLUGINSDIR\tingmo-install-timing.log"
+    ${Else}
+      DetailPrint "TingMo: could not save installation timing to Data\logs"
+    ${EndIf}
+    Pop $0
+    ClearErrors
+  ${EndIf}
+!macroend
 
 !macro TINGMO_TAKE_LEASE
   ; Hold an exclusive Windows file handle until setup stops touching the installation.
@@ -24,6 +84,7 @@ Var TingMoRemoval
     ${If} $UpdateMode <> 1
       MessageBox MB_ICONSTOP|MB_OK "$(tingmoInstallFailed)" /SD IDOK
     ${EndIf}
+    Call TingMoTraceFailure
     SetErrorLevel 1
     Quit
   ${EndIf}
@@ -40,6 +101,15 @@ Var TingMoRemoval
   !insertmacro TINGMO_CHECK_INSTALL_WRITE
   WriteRegStr SHCTX "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
   !insertmacro TINGMO_CHECK_INSTALL_WRITE
+  !insertmacro TINGMO_TIME_MARK program_ready
+  ClearErrors
+  ExecWait '"$PLUGINSDIR\TingMo-layout.exe" --tingmo-setup webview-migrate "$INSTDIR"' $0
+  ${If} ${Errors}
+  ${OrIf} $0 <> 0
+    DetailPrint "TingMo: window data migration will be retried at first launch"
+  ${EndIf}
+  !insertmacro TINGMO_TIME_MARK install_done
+  !insertmacro TINGMO_SAVE_TIMING
   !insertmacro TINGMO_RELEASE_LEASE
 !macroend
 
@@ -77,6 +147,7 @@ Var TingMoRemoval
     ${If} $0 <> 42
     ${AndIf} $0 <> 44
     ${AndIf} $0 <> 45
+    ${AndIf} $0 <> 46
       SetErrorLevel 1
       Quit
     ${EndIf}

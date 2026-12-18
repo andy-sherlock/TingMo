@@ -661,7 +661,7 @@ mod windows {
 
 #[cfg(windows)]
 pub(crate) fn run_helper(args: &[std::ffi::OsString]) {
-    use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+    use tauri::{Manager, WebviewUrl};
 
     let run = |args: &[std::ffi::OsString], waiting: Option<&tauri::WebviewWindow>| {
         if let Err(error) = windows::run(args, waiting) {
@@ -682,11 +682,27 @@ pub(crate) fn run_helper(args: &[std::ffi::OsString]) {
         })
         .build(crate::desktop_context())
         .and_then(|app| {
-            let window = WebviewWindowBuilder::new(
+            // 更新助手运行在 Data/updates，窗口资料属于参数中的原安装。
+            let desktop = args.first().map(std::path::Path::new).ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "缺少原安装位置")
+            })?;
+            let install = desktop
+                .parent()
+                .ok_or_else(|| std::io::Error::other("安装位置无效"))?;
+            let expected = crate::install_layout::data_for_app(install)?.join("updates");
+            if !desktop
+                .file_name()
+                .is_some_and(|s| s.eq_ignore_ascii_case("TingMo.exe"))
+                || std::env::current_exe()?.parent() != Some(expected.as_path())
+            {
+                return Err(std::io::Error::other("更新助手与原安装不符").into());
+            }
+            let window = crate::desktop_webview(
                 &app,
                 "updating",
                 WebviewUrl::App("desktop-updating.html".into()),
-            )
+                Some(install),
+            )?
             .title("正在更新听墨")
             .inner_size(380.0, 180.0)
             .center()

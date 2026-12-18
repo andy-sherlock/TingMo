@@ -106,14 +106,14 @@ class QwenAligner:
         with measure("aligner.infer", device=self._device, call=self._calls):
             return self._model.align(**kwargs)
 
-    def align(self, audio_path: str, text: str, language: str = "zh") -> list[dict]:
+    def align(self, audio_path: str | tuple, text: str, language: str = "zh") -> list[dict]:
         """Align text to audio, returning per-word timestamps.
 
         Uses the official Qwen3ForcedAligner.align() API — no hand-written
         forward pass, no silent fallback to fabricated timestamps.
 
         Args:
-            audio_path: Path to WAV audio file.
+            audio_path: WAV 路径或官方接口支持的 (单声道波形, 采样率)。
             text: Text to align (Chinese or other supported language).
             language: Language code (zh/en/ja/ko/de/fr/es/it/pt/ru).
 
@@ -131,7 +131,7 @@ class QwenAligner:
         if not text or not text.strip():
             return []
 
-        _log.info("对齐中: audio=%s text_len=%d lang=%s", audio_path, len(text), language)
+        _log.info("对齐中: text_len=%d lang=%s", len(text), language)
 
         lang_name = _map_language(language)
 
@@ -208,7 +208,24 @@ def is_qwen_aligner_available() -> bool:
         return False
 
 
-def align_segments(aligner: "QwenAligner", audio_path: str,
+def _align_file_chunk(aligner, chunk, sr, text, language, index):
+    """路径调用方沿用分段 WAV；有听写缓冲时无需经过这里。"""
+    import os
+    import tempfile
+    import soundfile as sf
+
+    with measure("aligner.tempfile", call=index):
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+            chunk_path = f.name
+    try:
+        with measure("aligner.write", call=index):
+            sf.write(chunk_path, chunk, sr)
+        return aligner.align(chunk_path, text, language=language)
+    finally:
+        os.unlink(chunk_path)
+
+
+def align_segments(aligner: "QwenAligner", audio_path: str | tuple,
                    segments: list, language: str = "zh", *, preserve_punctuation=False) -> list[dict]:
     """Align text to audio in sentence-level chunks.
 
@@ -218,63 +235,58 @@ def align_segments(aligner: "QwenAligner", audio_path: str,
 
     Args:
         aligner: A loaded QwenAligner instance.
-        audio_path: Path to the full WAV audio file.
+        audio_path: 完整 WAV 路径或听写阶段返回的 (16 kHz 波形, 采样率)。
         segments: List of Segment objects with .start, .end, .text attributes.
         language: Language code (zh/en/ja/...).
 
     Returns:
         Flat list of {"word", "start", "end", "_quality"} dicts.
     """
-    import tempfile
-    import os
-
-    # 这里可能沿用已导入的库；load 也可能包含首次初始化、解码和重采样。
-    with measure("aligner.audio_imports"):
-        import librosa
-        import soundfile as sf
-    with measure("aligner.audio_read"):
-        audio, sr = librosa.load(audio_path, sr=16000, mono=True)
+    shared_audio = isinstance(audio_path, tuple)
+    if shared_audio:
+        audio, sr = audio_path
+    else:
+        with measure("aligner.audio_imports"):
+            import librosa
+        with measure("aligner.audio_read"):
+            audio, sr = librosa.load(audio_path, sr=16000, mono=True)
 
     all_results = []
+    sample_index = round if shared_audio else int
     for index, seg in enumerate(segments, 1):
         txt = (getattr(seg, "text", "") or "").strip()
         if not txt:
             continue
 
         t_start = max(0.0, getattr(seg, "start", 0.0))
-        t_end = max(t_start + 0.1, getattr(seg, "end", t_start + 0.5))
+        t_end = getattr(seg, "end", t_start + 0.5)
+        if not shared_audio:
+            t_end = max(t_start + 0.1, t_end)
 
         with measure("aligner.slice", call=index):
-            start_sample = int(t_start * sr)
-            end_sample = min(len(audio), int(t_end * sr))
+            start_sample = sample_index(t_start * sr)
+            end_sample = min(len(audio), sample_index(t_end * sr))
             chunk = audio[start_sample:end_sample]
 
-        if len(chunk) < int(sr * 0.1):  # skip sub-100ms chunks
+        if not len(chunk) or (not shared_audio and len(chunk) < int(sr * 0.1)):
             continue
 
-        with measure("aligner.tempfile", call=index):
-            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
-                chunk_path = f.name
-        try:
-            with measure("aligner.write", call=index):
-                sf.write(chunk_path, chunk, sr)
-            result = aligner.align(chunk_path, txt, language=language)
-            if preserve_punctuation:
-                from backend.core.qwen_asr_runner import attach_full_text_punctuation_checked
+        if shared_audio:
+            result = aligner.align((chunk, sr), txt, language=language)
+        else:
+            result = _align_file_chunk(aligner, chunk, sr, txt, language, index)
+        if preserve_punctuation:
+            from backend.core.qwen_asr_runner import attach_full_text_punctuation_checked
 
-                _, result = attach_full_text_punctuation_checked(
-                    txt, [{**word, "text": word["word"]} for word in result])
-                for word in result:
-                    word["word"] = word.pop("text")
-            # P224: FA returns timestamps relative to chunk start (0–5s).
-            # Add the segment's absolute start offset to each word.
-            offset = t_start
-            for w in result:
-                w["start"] = round(w["start"] + offset, 3)
-                w["end"] = round(w["end"] + offset, 3)
-            all_results.extend(result)
-        finally:
-            os.unlink(chunk_path)
+            _, result = attach_full_text_punctuation_checked(
+                txt, [{**word, "text": word["word"]} for word in result])
+            for word in result:
+                word["word"] = word.pop("text")
+        offset = start_sample / sr if shared_audio else t_start
+        for w in result:
+            w["start"] = round(w["start"] + offset, 3)
+            w["end"] = round(w["end"] + offset, 3)
+        all_results.extend(result)
 
     _log.info("分段对齐完成: %d 段 → %d 词", len(segments), len(all_results))
     return all_results

@@ -112,6 +112,7 @@ class LanguageDecision:
     # 决定由谁产生，它自己最清楚：Mac 走 MLX、Windows 走 faster-whisper，
     # 出了错要知道当时是哪个引擎在听，否则两个系统的表现会被混为一谈。
     backend: str = ""
+    language_source: str = "auto"
 
     def as_payload(self) -> dict:
         """完整采样证据一并落盘——出事之后要能回溯每个点看到了什么。"""
@@ -123,6 +124,7 @@ class LanguageDecision:
             "valid_count": int(self.valid_count),
             "samples": [s.as_payload() for s in self.samples],
             "backend": self.backend,
+            "language_source": self.language_source,
         }
 
     @classmethod
@@ -135,6 +137,7 @@ class LanguageDecision:
             valid_count=int(raw["valid_count"]),
             samples=tuple(LanguageSample.from_payload(s) for s in raw["samples"]),
             backend=raw.get("backend", ""),
+            language_source=raw.get("language_source", "auto"),
         )
 
 

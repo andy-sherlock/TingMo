@@ -142,7 +142,7 @@ def config_file_path() -> Path:
 
 def check_writable_directory(path: Path) -> None:
     """真正尝试写入，Windows 目录权限不能只靠 os.access 判断。"""
-    path.mkdir(parents=True, exist_ok=True)
+    ensure_private_directory(path)
     with TemporaryFile(dir=path):
         pass
 
@@ -277,7 +277,19 @@ def windows_path_is_private(path: Path) -> bool:
     return owner == account and account in allowed and allowed <= system_accounts | {account}
 
 
-def check_installed_directory(folder: Path, *, create=False) -> None:
+def ensure_private_directory(path: Path, *, mode=0o777, exist_ok=True, confined=False) -> None:
+    """安装资料继承当前账户的权限。独占创建保留原来的同名冲突语义。"""
+    root = installed_data_dir()
+    if root is not None and (confined or path.is_relative_to(root)):
+        if exist_ok:
+            check_installed_directory(path, create=True)
+        else:
+            check_installed_directory(path, create=True, exist_ok=False)
+    else:
+        path.mkdir(mode=mode, parents=True, exist_ok=exist_ok)
+
+
+def check_installed_directory(folder: Path, *, create=False, exist_ok=True) -> None:
     """从 Data 逐级核对实目录和当前账户权限，禁止链接及共享目录。"""
     root = installed_data_dir()
     if root is None:
@@ -292,7 +304,12 @@ def check_installed_directory(folder: Path, *, create=False) -> None:
             if create and part:
                 # 上一级已经确认私有；继承安装器给当前账户设置的权限。
                 # Windows 的 0o700 会改为使用 Owner Rights 规则，不能替代这里的显式账户授权。
-                current.mkdir(exist_ok=True)
+                try:
+                    current.mkdir(exist_ok=exist_ok or current != folder)
+                except FileExistsError:
+                    # 先核对已有目录，调用方才能安全地走“已有同名”的分支。
+                    check_installed_directory(current)
+                    raise
             info = direct_path_stat(current)
             if not stat.S_ISDIR(info.st_mode) or not windows_path_is_private(current):
                 raise PermissionError("资料目录只允许当前 Windows 账户使用，请检查文件夹权限。")
@@ -305,7 +322,10 @@ def check_private_file(path: Path, *, writing=False) -> None:
     root = installed_data_dir()
     if root is None or not path.is_relative_to(root):
         return
-    check_installed_directory(path.parent, create=writing)
+    if writing:
+        ensure_private_directory(path.parent)
+    else:
+        check_installed_directory(path.parent)
     try:
         info = direct_path_stat(path)
     except FileNotFoundError:
@@ -552,7 +572,7 @@ def record_managed_file(path: Path, *, digest: str | None = None) -> bool:
             return False
         from .core.safe_archive import write_json_archive
         receipt = managed_receipt(path, digest)
-        marker.parent.mkdir(mode=0o700, exist_ok=True)
+        ensure_private_directory(marker.parent, mode=0o700)
         direct_path_stat(marker.parent)
         if os.path.lexists(marker) and _read_owner(marker, path) is None:
             return False

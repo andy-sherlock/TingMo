@@ -12,12 +12,13 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, WebviewUrl};
 
 const CONFIRM_UNINSTALL: i32 = 42;
 const REQUEST_UPDATE: i32 = 43;
 const FULL_REMOVAL: i32 = 44;
 const CUSTOM_REMOVAL: i32 = 45;
+const CUSTOM_WITH_WEBVIEW: i32 = 46;
 const INVENTORY_LIMIT: u64 = 16 * 1024 * 1024;
 const FEEDBACK_EMAIL: Option<&str> = option_env!("TINGMO_FEEDBACK_EMAIL");
 
@@ -206,6 +207,15 @@ async fn maintenance_inventory(app: tauri::AppHandle) -> Result<Panel, String> {
                 panel.available = inventory.ready;
                 panel.cleanup_targets = inventory.cleanup_targets.clone();
                 panel.unresolved = inventory.unresolved.clone();
+                if inventory.ready {
+                    if let Ok(path) =
+                        crate::install_layout::windows_data::managed_directory(&inventory.data_root)
+                    {
+                        // 后台不遍历活动中的浏览器档案。这个目录在面板关闭后由安装助手核对。
+                        panel.unresolved.retain(|item| item.path != path);
+                        panel.cleanup_targets.push(Target::webview(path));
+                    }
+                }
                 Some(inventory)
             }
             Err(reason) => {
@@ -255,19 +265,26 @@ async fn maintenance_cleanup(
         }
         let lock = lock_for_removal(&state.install)?;
         let preview = progress.preview.take().ok_or("请先核对资料清单。")?;
-        let request = uninstall::cleanup(&preview, mode, selected, consent)?;
-        let bytes = backend(&state.install, Some(request))?;
-        let result: Cleanup = serde_json::from_slice(&bytes).map_err(|_| {
-            format!(
-                "清理结果无法核实，请查看资料位置。\n{}",
-                preview.data_root.display()
-            )
-        })?;
+        let (request, webview) =
+            uninstall::cleanup_request(&preview, mode, selected, consent, || {
+                crate::install_layout::windows_data::managed_directory(&preview.data_root).is_ok()
+            })?;
+        let result = if let Some(request) = request {
+            let bytes = backend(&state.install, Some(request))?;
+            serde_json::from_slice::<Cleanup>(&bytes).map_err(|_| {
+                format!(
+                    "清理结果无法核实，请查看资料位置。\n{}",
+                    preview.data_root.display()
+                )
+            })?
+        } else {
+            Cleanup::default()
+        };
         if !result.changed && result.notices.is_empty() {
-            let code = if mode == Mode::Full {
-                FULL_REMOVAL
-            } else {
-                CUSTOM_REMOVAL
+            let code = match (mode, webview) {
+                (Mode::Full, _) => FULL_REMOVAL,
+                (Mode::Custom, true) => CUSTOM_WITH_WEBVIEW,
+                (Mode::Custom, false) => CUSTOM_REMOVAL,
             };
             progress.uninstall_lock = Some((lock, code));
         }
@@ -372,11 +389,12 @@ pub(crate) fn run() {
             maintenance_feedback
         ])
         .setup(|app| {
-            WebviewWindowBuilder::new(
+            crate::desktop_webview(
                 app,
                 "maintenance",
                 WebviewUrl::App("desktop-maintenance.html".into()),
-            )
+                Some(&app.state::<Maintenance>().install),
+            )?
             .title("听墨维护")
             .inner_size(600.0, 490.0)
             .min_inner_size(480.0, 365.0)

@@ -344,9 +344,9 @@ def _extract_cuda_wheel(wheel: Path, packages: Path, stop_event, state=None, *, 
             if track:
                 _cuda_path_stat(path.parent, directory=True)
             if member.is_dir():
-                path.mkdir(parents=True, exist_ok=True)
+                runtime_paths.ensure_private_directory(path)
                 continue
-            path.parent.mkdir(parents=True, exist_ok=True)
+            runtime_paths.ensure_private_directory(path.parent)
             digest = hashlib.sha256() if track else None
             created = None
             try:
@@ -617,7 +617,7 @@ def _get_cuda_wheel(download: Path, tag: str, state: dict, stop_event) -> Path:
         model_manifest.begin_download(download, state)
         state["_started_files"] = ["manifest.json"]
     else:
-        download.mkdir(parents=True, exist_ok=True)
+        runtime_paths.ensure_private_directory(download)
     state.update(cuda_phase="manifest", speed_text="正在读取显卡组件的安装信息")
     with _timed_cuda_step("读取清单"):
         _download_cuda_manifest(remote_manifest, tag, stop_event)
@@ -672,14 +672,14 @@ def _install_cuda_runtime(state: dict, stop_event) -> None:
     state.update(cuda_phase="install", speed_text="正在准备显卡组件安装位置")
     with _timed_cuda_step("准备安装目录"):
         _remove_cuda_pack(target, tag)
-        target.mkdir()
+        runtime_paths.ensure_private_directory(target, exist_ok=False)
         manifest_path = target / "manifest.json"
         manifest = {"schema_version": 1, "ready": False, "compat_tag": tag}
         if not write_json_archive(manifest_path, manifest, raise_oserror=True,
                                   before_replace=runtime_paths.private_write_guard(manifest_path)):
             raise _CudaInstallError("无法保存显卡组件的安装记录，请检查安装位置后重试。")
         packages = target / "site-packages"
-        packages.mkdir(parents=True)
+        runtime_paths.ensure_private_directory(packages, exist_ok=False)
     with _timed_cuda_step("解压"):
         files = []
         try:

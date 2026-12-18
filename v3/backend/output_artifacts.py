@@ -11,7 +11,8 @@ import subprocess
 from pathlib import Path
 
 from .core.safe_archive import LARGE_ARCHIVE_MAX_BYTES, read_json_archive, write_json_archive
-from .runtime_paths import LEGACY_OUTPUT, direct_path_stat, output_directory, subprocess_no_window_kwargs
+from .runtime_paths import (LEGACY_OUTPUT, direct_path_stat, ensure_private_directory,
+                            output_directory, subprocess_no_window_kwargs)
 
 _SRT_TIMELINE = re.compile(
     r"\d{2}:\d{2}:\d{2},\d{3}\s+-->\s+\d{2}:\d{2}:\d{2},\d{3}"
@@ -48,12 +49,12 @@ def output_folder_identity(folder: Path) -> dict | None:
 def ensure_output_folder(folder: Path, *, dedicated: bool = False) -> None:
     """只给本次新创建的目录写入归属记录。旧默认目录仍照常使用。"""
     try:
-        direct_path_stat(folder.parent)
+        direct_path_stat(folder)
     except FileNotFoundError:
-        folder.parent.mkdir(parents=True, exist_ok=True)
+        ensure_private_directory(folder.parent)
         direct_path_stat(folder.parent)
     try:
-        folder.mkdir()
+        ensure_private_directory(folder, exist_ok=False)
     except FileExistsError:
         info = direct_path_stat(folder)
         if dedicated and output_folder_identity(folder) is None:
@@ -202,7 +203,7 @@ def record_default_output(receipt: dict) -> None:
         return
     path = Path(receipt["path"])
     record = output_owner_path(path)
-    record.parent.mkdir(mode=0o700, exist_ok=True)
+    ensure_private_directory(record.parent, mode=0o700)
     direct_path_stat(record.parent)
     if os.path.lexists(record):
         info = direct_path_stat(record)

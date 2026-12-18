@@ -203,7 +203,7 @@ def write_manifest(model_dir: Path, payload: dict) -> None:
     model_dir = Path(model_dir)
     target = model_dir / MANIFEST_NAME
     guard = paths.private_write_guard(target)
-    model_dir.mkdir(parents=True, exist_ok=True)
+    paths.ensure_private_directory(model_dir)
     if not write_json_archive(target, payload, indent=2, before_replace=guard, raise_oserror=True):
         raise ProtectedFileError(target)
 
@@ -214,7 +214,7 @@ _SDK_TEMP = "._____temp"
 
 def _ensure_folder(folder: Path):
     try:
-        paths.check_installed_directory(folder, create=True)
+        paths.ensure_private_directory(folder, confined=True)
     except PermissionError as exc:
         raise ProtectedFileError(folder) from exc
 
@@ -307,7 +307,7 @@ def download_model(target: Path, state: dict, fetch, *, only=None, stop_event=No
     """安装版先在同盘下载，收到真实完成回调后才发布。非安装版沿用原下载位置。"""
     root = paths.installed_data_dir()
     if root is None:
-        target.mkdir(parents=True, exist_ok=True)
+        paths.ensure_private_directory(target)
         fetch(target)
         return None
     if not target.is_relative_to(root / "models"):

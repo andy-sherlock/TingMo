@@ -96,7 +96,7 @@ progress{width:min(76vw,330px);margin:auto;accent-color:var(--cta)}
     <div class="pickStack">
       <div class="pickItem">
         <span class="mark"><svg class="ic" aria-hidden="true"><use href="#appIcon"/></svg></span>
-        <span class="optText"><strong>保留所有资料</strong><small>模型、任务、设置和成品都保留。</small></span>
+        <span class="optText"><strong>保留所有资料</strong><small>模型、任务、设置、窗口资料和成品都保留。</small></span>
         <button class="wbtn blue" id="program" disabled>仅卸载程序</button>
       </div>
       <div class="pickItem">
@@ -106,7 +106,7 @@ progress{width:min(76vw,330px);margin:auto;accent-color:var(--cta)}
       </div>
       <div class="pickItem critical">
         <span class="mark"><svg class="ic" aria-hidden="true"><use href="#trashIcon"/></svg></span>
-        <span class="optText"><strong>永久删除所有听墨资料</strong><small>删除程序、模型、任务、设置、激活信息和默认成品。</small></span>
+        <span class="optText"><strong>永久删除所有听墨资料</strong><small>删除程序、模型、任务、设置、激活信息和默认成品。窗口关闭后清理专用窗口资料。</small></span>
         <button class="wbtn danger" id="full" aria-describedby="inventoryStatus" disabled>完全卸载</button>
       </div>
     </div>
@@ -155,6 +155,7 @@ const categories=[
   ['任务与项目资料',['jobs','projects'],'删除后，任务无法继续，项目的逐句记录也会丢失。'],
   ['个人设置与激活',['settings','keys','license'],'重装后可能需要重新设置或输入激活码。'],
   ['日志与临时文件',['logs','updates','temp','records'],'删除后无法查看原有日志，更新包需要重新下载。'],
+  ['窗口资料',['webview'],'关闭维护窗口后，清理窗口偏好、任务列表和浏览缓存。'],
   ['已生成的成品',['output'],'仅清理听墨创建、未修改的默认成品。']
 ];
 const descriptions={
@@ -167,6 +168,7 @@ const descriptions={
   logs:['运行日志','用于排查故障，删除后无法查看。'],
   updates:['更新缓存','已下载的更新包或安装记录，需要时可重新下载。'],
   temp:['临时处理文件','听墨创建的中间资料，删除后需重新生成。'],
+  webview:['窗口资料','包含窗口记住的偏好、任务列表和浏览缓存。关闭维护窗口后清理，无法核实的文件会保留。'],
   records:['失效的归属记录','记录的文件已不存在。删除后，听墨不再保留它的来源记录。'],
   output:['默认成品','听墨生成，内容未修改。删除后此位置不再有这份成品。']
 };
@@ -216,8 +218,13 @@ function row(item,check){
   copy.append(node('b','',title),node('small','',why),node('span','path',item.path));
   for(const risk of item.risks)if(risk.path!==item.path)copy.append(node('span','path',risk.path));
   if(check)line.append(check);
-  line.append(copy,node('span','fileSize',fmt(item.size)));
+  line.append(copy,node('span','fileSize',item.kind==='webview'?'关窗后核对':fmt(item.size)));
   return line;
+}
+function estimatedSize(items){
+  const bytes=sum(items);
+  if(!items.some(i=>i.kind==='webview'))return fmt(bytes);
+  return bytes?fmt(bytes)+' + 窗口资料':'关窗后核对';
 }
 function plan(){
   const chosen=panel.cleanup_targets.filter(i=>selected.has(i.id));
@@ -230,7 +237,7 @@ function refreshSelection(){
     const n=group.items.filter(i=>selected.has(i.id)).length;
     group.check.checked=n===group.items.length;
     group.check.indeterminate=n>0&&!group.check.checked;
-    group.count.textContent=n?n+'/'+group.items.length+' 项':fmt(sum(group.items));
+    group.count.textContent=n?n+'/'+group.items.length+' 项':estimatedSize(group.items);
     for(const [id,input] of group.inputs)input.checked=selected.has(id);
   }
   $('selectAll').textContent=selected.size===panel.cleanup_targets.length?'全不选':'全选';
@@ -259,7 +266,7 @@ function updateEstimate(){
   const {risks,removed}=plan();
   $('riskLink').hidden=!risks.length;
   $('riskLink').textContent='最后副本 · 已选 '+consent.size+'/'+risks.length+' 项 ›';
-  $('size').textContent=fmt(sum(removed));
+  $('size').textContent=estimatedSize(removed);
   $('run').className='wbtn '+(removed.length?'danger':'blue');
   $('run').textContent=removed.length?'卸载并清理':'仅卸载程序';
 }
@@ -317,7 +324,7 @@ function showDetails(){
   for(const [title,gone] of [['将移除',true],['保留',false]]){
     const items=panel.cleanup_targets.filter(i=>removed.has(i)===gone);
     if(!items.length)continue;
-    list.append(node('h3',gone?'loss':'save',title+' · '+items.length+' 项 · '+fmt(sum(items))));
+    list.append(node('h3',gone?'loss':'save',title+' · '+items.length+' 项 · '+estimatedSize(items)));
     for(const item of items)list.append(row(item));
   }
   if(panel.unresolved.length){

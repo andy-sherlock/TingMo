@@ -11,12 +11,16 @@ use std::{
     time::UNIX_EPOCH,
 };
 
+#[path = "../windows/installer_data.rs"]
+pub(crate) mod windows_data;
+
+pub(crate) const WEBVIEW_DIR: &str = "webview2";
 const PROGRAM: &str = ".tingmo-program.json";
 const DATA: &str = ".tingmo-data.json";
 const LEASE: &str = ".tingmo-setup.lock";
 const INSTANCE: &str = "desktop-instance.lock";
 const PENDING: &str = ".tingmo-install-pending";
-const DIRECTORIES: [&str; 11] = [
+const DIRECTORIES: [&str; 12] = [
     "temp",
     "logs",
     "models",
@@ -28,6 +32,7 @@ const DIRECTORIES: [&str; 11] = [
     "cuda-runtime",
     ".file-owners",
     ".output-owners",
+    WEBVIEW_DIR,
 ];
 
 fn unsafe_path() -> io::Error {
@@ -357,6 +362,8 @@ struct DataFolders {
     root: Folder,
     data: Folder,
     children: BTreeMap<PathBuf, Folder>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    legacy_webview: Option<Folder>,
 }
 
 fn data_folders(data: &Path) -> io::Result<DataFolders> {
@@ -466,6 +473,7 @@ fn prepare(app: &Path, updating: bool) -> io::Result<()> {
                 data: Folder::new(&data, true)?,
                 root: Folder::new(root, create_root)?,
                 children,
+                legacy_webview: None,
             },
         )?;
     }
@@ -745,7 +753,15 @@ pub(crate) fn run(args: &[std::ffi::OsString]) -> io::Result<()> {
     #[cfg(windows)]
     if matches!(
         operation.to_str(),
-        Some("begin" | "publish" | "confirm" | "remove")
+        Some(
+            "begin"
+                | "publish"
+                | "confirm"
+                | "remove"
+                | "webview-setup"
+                | "webview-migrate"
+                | "webview-cleanup"
+        )
     ) && !crate::update::setup_lease_held(app)?
     {
         return Err(unsafe_path());
@@ -757,10 +773,12 @@ pub(crate) fn run(args: &[std::ffi::OsString]) -> io::Result<()> {
         (Some("confirm"), []) => confirm(app),
         (Some("preflight"), []) => preflight(app),
         (Some("remove"), []) => remove_program(app),
-        (Some("finish"), [code]) if code == "44" || code == "45" || code == "42" => {
+        (Some("finish"), [code])
+            if code == "44" || code == "45" || code == "46" || code == "42" =>
+        {
             finish_removal(app, code == "44")
         }
-        _ => Err(unsafe_path()),
+        _ => windows_data::run_setup_step(operation.to_str(), app, rest, &exe),
     }
 }
 

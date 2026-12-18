@@ -143,7 +143,7 @@ def start_global_logging(directory: Path) -> None:
         cleanup.callback(access.removeFilter, access_filter)
         _cleanup = cleanup
         try:
-            directory.mkdir(parents=True, exist_ok=True)
+            runtime_paths.ensure_private_directory(directory)
             with ExitStack() as files:
                 user = ManagedLogHandler(directory / "user.log", encoding="utf-8",
                                            maxBytes=5 * 1024 ** 2, backupCount=3)

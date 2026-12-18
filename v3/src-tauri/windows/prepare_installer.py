@@ -15,6 +15,12 @@ LANGUAGES = r'''LangString tingmoUnsafeLocation ${LANG_ENGLISH} "Could not verif
 LangString tingmoUnsafeLocation ${LANG_SIMPCHINESE} "无法确认程序文件或目录权限。请检查下面的位置，或改选当前账户可写的空文件夹。$\r$\n$INSTDIR"
 LangString tingmoLeftovers ${LANG_ENGLISH} "Some files or folders could not be safely removed. They were kept here:$\r$\n$4"
 LangString tingmoLeftovers ${LANG_SIMPCHINESE} "部分文件或文件夹无法安全移除，已保留在下面的位置。$\r$\n$4"
+LangString tingmoRunApp ${LANG_ENGLISH} "Run TingMo"
+LangString tingmoRunApp ${LANG_SIMPCHINESE} "运行 TingMo"
+LangString tingmoWebviewCheckFailed ${LANG_ENGLISH} "The maintenance helper could not verify the window data cleanup. Check these locations:$\r$\n$4"
+LangString tingmoWebviewCheckFailed ${LANG_SIMPCHINESE} "维护助手未能核实窗口资料的清理结果，请检查下列位置。$\r$\n$4"
+LangString tingmoWebviewKept ${LANG_ENGLISH} "Some TingMo window data was kept:$\r$\n$4"
+LangString tingmoWebviewKept ${LANG_SIMPCHINESE} "部分听墨窗口资料已保留。$\r$\n$4"
 LangString tingmoCloseFirst ${LANG_ENGLISH} "Close TingMo before continuing."
 LangString tingmoMaintenanceFailed ${LANG_ENGLISH} "TingMo could not open its maintenance window. Your files were kept."
 LangString tingmoInstallUser ${LANG_ENGLISH} "Run the uninstaller from the Windows account that installed TingMo."
@@ -37,6 +43,10 @@ Var TingMoExisting
 !macro TINGMO_LAYOUT_FAILED
   ${If} $UpdateMode <> 1
     MessageBox MB_ICONSTOP|MB_OK "$(tingmoUnsafeLocation)" /SD IDOK
+  ${EndIf}
+  ${If} $TingMoStartTick != ""
+    !insertmacro TINGMO_TIME_MARK layout_failed
+    !insertmacro TINGMO_SAVE_TIMING
   ${EndIf}
   SetErrorLevel 1
   Quit
@@ -69,23 +79,36 @@ Var TingMoExisting
   ${EndIf}
 !macroend
 
+Function TingMoTraceFailure
+  !insertmacro TINGMO_TIME_MARK install_failed
+  !insertmacro TINGMO_SAVE_TIMING
+FunctionEnd
+
 Function TingMoPrepareLayout
-  GetFullPathName $INSTDIR "$INSTDIR"
+  !insertmacro TINGMO_TIME_MARK layout_start
   ${GetFileName} "$INSTDIR" $4
-  ${If} $4 == "App"
+  ${If} $INSTDIR == ""
+  ${OrIf} $4 == "App"
   ${OrIf} $4 == "Data"
     !insertmacro TINGMO_LAYOUT_FAILED
   ${EndIf}
   StrCpy $INSTDIR "$INSTDIR\App"
   ReadRegStr $4 HKCU "${MANUPRODUCTKEY}" ""
+  ${If} $4 != ""
+  ${AndIf} ${FileExists} "$4\uninstall.exe"
+    StrCpy $TingMoExisting 1
+  ${EndIf}
   ${If} $UpdateMode = 1
-  ${OrIf} ${FileExists} "$4\uninstall.exe"
+  ${OrIf} $TingMoExisting = 1
     !insertmacro TINGMO_CHECK_REGISTRATION
+    StrCpy $TingMoExisting 1
   ${EndIf}
   !insertmacro TINGMO_LAYOUT_HELPER
   ClearErrors
   ExecWait '"$PLUGINSDIR\TingMo-layout.exe" --tingmo-setup prepare "$INSTDIR" "$UpdateMode"' $0
   !insertmacro TINGMO_CHECK_LAYOUT
+  StrCpy $TingMoTraceReady 1
+  !insertmacro TINGMO_TIME_MARK layout_ready
 FunctionEnd
 
 Function TingMoChooseInstallLocation
@@ -108,6 +131,28 @@ FunctionEnd
 Function un.TingMoRemoveProgram
   !insertmacro TINGMO_CHECK_REGISTRATION
   SetOutPath "$PLUGINSDIR"
+  ; ExecWait on the maintenance panel has returned. Only these choices include its browser profile.
+  ${If} $TingMoRemoval = 44
+  ${OrIf} $TingMoRemoval = 46
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\TingMo-layout.exe" --tingmo-setup webview-cleanup "$INSTDIR"' $0
+    ${If} ${Errors}
+    ${OrIf} $0 <> 0
+      ${GetParent} "$INSTDIR" $4
+      StrCpy $4 "$4\Data$\r$\n$LOCALAPPDATA\${BUNDLEID}\EBWebView"
+      MessageBox MB_ICONINFORMATION|MB_OK "$(tingmoWebviewCheckFailed)" /SD IDOK
+    ${ElseIf} ${FileExists} "$PLUGINSDIR\tingmo-webview-kept.txt"
+      FileOpen $3 "$PLUGINSDIR\tingmo-webview-kept.txt" r
+      ${Do}
+        ClearErrors
+        FileReadUTF16LE $3 $4
+        ${IfThen} ${Errors} ${|} ${ExitDo} ${|}
+        DetailPrint "$4"
+        MessageBox MB_ICONINFORMATION|MB_OK "$(tingmoWebviewKept)" /SD IDOK
+      ${Loop}
+      FileClose $3
+    ${EndIf}
+  ${EndIf}
   ClearErrors
   ExecWait '"$PLUGINSDIR\TingMo-layout.exe" --tingmo-setup remove "$INSTDIR"' $0
   !insertmacro TINGMO_CHECK_LAYOUT
@@ -130,6 +175,9 @@ FunctionEnd
 '''
 
 BEGIN = r'''!insertmacro TINGMO_REQUIRE_CLOSED
+  ClearErrors
+  ExecWait '"$PLUGINSDIR\TingMo-layout.exe" --tingmo-setup webview-setup "$INSTDIR" "$TingMoExisting" "$LOCALAPPDATA"' $0
+  !insertmacro TINGMO_CHECK_LAYOUT
   GetTempFileName $8 "$PLUGINSDIR"
   ${GetFileName} "$8" $9
   StrCpy $TingMoStage "$INSTDIR\.tingmo-stage-$9"
@@ -139,9 +187,11 @@ BEGIN = r'''!insertmacro TINGMO_REQUIRE_CLOSED
   !insertmacro TINGMO_BEGIN_INSTALL_WRITE
   ClearErrors
   SetOutPath "$TingMoStage"
-  !insertmacro TINGMO_CHECK_INSTALL_WRITE'''
+  !insertmacro TINGMO_CHECK_INSTALL_WRITE
+  !insertmacro TINGMO_TIME_MARK extract_start'''
 
 PUBLISH = r'''  WriteUninstaller "$TingMoStage\uninstall.exe"
+  !insertmacro TINGMO_TIME_MARK extract_done
   ClearErrors
   SetOutPath "$INSTDIR"
   !insertmacro TINGMO_CHECK_INSTALL_WRITE
@@ -158,9 +208,11 @@ PUBLISH = r'''  WriteUninstaller "$TingMoStage\uninstall.exe"
   {{/each}}
   FileClose $8
   !insertmacro TINGMO_CHECK_INSTALL_WRITE
+  !insertmacro TINGMO_TIME_MARK publish_start
   ClearErrors
   ExecWait '"$PLUGINSDIR\TingMo-layout.exe" --tingmo-setup publish "$INSTDIR" "$TingMoStage" "$PLUGINSDIR\tingmo-files.txt"' $0
   !insertmacro TINGMO_CHECK_LAYOUT
+  !insertmacro TINGMO_TIME_MARK publish_done
 
 '''
 
@@ -194,6 +246,23 @@ def prepare(raw):
     source = replace_once(source, 'SetCompressor /SOLID "{{compression}}"',
                           'SetCompressor "{{compression}}"')
     source = replace_section(source, "; 4. Custom page to ask user", "; 5. Choose install directory page", "")
+    source = replace_once(source, "Section EarlyChecks\n",
+                          "Section EarlyChecks\n  !insertmacro TINGMO_TIME_MARK install_start\n")
+    source = replace_once(source, "!define MUI_FINISHPAGE_RUN\n",
+                          '!define MUI_FINISHPAGE_RUN\n!define MUI_FINISHPAGE_RUN_TEXT "$(tingmoRunApp)"\n')
+    # These two actions run on the interactive finish page, after the install section.
+    source = replace_once(source, "SHOWREADME_FUNCTION CreateOrUpdateDesktopShortcut",
+                          "SHOWREADME_FUNCTION TingMoFinishShortcut")
+    source = replace_once(source, "Function RunMainBinary\n", "Function TingMoFinishShortcut\n"
+                          "  !insertmacro TINGMO_TIME_MARK finish_shortcut_start\n"
+                          "  Call CreateOrUpdateDesktopShortcut\n"
+                          "  !insertmacro TINGMO_TIME_MARK finish_shortcut_done\nFunctionEnd\n\n"
+                          "Function .onGUIEnd\n  !insertmacro TINGMO_SAVE_TIMING\nFunctionEnd\n\n"
+                          "Function RunMainBinary\n  !insertmacro TINGMO_TIME_MARK first_launch_requested\n")
+    silent_launch = r'      nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"'
+    source = replace_once(source, silent_launch,
+                          "      !insertmacro TINGMO_TIME_MARK first_launch_requested\n" + silent_launch
+                          + "\n      !insertmacro TINGMO_SAVE_TIMING")
     # Keep an installed copy on the same disk, including when the installer is opened by hand.
     source = replace_once(source, "!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive\n!insertmacro MUI_PAGE_DIRECTORY",
                           "!define MUI_PAGE_CUSTOMFUNCTION_PRE TingMoChooseInstallLocation\n!insertmacro MUI_PAGE_DIRECTORY")
@@ -220,6 +289,8 @@ def prepare(raw):
                            r'CreateDirectory "$TingMoStage\\{{this}}"')
     install = replace_section(install, "  ; Create uninstaller", "  ; Save $INSTDIR in registry", "")
     install = replace_once(install, "  ; Create file associations", PUBLISH + "  ; Create file associations")
+    install = replace_once(install, "  ; Create start menu shortcut",
+                           "  !insertmacro TINGMO_TIME_MARK registration_done\n  ; Create start menu shortcut")
     # 注册表中的旧程序名不能直接拼成删除路径。
     install = replace_section(install, "  ; Remove old main binary", "  ; Save current MAINBINARYNAME",
                               '  StrCpy $OldMainBinaryName "${MAINBINARYNAME}.exe"\n')
@@ -236,6 +307,7 @@ def prepare(raw):
                            '  !insertmacro TINGMO_CHECK_INSTALL_WRITE\n', "")
     # Delete the pending marker and register the version only after all program writes succeed.
     install += r'''
+  !insertmacro TINGMO_TIME_MARK shortcuts_done
   ClearErrors
   ExecWait '"$PLUGINSDIR\TingMo-layout.exe" --tingmo-setup confirm "$INSTDIR"' $0
   !insertmacro TINGMO_CHECK_LAYOUT

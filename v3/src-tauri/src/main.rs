@@ -1230,6 +1230,33 @@ fn launch_backend(state: BackendState, resources: Option<PathBuf>) {
     });
 }
 
+fn desktop_webview<'a>(
+    app: &'a tauri::App,
+    label: &str,
+    url: WebviewUrl,
+    _install: Option<&Path>,
+) -> tauri::Result<WebviewWindowBuilder<'a, tauri::Wry, tauri::App>> {
+    let builder = WebviewWindowBuilder::new(app, label, url);
+    #[cfg(windows)]
+    {
+        let executable;
+        let install = match _install {
+            Some(install) => install,
+            None => {
+                executable = std::env::current_exe()?;
+                executable
+                    .parent()
+                    .ok_or_else(|| io::Error::other("无法定位听墨程序目录"))?
+            }
+        };
+        if install_layout::data_for_app(install).is_ok() {
+            let directory = install_layout::windows_data::window_directory(install)?;
+            return Ok(builder.data_directory(directory));
+        }
+    }
+    Ok(builder)
+}
+
 fn desktop_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
@@ -1270,11 +1297,12 @@ fn main() {
             eprintln!("无法取得听墨的桌面实例锁：{err}");
             tauri::Builder::default()
                 .setup(move |app| {
-                    WebviewWindowBuilder::new(
+                    desktop_webview(
                         app,
                         "startup-error",
                         WebviewUrl::App("desktop-startup-error.html".into()),
-                    )
+                        None,
+                    )?
                     .title("听墨启动失败")
                     .inner_size(720.0, 460.0)
                     .build()?;
@@ -1339,13 +1367,12 @@ fn main() {
             desktop_finish
         ])
         .setup(move |app| {
-            let window =
-                WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                    .title("听墨 · TingMo")
-                    .inner_size(1100.0, 620.0)
-                    .min_inner_size(800.0, 560.0)
-                    .on_navigation(|url| local_desktop_page(url, "/index.html"))
-                    .build()?;
+            let window = desktop_webview(app, "main", WebviewUrl::App("index.html".into()), None)?
+                .title("听墨 · TingMo")
+                .inner_size(1100.0, 620.0)
+                .min_inner_size(800.0, 560.0)
+                .on_navigation(|url| local_desktop_page(url, "/index.html"))
+                .build()?;
             let handle = app.handle().clone();
             thread::spawn(move || {
                 for mut stream in listener.incoming().flatten() {

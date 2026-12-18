@@ -20,6 +20,34 @@ WHISPER_CUDA_DIR = "whisper-cuda"
 WHISPER_CUDA_DLLS = ("cudart64_12.dll", "cublasLt64_12.dll", "cublas64_12.dll")
 
 
+def windows_cuda_device_identity() -> tuple[str, ...] | None:
+    """检查当前 NVIDIA 设备及驱动身份，不加载 torch，也不在显卡上做运算。"""
+    system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+    program_files = Path(os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles", r"C:\Program Files"))
+    locations = (system_root / "System32/nvidia-smi.exe",
+                 program_files / "NVIDIA Corporation/NVSMI/nvidia-smi.exe")
+    smi = next((path for path in locations if path.is_file()), None)
+    if smi is None:
+        return None
+    try:
+        result = subprocess.run(
+            [str(smi), "--query-gpu=index,uuid,driver_version", "--format=csv,noheader"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+            timeout=3, **subprocess_no_window_kwargs(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    rows = tuple(line.strip() for line in result.stdout.splitlines() if line.strip())
+    if result.returncode or not rows:
+        return None
+    for row in rows:
+        fields = [field.strip() for field in row.split(",")]
+        if (len(fields) != 3 or not fields[0].isdigit() or not fields[1].startswith("GPU-")
+                or not fields[2][:1].isdigit()):
+            return None
+    return rows
+
+
 class WhisperRuntime(NamedTuple):
     cpu_ready: bool
     cpu_error: str | None

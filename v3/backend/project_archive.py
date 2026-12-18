@@ -28,10 +28,7 @@ def save_project(project_id, run_id, source_sha256, segments, still_current, *,
     root = target.parent
     try:
         ensure_no_symlink(root.parent, root, target)
-        if runtime_paths.installed_data_dir() is None:
-            root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        else:
-            runtime_paths.check_installed_directory(root, create=True)
+        runtime_paths.ensure_private_directory(root, mode=0o700, confined=True)
         rows = [
             {
                 "id": seg.id,

@@ -152,7 +152,7 @@ def save_config(config: dict):
             data[OUTPUT_HISTORY] = history
         path = _config_file_path()
         guard = runtime_paths.private_write_guard(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        runtime_paths.ensure_private_directory(path.parent)
         if not write_json_archive(path, data, chmod=0o600, indent=2, before_replace=guard):
             raise OSError("无法保存设置，请检查磁盘空间和文件权限。")
         if new_value != old_value:
@@ -280,8 +280,6 @@ def data_directory_status(root: Path | None = None, *, include_cuda: bool = True
                 else:
                     paths.check_writable_directory(_check_output_location(folder, root))
             else:
-                if fixed is not None:
-                    paths.check_installed_directory(folder, create=True)
                 paths.validate_data_root(str(folder))
                 paths.check_writable_directory(folder)
         except (OSError, ValueError, RuntimeError):
@@ -315,7 +313,7 @@ def set_data_directory(value: str) -> dict:
             for used_root in (old_root, root):
                 _remember_output(history, "", used_root)
         target = paths.data_locations_path()
-        target.parent.mkdir(parents=True, exist_ok=True)
+        paths.ensure_private_directory(target.parent)
         if not write_json_archive(target, {"root": str(root), "previous": list(map(str, previous)),
                                           "default_outputs": history}, chmod=0o600, indent=2):
             raise OSError("无法记住新的保存位置，请重试。")

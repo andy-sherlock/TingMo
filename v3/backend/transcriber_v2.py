@@ -1,7 +1,7 @@
 """Transcription pipeline with two modes.
 
 Language (G11): decided exactly ONCE, before any engine starts.
-  multi-point sampling (3/5/7 positions) → single locked LanguageDecision
+  explicit source language or multi-point sampling → single locked LanguageDecision
   → passed BY VALUE to every consumer; no rebindable language variable exists
   → split vote resolved by majority (2026-08-29); only zero evidence blocks delivery
 
@@ -34,6 +34,7 @@ from backend.core.whisper_runner import (
     release_model as release_whisper_model,
     should_parallel_asr,
     sample_language_multipoint,
+    LanguageDecision,
     LanguageEvidenceMissing,
 )
 from backend.core.sentence_groups import alnum_content as _alnum_only
@@ -1210,6 +1211,7 @@ def _precise_failure(engine, detail, until=None):
 def _run_precise_qwen(audio_path, language, cache_dir, progress_callback):
     from backend.core.qwen_asr_runner import run_qwen_asr
     try:
+        # precise 同时选择双稿断点和 4096 输出上限；切点由 runner 从原始采样计算。
         return run_qwen_asr(audio_path, language=language, cache_dir=cache_dir,
                             progress_callback=progress_callback, precise=True)
     except ChunkTranscriptionError as exc:
@@ -1331,10 +1333,17 @@ class _Routing:
     # E2：转录欠账的用户可见说明。None = 没有欠账，什么都不用说。
     # **必须是纯数据**——它要进收据、写盘、刷新后重建同一句话。
     transcription_shortfall: dict = None
+    alignment_audio: tuple | None = field(default=None, repr=False, compare=False)
 
     @property
     def which_primary(self):
         return self.actual_primary
+
+    def take_alignment_audio(self):
+        """向对齐阶段转交唯一的整片音频引用。"""
+        audio = self.alignment_audio
+        self.alignment_audio = None
+        return audio
 
 
 def _resolve_routing(qwen_thread, qwen_holder, transcription_tier,
@@ -1464,6 +1473,9 @@ def _resolve_routing(qwen_thread, qwen_holder, transcription_tier,
         if not _qwen_l1_segments:
             _qwen_l1_segments = list(results)
 
+    # 把缓冲的所有权从听写结果移到这次对齐。线程结果与收据均不应长期持有整片音频。
+    alignment_audio = qwen_outcome.alignment_audio if need_external_fa else None
+    qwen_outcome.alignment_audio = None
     return _Routing(
         qwen_chunks,
         _whisper_segments,
@@ -1477,6 +1489,7 @@ def _resolve_routing(qwen_thread, qwen_holder, transcription_tier,
         _source_words,
         _word_source,
         describe_transcription_shortfall(qwen_outcome, whisper_ok=whisper_ok),
+        alignment_audio,
     )
 
 
@@ -1585,7 +1598,7 @@ def _start_sv_thread(audio_path, _sv_target, _sv_holder):
     return t
 
 
-def _start_fa_thread(audio_path, _fa_target, detected_lang, _fa_holder):
+def _start_fa_thread(audio_path, _fa_target, detected_lang, _fa_holder, *, preserve_punctuation=False):
     """启动 Qwen3-FA 并行对齐线程，结果写入 _fa_holder["data"]。"""
     from backend.core.qwen_aligner import QwenAligner, align_segments
 
@@ -1595,7 +1608,8 @@ def _start_fa_thread(audio_path, _fa_target, detected_lang, _fa_holder):
             aligner = QwenAligner()
             if aligner._model is not None:
                 _fa_holder["data"] = align_segments(
-                    aligner, audio_path, _fa_target, language=detected_lang)
+                    aligner, audio_path, _fa_target, language=detected_lang,
+                    preserve_punctuation=preserve_punctuation)
         except Exception as e:
             _fa_holder["_quality"] = "fallback"
             _log.warning("Qwen3-FA 并行对齐失败: %s", e)
@@ -1609,7 +1623,7 @@ def _start_fa_thread(audio_path, _fa_target, detected_lang, _fa_holder):
 
 def _dispatch_sv_fa(audio_path, detected_lang, filter_keywords, use_parallel,
                     transcription_tier, has_qwen_timestamps, need_external_fa,
-                    _sv_target, _fa_target):
+                    _sv_target, _fa_target, fa_audio=None):
     """Phase I：派发 SenseVoice + 外部 FA（并行）；或串行降级直接拿 sv_events。
     返回 (sv_thread, _sv_holder, fa_thread, _fa_holder, sv_events)。"""
     sv_thread = None
@@ -1632,7 +1646,8 @@ def _dispatch_sv_fa(audio_path, detected_lang, filter_keywords, use_parallel,
             from backend.core.qwen_aligner import is_qwen_aligner_available
             if is_qwen_aligner_available():
                 fa_thread = _start_fa_thread(
-                    audio_path, _fa_target, detected_lang, _fa_holder)
+                    fa_audio or audio_path, _fa_target, detected_lang, _fa_holder,
+                    preserve_punctuation=transcription_tier == "precise")
     elif filter_keywords and transcription_tier in ("standard", "precise"):
         _log.info("SenseVoice 声音分类开始 (tier=%s, 串行降级)", transcription_tier)
         from backend.core.sensevoice_runner import (
@@ -1712,7 +1727,8 @@ def _apply_fa_timestamps(fa_thread, _fa_holder, need_external_fa, filter_keyword
             _fa_holder["_quality"] = "official"
     elif need_external_fa and filter_keywords and transcription_tier in ("standard", "precise"):
         aligner_result, results = _serial_fa_align_and_apply(
-            audio_path, _fa_target, detected_lang, use_whisper, results)
+            audio_path, _fa_target, detected_lang, use_whisper, results,
+            preserve_punctuation=transcription_tier == "precise")
     return aligner_result, results
 
 
@@ -1736,7 +1752,7 @@ def _annotate_fa_quality(results, has_qwen_timestamps, fa_thread, _fa_holder,
 def _run_sensevoice_and_fa(audio_path, detected_lang, filter_keywords,
                            use_parallel, use_whisper, transcription_tier,
                            has_qwen_timestamps, need_external_fa,
-                           _which_primary, _qwen_l1_segments, results):
+                           _which_primary, _qwen_l1_segments, results, *, fa_audio=None):
     """Phase I+J+K+L 协调：派发 → 等待 → 应用 FA → 标注质量。
     返回 (sv_events, aligner_result, results, _sv_target, sv_run_stats)。"""
     # P268: SenseVoice follows the Qwen timeline when Qwen is primary.
@@ -1747,11 +1763,14 @@ def _run_sensevoice_and_fa(audio_path, detected_lang, filter_keywords,
     sv_thread, _sv_holder, fa_thread, _fa_holder, sv_events = _dispatch_sv_fa(
         audio_path, detected_lang, filter_keywords, use_parallel,
         transcription_tier, has_qwen_timestamps, need_external_fa,
-        _sv_target, _fa_target)
+        _sv_target, _fa_target, fa_audio)
+    if fa_thread:
+        # 对齐线程持有自己的引用。即使声音分类较慢，词对齐结束时也可回收音频。
+        fa_audio = None
     sv_events = _await_sv_fa_threads(sv_thread, _sv_holder, fa_thread, sv_events)
     aligner_result, results = _apply_fa_timestamps(
         fa_thread, _fa_holder, need_external_fa, filter_keywords,
-        transcription_tier, audio_path, _fa_target, detected_lang,
+        transcription_tier, fa_audio or audio_path, _fa_target, detected_lang,
         use_whisper, results)
     _annotate_fa_quality(
         results, has_qwen_timestamps, fa_thread, _fa_holder, aligner_result)
@@ -1944,12 +1963,13 @@ def _run_standard_language_router(audio_path, decision,
     """
     detected_lang = decision.language
     _standard_primary = choose_standard_primary_engine(detected_lang)
-    _agree = sum(1 for s in decision.samples
-                 if s.valid and s.language == detected_lang)
-    _log.info(
-        "标准模式: 语言=%s（%d/%d 点投它，共 %d 点有效），主引擎=%s",
-        detected_lang, _agree, decision.expected_count,
-        decision.valid_count, _standard_primary)
+    if getattr(decision, "language_source", "auto") == "manual":
+        _log.info("标准模式: 手选原声语言=%s，主引擎=%s", detected_lang, _standard_primary)
+    else:
+        agree = sum(1 for s in decision.samples if s.valid and s.language == detected_lang)
+        _log.info(
+            "标准模式: 语言=%s（%d/%d 点投它，共 %d 点有效），主引擎=%s",
+            detected_lang, agree, decision.expected_count, decision.valid_count, _standard_primary)
 
     if _standard_primary == "qwen":
         from backend.core.qwen_asr_runner import (
@@ -1988,7 +2008,7 @@ def _run_standard_language_router(audio_path, decision,
             if route.actual_primary == "qwen" and route.need_external_fa:
                 # run_qwen_asr 已释放识别模型，再加载 FA。
                 alignment, _ = _serial_fa_align_and_apply(
-                    audio_path, route.qwen_l1_segments, detected_lang, False, [],
+                    route.take_alignment_audio() or audio_path, route.qwen_l1_segments, detected_lang, False, [],
                     preserve_punctuation=True)
                 _finalize_routing_after_alignment(route, alignment, detected_lang)
             if route.actual_primary != "qwen" or not route.source_words:
@@ -2112,13 +2132,11 @@ def transcribe(audio_path: str, model_size: str = "large-v2",
                filter_keywords: bool = True,
                transcription_tier: str = "standard",
                progress_callback=None,
-               cache_dir: str = None) -> TranscriptionEnvelope:
+               cache_dir: str = None, *, source_language: str | None = None) -> TranscriptionEnvelope:
     """转录音频，返回片段与主引擎正式词流的单一信封。
 
-    G11 核心承诺：**这里语言只准被决定一次。**
-    `source_lang` 外部覆盖入口已撤销——软件自己识别语言，不让用户替它裁决。
-    语言由多点采样一次性决定，随后以**冻结的 `LanguageDecision`** 形式按值传给
-    每一个消费者；函数体内不保留可被重新赋值的语言变量（CI-07）。
+    source_language 接受原声语种代码；省略、空串或 auto 使用多点采样。
+    两条路径均在启动引擎前锁定语言，并把同一个决定按值传给所有消费者。
     """
     _log.info("transcribe() 开始: audio=%s model=%s", audio_path, model_size)
 
@@ -2139,11 +2157,15 @@ def transcribe(audio_path: str, model_size: str = "large-v2",
     # G11：语言在这里被决定一次。CI-06 要求它必须先于任何引擎启动——
     # 原实现里 Qwen 线程在语言产生之前就出发，闭包读到的是 "auto"。
     # ═══════════════════════════════════════════════════════════════
-    from backend.core.extractor import get_video_duration
-
-    with measure("whisper.probe_total"):
-        decision = sample_language_multipoint(
-            audio_path, model_size, get_video_duration(audio_path))
+    requested = (source_language or "").strip().lower()
+    if requested and requested != "auto":
+        decision = LanguageDecision(requested, locked=True, split=False, language_source="manual")
+        _log.info("使用手选原声语言 %s", requested)
+    else:
+        from backend.core.extractor import get_video_duration
+        with measure("whisper.probe_total"):
+            decision = sample_language_multipoint(
+                audio_path, model_size, get_video_duration(audio_path))
     if not decision.locked:
         # 一票都没有 → 这个文件我们听不了 → 不写正式信封、不交付。
         # 分票不走这里：多数说了算（2026-08-29 方向变更）。
@@ -2279,7 +2301,7 @@ def transcribe(audio_path: str, model_size: str = "large-v2",
     sv_events, aligner_result, results, _sv_target, _sv_run_stats = _run_sensevoice_and_fa(
         audio_path, decision.language, filter_keywords, use_parallel, use_whisper,
         transcription_tier, has_qwen_timestamps, need_external_fa,
-        _which_primary, _qwen_l1_segments, results)
+        _which_primary, _qwen_l1_segments, results, fa_audio=_route.take_alignment_audio())
     if windows_qwen_standard:
         aligner_result = _qwen_holder.get("alignment")
 

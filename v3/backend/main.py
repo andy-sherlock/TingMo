@@ -78,7 +78,7 @@ app.add_middleware(
 JOBS_DIR = data_root() / "jobs"
 
 LOG_DIR = legacy_data_root() / "logs"
-LOG_DIR.mkdir(parents=True, exist_ok=True)
+runtime_paths.ensure_private_directory(LOG_DIR)
 JOBS = {}
 _log = logging.getLogger(__name__)
 _PARTIAL_ACTION_LOCKS: dict = {}
@@ -1954,7 +1954,7 @@ def _new_job_dir():
         if os.path.lexists(_job_entry(jid)):
             continue
         try:
-            job_dir.mkdir(parents=True)
+            runtime_paths.ensure_private_directory(job_dir, exist_ok=False)
         except FileExistsError:
             continue
         return jid, job_dir
@@ -3021,7 +3021,7 @@ def reveal_global_logs(request: Request):
         try:
             info = direct_path_stat(path)
         except FileNotFoundError:
-            path.mkdir(parents=True, exist_ok=True)
+            runtime_paths.ensure_private_directory(path)
             info = direct_path_stat(path)
         if not stat.S_ISDIR(info.st_mode):
             raise ValueError("日志路径不是文件夹")
@@ -3509,7 +3509,7 @@ def _log_status_error(job_id, run_id, exc, *, step="保存最终任务状态"):
     _log.error("[worker:%s] %s", job_id, line)
     try:
         folder = LOG_DIR / job_id
-        folder.mkdir(parents=True, exist_ok=True)
+        runtime_paths.ensure_private_directory(folder)
         path = folder / "debug.log"
         # 同进程运行时，根日志可能已直接写入该任务的调试文件。
         direct = any(isinstance(h, ManagedLogHandler) and h.stream is not None
@@ -3770,7 +3770,7 @@ def _ensure_error_user_log(job_id: str) -> None:
     try:
         if log_dir.is_symlink():
             return
-        log_dir.mkdir(parents=True, exist_ok=True)
+        runtime_paths.ensure_private_directory(log_dir)
         actual = log_target(path)
         if actual.is_symlink():
             return

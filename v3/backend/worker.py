@@ -256,10 +256,7 @@ def _setup_file_log(job_id: str):
         _file_handler_debug.close()
 
     log_dir = LOG_DIR / job_id
-    if runtime_paths.installed_data_dir() is None:
-        log_dir.mkdir(parents=True, exist_ok=True)
-    else:
-        runtime_paths.check_installed_directory(log_dir, create=True)
+    runtime_paths.ensure_private_directory(log_dir, confined=True)
 
     class _ScrubFormatter(logging.Formatter):
         def format(self, record):
@@ -331,6 +328,7 @@ from backend.core.subtitler import (
 )
 from backend.core.checkpoint import (
     Checkpoint,
+    HASH_SHORT_BYTES,
     UnsafeCachePath,
     cleanup_old_versions,
     ensure_no_symlink,
@@ -1669,7 +1667,7 @@ def _empty_translation_name_state():
 def _archive_translation_snapshot(path: Path, raw: bytes, archive_dir: Path):
     """保留无法复用的快照字节；失败时不改动原快照。"""
     ensure_no_symlink(path, path.parent, archive_dir, archive_dir.parent)
-    archive_dir.mkdir(parents=True, exist_ok=True)
+    runtime_paths.ensure_private_directory(archive_dir)
     fd, archive_name = tempfile.mkstemp(
         dir=str(archive_dir), prefix="snapshot-", suffix=".json"
     )
@@ -2846,7 +2844,7 @@ def _acquire_task_sound_map(
 
     acquire_started = time.monotonic()
     cache_dir = Path(cache_dir)
-    cache_dir.mkdir(parents=True, exist_ok=True)
+    runtime_paths.ensure_private_directory(cache_dir)
     map_path = cache_dir / "sound_map.json"
     ensure_no_symlink(cache_dir, map_path)
     try:
@@ -4106,7 +4104,7 @@ def _ensure_save_dir(save_dir: Path) -> None:
         raise DeliveryError(f"保存目录的上层不是目录: {probe}")
     for target in reversed(missing):
         try:
-            target.mkdir()
+            runtime_paths.ensure_private_directory(target, exist_ok=False)
         except FileExistsError:
             pass
         except OSError as exc:
@@ -4523,10 +4521,7 @@ def _final_export_dir(job_dir, export_id, *, create=False):
     target = root / export_id
     ensure_no_symlink(job_dir, root, target)
     if create:
-        if runtime_paths.installed_data_dir() is None:
-            target.mkdir(parents=True, exist_ok=True, mode=0o700)
-        else:
-            runtime_paths.check_installed_directory(target, create=True)
+        runtime_paths.ensure_private_directory(target, mode=0o700, confined=True)
     return target
 
 
@@ -5041,6 +5036,14 @@ def _run_sound_map_check(media_path, cache_dir) -> int:
     return 0
 
 
+def _versioned_job_cache(base: Path, video_path: str, digest: str) -> Path:
+    if runtime_paths.installed_data_dir() is not None:
+        # 断点与千问诊断都沿用这个已核对权限的版本目录。
+        runtime_paths.ensure_private_directory(base / digest[:HASH_SHORT_BYTES], confined=True)
+    cache, _ = find_versioned_cache(base, video_path, input_hash=digest)
+    return cache
+
+
 def main():
     if len(sys.argv) < 2:
         print("Usage: python -m backend.worker <config.json>", file=sys.stderr)
@@ -5128,11 +5131,9 @@ def main():
 
     # Cache paths (versioned per SHA256)
     cache_base = job_dir / "cache"
-    cache_base.mkdir(exist_ok=True)
+    runtime_paths.ensure_private_directory(cache_base)
     input_content_sha256 = get_file_hash(video_path)
-    cache, _ = find_versioned_cache(
-        cache_base, video_path, input_hash=input_content_sha256
-    )
+    cache = _versioned_job_cache(cache_base, video_path, input_content_sha256)
     cleanup_old_versions(cache_base, keep=5)
 
     # 任务名决定主体；真实视频路径优先提供容器后缀。
