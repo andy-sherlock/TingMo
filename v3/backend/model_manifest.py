@@ -14,7 +14,8 @@ import hashlib
 import json
 import os
 import stat
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from tempfile import TemporaryDirectory
 
 from . import runtime_paths as paths
 from .core.safe_archive import write_json_archive
@@ -28,6 +29,10 @@ class ProtectedFileError(ValueError):
     """对外只展示应检查的本地位置，不转发下载器异常。"""
     def __init__(self, path):
         super().__init__(f"无法确认文件归属，已保留。请检查权限，或将自己的文件移出后重试：{path}")
+
+
+class IntegrityError(ValueError):
+    """下载结果与已核实的清单不符，不能发布。"""
 
 
 def check_identity(path: Path, record: dict) -> None:
@@ -99,6 +104,15 @@ def prune_empty(folder: Path, removed) -> None:
             pass  # 只移除已空的专用目录。
 
 
+def _relative_member(rel: str) -> Path:
+    if not isinstance(rel, str) or not rel or "\x00" in rel:
+        raise ValueError("清单文件名为空或无效")
+    if (PureWindowsPath(rel).anchor or "\\" in rel or ":" in rel
+            or any(part in ("", ".", "..") or part.endswith((" ", ".")) for part in rel.split("/"))):
+        raise ValueError(f"清单路径不是普通相对路径：{rel!r}")
+    return Path(rel)
+
+
 def safe_member(model_dir: Path, rel: str) -> Path:
     """把 manifest 里的相对路径安全地拼到模型目录内。
 
@@ -106,17 +120,9 @@ def safe_member(model_dir: Path, rel: str) -> Path:
     repair 的删文件一步可删到目录之外。这里禁绝对路径、`..`、空路径，
     并要求拼接后仍在模型目录内，否则抛 ValueError。
     """
-    if not rel or not isinstance(rel, str):
-        raise ValueError(f"非法的 manifest 路径：{rel!r}")
-    p = Path(rel)
-    if p.is_absolute() or p.drive or p.anchor:
-        raise ValueError(f"manifest 路径不允许绝对路径：{rel!r}")
-    if not p.parts or ".." in p.parts:
-        raise ValueError(f"manifest 路径不允许 '..'：{rel!r}")
+    p = _relative_member(rel)
     base = Path(model_dir)
     if paths.installed_data_dir() is not None and base.is_absolute():
-        if any(":" in part or "\\" in part or part.endswith((" ", ".")) for part in p.parts):
-            raise ProtectedFileError(base)
         try:
             paths.direct_path_stat(base / p)
         except FileNotFoundError:
@@ -132,11 +138,11 @@ def safe_member(model_dir: Path, rel: str) -> Path:
 
 
 def manifest_paths_safe(manifest: dict) -> bool:
-    """整份 manifest 的 files 路径是否都安全（用相对根 '.' 校验形状）。"""
+    """只验证清单里的名称；涉及磁盘时再相对实际模型目录核对。"""
     for f in manifest.get("files", []):
         try:
-            safe_member(Path("."), f.get("path", ""))
-        except ValueError:
+            _relative_member(f.get("path", ""))
+        except (AttributeError, ValueError):
             return False
     return True
 
@@ -148,14 +154,16 @@ def manifest_well_formed(manifest: dict) -> bool:
     避免 `f["size"]` 之类 KeyError 把 repair 打断、状态卡死。
     """
     files = manifest.get("files")
-    if not files:
+    if not isinstance(files, list) or not files:
         return False
     for f in files:
         if not isinstance(f, dict):
             return False
-        if f.get("path") is None or f.get("size") is None or f.get("sha256") is None:
+        if (not isinstance(f.get("path"), str) or type(f.get("size")) is not int or f["size"] < 0
+                or not isinstance(f.get("sha256"), str) or len(f["sha256"]) != 64
+                or any(c not in "0123456789abcdef" for c in f["sha256"])):
             return False
-    return True
+    return len({f["path"] for f in files}) == len(files)
 
 
 def sha256_file(path: Path) -> str:
@@ -232,13 +240,22 @@ def _files(folder: Path):
             yield path
 
 
-def begin_download(folder: Path, state: dict) -> set[str]:
+def begin_download(folder: Path, state: dict, *, expected_files=None) -> set[str]:
     """下载器会读写本地索引，只有上次确认过的缓存才能交还给它续传。"""
     _ensure_folder(folder)
     cached = set()
     for path in _files(folder):
-        checked_file(path)
         rel = path.relative_to(folder)
+        name = rel.as_posix()
+        if expected_files and name in expected_files:
+            expected = expected_files[name]
+            proof = repair_destination(path, expected)
+            if proof["size"] != expected["size"] or sha256_file(path) != expected["sha256"]:
+                check_identity(path, proof)
+                path.unlink()
+                continue
+        else:
+            checked_file(path)
         if rel.name not in _SDK_META and rel.parts[0] != _SDK_TEMP:
             cached.add(rel.as_posix())
     state["_started_files"] = []
@@ -295,6 +312,23 @@ def pending_bytes(target: Path) -> int:
         return 0
 
 
+def has_download_fragments(target: Path) -> bool:
+    """首装中断可能只留下下载缓冲区。只查看该型号的已知位置，不读文件内容。"""
+    root = paths.installed_data_dir()
+    if root is None:
+        folder = target / _SDK_TEMP
+    elif target.is_relative_to(root / "models"):
+        folder = root / "temp/downloads" / target.relative_to(root)
+    else:
+        return False
+    try:
+        return any(p.name not in _SDK_META for p in _files(folder))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True  # 已有缓存但无法核对，应由显式修复诊断。
+
+
 def preserve_stopped_download(state: dict) -> None:
     folder = state.get("_download_folder")
     try:
@@ -303,12 +337,58 @@ def preserve_stopped_download(state: dict) -> None:
         state["error"] = str(ProtectedFileError(folder))
 
 
-def download_model(target: Path, state: dict, fetch, *, only=None, stop_event=None, required=(), weights=()):
+def repair_destination(path: Path, expected: dict) -> dict:
+    """位损可使内容摘要失配；原凭据、文件身份和修改时间仍须一致。换件或用户改写仍受保护。"""
+    marker = paths.data_owner_path(path)
+    if marker is not None:
+        paths.check_private_file(marker)
+        record = paths._read_owner(marker, path) if marker.is_file() else None
+        if record and record["sha256"] == expected["sha256"]:
+            check_identity(path, record)
+            return record
+    return checked_file(path)
+
+
+def publish_member(src, dst, proof, current):
+    """同盘发布。已有的成员只按刚核实的身份替换，原本缺失的成员拒绝同名抢占。"""
+    check_identity(src, proof)
+    if current:
+        check_identity(dst, current)
+        os.replace(src, dst)
+    elif os.name == "nt":
+        os.rename(src, dst)
+    else:
+        os.link(src, dst)
+        src.unlink()
+    landed = dict(proof, path=str(dst))
+    check_identity(dst, landed)
+    return landed
+
+
+def download_model(target: Path, state: dict, fetch, *, only=None, stop_event=None,
+                   required=(), weights=(), expected_files=None):
     """安装版先在同盘下载，收到真实完成回调后才发布。非安装版沿用原下载位置。"""
     root = paths.installed_data_dir()
     if root is None:
         paths.ensure_private_directory(target)
-        fetch(target)
+        if expected_files is None:
+            fetch(target)
+        else:
+            # SDK 会跳过同尺寸旧文件。在同盘临时目录核实新字节，成功后只替换点名的成员。
+            previous = {}
+            for name in expected_files:
+                dst = safe_member(target, name)
+                previous[name] = paths.managed_receipt(dst) if os.path.lexists(dst) else None
+            with TemporaryDirectory(prefix=".tingmo-repair-", dir=target.parent) as temporary:
+                stage = Path(temporary)
+                fetch(stage)
+                if file_issues(stage, {"files": list(expected_files.values())}):
+                    raise IntegrityError("下载的文件未通过完整性核对。")
+                for name, expected in expected_files.items():
+                    dst = safe_member(target, name)
+                    src = safe_member(stage, name)
+                    paths.ensure_private_directory(dst.parent)
+                    publish_member(src, dst, paths.managed_receipt(src, expected["sha256"]), previous[name])
         return None
     if not target.is_relative_to(root / "models"):
         raise ProtectedFileError(target)
@@ -316,12 +396,20 @@ def download_model(target: Path, state: dict, fetch, *, only=None, stop_event=No
     for name in (MANIFEST_NAME, *(only or required)):
         path = safe_member(target, name)
         if os.path.lexists(path):
-            checked_file(path)
+            if expected_files and name in expected_files:
+                repair_destination(path, expected_files[name])
+            else:
+                checked_file(path)
     stage = root / "temp/downloads" / target.relative_to(root)
-    cached = begin_download(stage, state)
+    cached = begin_download(stage, state, expected_files=expected_files)
     published = False
     try:
-        downloaded = set(fetch(stage) or ())
+        if expected_files is None:
+            downloaded = set(fetch(stage) or ())
+        else:
+            # 以内容和凭据确认的完整文件无需再交给 SDK，缺少 SDK 索引也能直接发布。
+            remaining = [name for name in expected_files if name not in cached]
+            downloaded = set(fetch(stage, remaining) or ()) if remaining else set()
         state["_completed_files"] = list(downloaded)
         completed = downloaded | cached
         if stop_event is not None and stop_event.is_set():
@@ -329,6 +417,8 @@ def download_model(target: Path, state: dict, fetch, *, only=None, stop_event=No
             raise DownloadStopped("用户已停止下载")
         if only is not None:
             completed.intersection_update(only)
+            if expected_files and completed != set(expected_files):
+                raise IntegrityError("下载未补齐清单中的文件。")
         elif not set(required) <= completed or (weights and not any(
                 Path(name).suffix.lower() in weights for name in completed)):
             raise RuntimeError("模型文件不完整：缺少关键文件")
@@ -339,21 +429,22 @@ def download_model(target: Path, state: dict, fetch, *, only=None, stop_event=No
                 raise ProtectedFileError(dst)
             paths.check_private_file(src)
             proof = paths.managed_receipt(src) if name in downloaded else checked_file(src)
-            current = checked_file(dst) if os.path.lexists(dst) else None
+            current = None
+            if expected_files is not None:
+                expected = expected_files[name]
+                if proof["size"] != expected["size"] or proof["sha256"] != expected["sha256"]:
+                    check_identity(src, proof)
+                    src.unlink()
+                    raise IntegrityError("下载的文件未通过完整性核对。")
+                if os.path.lexists(dst):
+                    current = repair_destination(dst, expected)
+            elif os.path.lexists(dst):
+                current = checked_file(dst)
             incoming.append((name, src, dst, proof, current))
         files = []
         for name, src, dst, proof, current in incoming:
             _ensure_folder(dst.parent)
-            check_identity(src, proof)
-            if current:
-                check_identity(dst, current)
-                os.replace(src, dst)
-            elif os.name == "nt":
-                os.rename(src, dst)  # Windows 同盘改名，遇同名文件失败。
-            else:
-                os.link(src, dst)
-                src.unlink()
-            check_identity(dst, dict(proof, path=str(dst)))
+            publish_member(src, dst, proof, current)
             if not paths.record_managed_file(dst, digest=proof["sha256"]):
                 raise ProtectedFileError(dst)
             if _include_in_manifest(Path(name)):
@@ -365,28 +456,26 @@ def download_model(target: Path, state: dict, fetch, *, only=None, stop_event=No
         finish_download(state, published=published)
 
 
-def read_manifest(model_dir: Path) -> dict | None:
+def read_manifest(model_dir: Path, *, strict=False) -> dict | None:
     try:
         path = Path(model_dir) / MANIFEST_NAME
         if paths.installed_data_dir() is not None:
             paths.direct_path_stat(path)
         data = json.loads(path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else None
-    except Exception:
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError):
+        if strict:
+            raise
         return None
 
 
-def find_corrupt_files(model_dir: Path, manifest: dict,
-                       check_hash: bool = True,
-                       only: list[str] | None = None) -> list[str]:
-    """对照 manifest files 定位坏文件（缺失 / size 不符 / sha256 不符）。
-
-    size 先行（快），size 对上才算 sha256（慢但准）。
-    only: 只复验这些相对路径（repair 补完坏文件后的复验用）。
-    """
+def file_issues(model_dir: Path, manifest: dict, *, check_hash=True, only=None, strict=True) -> dict:
+    """缺失和字节不符分开报告。深查时读取失败向上交给诊断，不能据此重新下载。"""
     model_dir = Path(model_dir)
     wanted = set(only) if only is not None else None
-    bad = []
+    bad = {}
     for f in manifest.get("files", []):
         rel = f.get("path")
         if wanted is not None and rel not in wanted:
@@ -395,19 +484,24 @@ def find_corrupt_files(model_dir: Path, manifest: dict,
         # 不再让 model_dir/rel 直接命中目录外文件把篡改模型误判为 ready。
         try:
             path = safe_member(model_dir, rel)
-        except ValueError:
-            bad.append(rel)
-            continue
-        size = f.get("size")
-        want = f.get("sha256")
-        if (size is None or want is None
-                or not path.is_file() or path.stat().st_size != size):
-            bad.append(rel)
-            continue
-        if check_hash:
-            if sha256_file(path) != want:
-                bad.append(rel)
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("清单成员不是普通文件")
+            if (info.st_size != f.get("size") or not f.get("sha256")
+                    or (check_hash and sha256_file(path) != f["sha256"])):
+                bad[rel] = "corrupted"
+        except FileNotFoundError:
+            bad[rel] = "missing"
+        except (ValueError, OSError):
+            if strict:
+                raise
+            bad[rel] = "corrupted"
     return bad
+
+
+def find_corrupt_files(model_dir: Path, manifest: dict, check_hash: bool = True,
+                       only: list[str] | None = None) -> list[str]:
+    return list(file_issues(model_dir, manifest, check_hash=check_hash, only=only, strict=False))
 
 
 def structure_ok(model_dir: Path, manifest: dict) -> bool:

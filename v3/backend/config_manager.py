@@ -21,6 +21,16 @@ _log = logging.getLogger(__name__)
 # V3.09: Whisper 三模型方案的唯一权威来源。worker 校验白名单也引用这里。
 VALID_MODELS = ("large-v3-turbo", "large-v2", "large-v3")
 DEFAULT_MODEL = "large-v2"
+OUTPUT_MODES = ("burn", "mux", "srt", "txt")
+COMMON_SOURCE_LANGUAGES = ("en", "zh", "ja", "ru", "ko")
+# Whisper 的语言代码。设置和菜单可在模型、推理库尚未安装时使用。
+SUPPORTED_SOURCE_LANGUAGES = COMMON_SOURCE_LANGUAGES + tuple(
+    "fr de es it pt yue ar id th vi tr hi ms nl sv da fi pl cs tl fa el ro hu mk "
+    "af am as az ba be bg bn bo br bs ca cy et eu fo gl gu ha haw he hr ht hy is "
+    "jw ka kk km kn la lb ln lo lt lv mg mi ml mn mr mt my ne nn no oc pa ps sa "
+    "sd si sk sl sn so sq sr su sw ta te tg tk tt uk ur uz yi yo".split()
+)
+_MANUAL_OUTPUT = "_manualOutputMode"
 _MODEL_LABELS = {"large-v3-turbo": "更快", "large-v2": "日常推荐", "large-v3": "高准确度"}
 DEFAULT_FONT = "Sarasa UI SC"
 # 已删除的旧型号——老 config.json / 旧 localStorage 里若残留，加载时兜底为默认。
@@ -55,6 +65,7 @@ DEFAULT_CONFIG = {
     # 缺一个，这一项就又会被当成“用户改过”存盘，以后改默认值老用户收不到（P472）。
     "subtitles": "no",
     "outputMode": "burn",
+    "source_language": "en",
     "contextAware": True,
     "transcriptionTier": "standard",
 }
@@ -74,13 +85,19 @@ def _config_file_path() -> Path:
     return runtime_paths.config_file_path()
 
 
-def _read_config_data() -> dict:
+def _read_config_data(*, strict=False) -> dict:
     try:
         path = _config_file_path()
         runtime_paths.check_private_file(path)
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError, RecursionError):
+        if strict:
+            raise
+        return {}
+    if strict and not isinstance(data, dict):
+        raise ValueError("无法读取已有设置，请检查设置文件。")
     return data if isinstance(data, dict) else {}
 
 
@@ -92,6 +109,7 @@ def load_config() -> dict:
     """
     data = _read_config_data()
     data.pop(OUTPUT_HISTORY, None)
+    data.pop(_MANUAL_OUTPUT, None)
     legacy = data.pop("configVersion", None) is None
     data.pop("contextAware", None)  # 旧开关不覆盖固定的翻译方式。
     style = data.pop("style", None)
@@ -101,6 +119,10 @@ def load_config() -> dict:
 
     config = copy.deepcopy(DEFAULT_CONFIG)
     config.update(data)
+    if config["outputMode"] not in OUTPUT_MODES:
+        config["outputMode"] = DEFAULT_CONFIG["outputMode"]
+    if config["source_language"] not in SUPPORTED_SOURCE_LANGUAGES:
+        config["source_language"] = DEFAULT_CONFIG["source_language"]
     if not isinstance(config.get("savePath"), str) or config["savePath"] == runtime_paths.LEGACY_OUTPUT:
         config["savePath"] = ""
     config["style"].update(style)
@@ -110,15 +132,26 @@ def load_config() -> dict:
     return config
 
 
-def save_config(config: dict):
+def save_config(config: dict, *, preserve_preferences=False):
     """只把与默认值不同的项写盘（`style` 逐项比），再由这里写上版本号（P472）。
 
     整份覆盖旧文件：改回默认值的项就从文件里消失；以后默认值变了，
-    没改过这一项的用户自动跟上。请求里带来的版本号不算数。
+    没改过这一项的用户自动跟上。普通设置快照传 preserve_preferences=True，可保住旧版手选输出。
     """
     with _SETTINGS_LOCK:
         current = _read_config_data()
         data = _config_to_save(config)
+        # 旧客户端仍可在设置里手选输出。首页接管后，整份旧快照不能盖掉新选择。
+        if preserve_preferences or current.get(_MANUAL_OUTPUT) or "outputMode" not in config:
+            data.pop("outputMode", None)
+            if current.get("outputMode") in OUTPUT_MODES:
+                data["outputMode"] = current["outputMode"]
+        elif "outputMode" in data and data["outputMode"] not in OUTPUT_MODES:
+            raise ValueError("请选择有效的输出方式。")
+        if current.get(_MANUAL_OUTPUT):
+            data[_MANUAL_OUTPUT] = True
+        if current.get("source_language") in SUPPORTED_SOURCE_LANGUAGES:
+            data["source_language"] = current["source_language"]
         old_value = current.get("savePath", "")
         if "savePath" not in config and isinstance(old_value, str) and old_value:
             data["savePath"] = old_value
@@ -150,11 +183,7 @@ def save_config(config: dict):
             _remember_output(history, new_value, root, dedicated=dedicated)
         if history:
             data[OUTPUT_HISTORY] = history
-        path = _config_file_path()
-        guard = runtime_paths.private_write_guard(path)
-        runtime_paths.ensure_private_directory(path.parent)
-        if not write_json_archive(path, data, chmod=0o600, indent=2, before_replace=guard):
-            raise OSError("无法保存设置，请检查磁盘空间和文件权限。")
+        _write_config_data(data)
         if new_value != old_value:
             user_log.info("已更改成品保存位置：%s", new_value or "数据目录内的默认成品文件夹")
         previous_model = coerce_model(current.get("model", DEFAULT_MODEL))
@@ -165,7 +194,8 @@ def save_config(config: dict):
 
 def _config_to_save(config: dict) -> dict:
     data = {key: value for key, value in config.items()
-            if key not in ("configVersion", "style", "contextAware", OUTPUT_HISTORY)
+            if key not in ("configVersion", "style", "contextAware", OUTPUT_HISTORY,
+                           "source_language", _MANUAL_OUTPUT)
             and DEFAULT_CONFIG.get(key, _MISSING) != value}
     style = config.get("style")
     if isinstance(style, dict):
@@ -176,6 +206,38 @@ def _config_to_save(config: dict) -> dict:
             data["style"] = changed
     data["configVersion"] = CONFIG_VERSION
     return data
+
+
+def _write_config_data(data: dict) -> None:
+    path = _config_file_path()
+    guard = runtime_paths.private_write_guard(path)
+    runtime_paths.ensure_private_directory(path.parent)
+    if not write_json_archive(path, data, chmod=0o600, indent=2, before_replace=guard):
+        raise OSError("无法保存设置，请检查磁盘空间和文件权限。")
+
+
+def save_manual_preferences(*, output_mode: str | None = None,
+                            source_language: str | None = None) -> dict:
+    """首页用户点选时立即保存。auto 只用于当前任务；返回可公开的两项偏好。"""
+    if output_mode is not None and output_mode not in OUTPUT_MODES:
+        raise ValueError("请选择有效的输出方式。")
+    if source_language not in (None, "auto") and source_language not in SUPPORTED_SOURCE_LANGUAGES:
+        raise ValueError("请选择支持的原声语言。")
+    with _SETTINGS_LOCK:
+        updates = {}
+        if output_mode is not None:
+            updates["outputMode"] = output_mode
+            updates[_MANUAL_OUTPUT] = True
+        if source_language not in (None, "auto"):
+            updates["source_language"] = source_language
+        if updates:
+            data = _read_config_data(strict=True)
+            if any(data.get(k) != v for k, v in updates.items()):
+                if not data:
+                    data["configVersion"] = CONFIG_VERSION
+                _write_config_data({**data, **updates})
+        config = load_config()
+        return {k: config[k] for k in ("outputMode", "source_language")}
 
 
 def _remember_output(history: dict, value, root: Path, *, dedicated=False) -> None:

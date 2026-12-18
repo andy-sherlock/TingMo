@@ -280,6 +280,34 @@ def _mount_windows_cuda_runtime(*, probe=False, staged_folder=None, early=False)
     return report("enabled", compat_tag=tag)
 
 
+def _maintenance_locks_held(kernel, install):
+    import ctypes
+
+    # NSIS 以共享模式 0 独占安装租约。探测允许其他读者共存，与 Rust 的 setup_lease_held 一致。
+    setup = str(install / ".tingmo-setup.lock")
+    attributes = kernel.GetFileAttributesW(setup)
+    if attributes == 0xFFFFFFFF or attributes & (0x10 | 0x400):
+        return False
+    lease = kernel.CreateFileW(setup, 0x80000000, 7, None, 3, 0x00200080, None)
+    if lease != ctypes.c_void_p(-1).value:
+        kernel.CloseHandle(lease)
+        return False
+    if ctypes.get_last_error() != 32:  # ERROR_SHARING_VIOLATION
+        return False
+
+    # 与 Rust 的 instance_key 一致，取 App 上一级目录的卷号和 128 位文件 ID。
+    root = direct_path_stat(install.parent)
+    if not stat.S_ISDIR(root.st_mode) or not root.st_ino:
+        return False
+    name = rf"Global\TingMo.Desktop.{root.st_dev:016x}.{root.st_ino:032x}"
+    # 维护父进程在整个清理调用期间保管创建者句柄。子进程只打开已有对象，
+    # 每次核验后立即关闭，以免自己延长这把运行锁的寿命。
+    mutex = kernel.OpenMutexW(0x00100000, False, name)  # SYNCHRONIZE
+    if not mutex:
+        return False
+    return bool(kernel.CloseHandle(mutex))
+
+
 def _maintenance_authorized():
     """仅接受同一 App 中维护窗口的管道，且安装器和维护窗口仍分别占有两把锁。"""
     if sys.platform != "win32" or not is_frozen():
@@ -304,11 +332,12 @@ def _maintenance_authorized():
     kernel.GetFileAttributesW.restype = word
     kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, word, word, ctypes.c_void_p, word, word, handle]
     kernel.CreateFileW.restype = handle
-    kernel.LockFile.argtypes = [handle, word, word, word, word]
+    kernel.OpenMutexW.argtypes = [word, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel.OpenMutexW.restype = handle
     try:
         if not stat.S_ISDIR(direct_path_stat(install).st_mode):
             return False
-        for path in (Path(sys.executable), install / "TingMo.exe", install / "desktop-instance.lock"):
+        for path in (Path(sys.executable), install / "TingMo.exe"):
             info = direct_path_stat(path)
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 return False
@@ -323,25 +352,9 @@ def _maintenance_authorized():
             if (not kernel.QueryFullProcessImageNameW(parent, 0, exe, ctypes.byref(length))
                     or Path(exe.value) != install / "TingMo.exe"):
                 return False
+            return _maintenance_locks_held(kernel, install)
         finally:
             kernel.CloseHandle(parent)
-        # NSIS 以共享模式 0 独占此文件，普通 stat 可能拿不到链接数。先查属性排除
-        # 目录与重解析点，再以 OPEN_EXISTING、禁止跟随链接的方式检查共享冲突。
-        setup = str(install / ".tingmo-setup.lock")
-        attributes = kernel.GetFileAttributesW(setup)
-        if attributes == 0xFFFFFFFF or attributes & (0x10 | 0x400):
-            return False
-        lease = kernel.CreateFileW(setup, 0x80000000, 0, None, 3, 0x00200080, None)
-        if lease != ctypes.c_void_p(-1).value:
-            kernel.CloseHandle(lease)
-            return False
-        if ctypes.get_last_error() != 32:  # ERROR_SHARING_VIOLATION
-            return False
-        with (install / "desktop-instance.lock").open("rb") as lock:
-            # 首字节已由维护进程独占。试锁成功说明维护进程已经离开，关闭句柄随即释放。
-            if kernel.LockFile(msvcrt.get_osfhandle(lock.fileno()), 0, 0, 1, 0):
-                return False
-            return ctypes.get_last_error() == 33  # ERROR_LOCK_VIOLATION
     except (OSError, ValueError, AttributeError):
         return False
 

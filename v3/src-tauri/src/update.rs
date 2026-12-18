@@ -192,8 +192,8 @@ pub(crate) mod cache {
         result
     }
 
-    pub(super) fn finish_install(
-        lock: fs::File,
+    pub(super) fn finish_install<Lease>(
+        lock: Lease,
         mut install: impl FnMut() -> Result<Option<bool>, String>,
         mut retry: impl FnMut() -> bool,
         reopen: impl FnOnce() -> Result<(), String>,
@@ -278,9 +278,10 @@ fn close_update_window(window: tauri::WebviewWindow) {
 #[cfg(windows)]
 pub(crate) fn setup_lease_held(install: &std::path::Path) -> std::io::Result<bool> {
     use std::os::windows::fs::OpenOptionsExt;
+    // 卸载器以共享模式 0 持有安装保护。启动探测彼此允许读取，否则同时双击会互报维护中。
     match std::fs::OpenOptions::new()
         .read(true)
-        .share_mode(0)
+        .share_mode(0x7)
         .custom_flags(0x00200000)
         .open(install.join(".tingmo-setup.lock"))
     {
@@ -293,21 +294,18 @@ pub(crate) fn setup_lease_held(install: &std::path::Path) -> std::io::Result<boo
 
 #[cfg(windows)]
 pub(crate) fn check_desktop_installation() -> Result<(), String> {
-    let desktop = std::env::current_exe().map_err(|_| "无法定位当前安装。")?;
+    let desktop = std::env::current_exe().map_err(|err| format!("无法定位当前安装。\n{err}"))?;
     let install = desktop.parent().ok_or("无法定位当前安装。")?;
-    if !matches!(setup_lease_held(install), Ok(false)) {
+    if setup_lease_held(install).map_err(|err| format!("无法核对安装占用情况。\n{err}"))?
+    {
         return Err("听墨正在安装或卸载。请在安装窗口结束后重新打开。".into());
     }
-    if !matches!(install_pending(install), Ok(false)) {
+    if install_pending(install).map_err(|err| format!("无法读取安装状态。\n{err}"))? {
         return Err("程序文件尚未安装完整。请重新运行已保留的安装包，完成后再打开听墨。".into());
     }
     if !cfg!(debug_assertions) || crate::install_layout::data_for_app(install).is_ok() {
-        crate::install_layout::check_data(install).map_err(|_| {
-            format!(
-                "无法核对安装和资料目录。请检查权限或重新安装到当前账户可写的位置。\n{}",
-                install.display()
-            )
-        })?;
+        crate::install_layout::check_data(install)
+            .map_err(|err| format!("无法核对安装和资料目录。\n{}\n{err}", install.display()))?;
     }
     Ok(())
 }
@@ -561,7 +559,7 @@ mod windows {
             return Err("无法核对安装程序的位置。".into());
         }
         let lock = crate::wait_exclusive_instance_at(install, Duration::from_secs(30))
-            .map_err(|_| "无法确认听墨和后台已退出。请退出听墨后再试。")?;
+            .map_err(|err| format!("无法确认听墨和后台已退出。请退出听墨后再试。\n{err}"))?;
         let headless_wait = InstallWait::default();
         let window_wait = waiting.map(|window| window.state::<InstallWait>());
         let wait = window_wait.as_deref().unwrap_or(&headless_wait);
@@ -733,6 +731,11 @@ pub(crate) fn show_setup_message(message: &str) {
     windows::message_box("听墨安装", message, 0x10);
 }
 
+#[cfg(windows)]
+pub(crate) fn show_startup_message(message: &str) {
+    windows::message_box("听墨启动", message, 0x10);
+}
+
 #[cfg(test)]
 mod tests {
     use super::cache;
@@ -856,17 +859,27 @@ mod tests {
         assert!(!super::update_window_may_close(Some(elapsed(0))));
     }
 
+    #[cfg(windows)]
+    fn try_test_lease(dir: &std::path::Path) -> Option<std::os::windows::io::OwnedHandle> {
+        crate::windows_instance::try_claim(&crate::instance_key(dir).unwrap()).unwrap()
+    }
+
+    #[cfg(not(windows))]
+    fn try_test_lease(dir: &std::path::Path) -> Option<fs::File> {
+        let file = crate::open_instance_lock(dir).unwrap();
+        match file.try_lock() {
+            Ok(()) => Some(file),
+            Err(fs::TryLockError::WouldBlock) => None,
+            Err(err) => panic!("{err}"),
+        }
+    }
+
     #[test]
     fn timed_out_close_releases_instance_lock_while_installer_is_running() {
-        use std::{
-            fs::TryLockError,
-            time::{Duration, Instant},
-        };
+        use std::time::{Duration, Instant};
 
         let temp = Fixture::new();
-        let lock = crate::open_instance_lock(&temp.0).unwrap();
-        lock.try_lock().unwrap();
-        let next_instance = crate::open_instance_lock(&temp.0).unwrap();
+        let lock = try_test_lease(&temp.0).unwrap();
         fs::write(temp.0.join(".tingmo-install-pending"), b"").unwrap();
 
         let wait = super::InstallWait::default();
@@ -877,10 +890,7 @@ mod tests {
             lock,
             || {
                 Ok(wait.wait_for_exit(|| {
-                    assert!(matches!(
-                        next_instance.try_lock(),
-                        Err(TryLockError::WouldBlock)
-                    ));
+                    assert!(try_test_lease(&temp.0).is_none());
                     let elapsed = match polls.replace(polls.get() + 1) {
                         0 => Duration::from_millis(179_999),
                         1 => Duration::from_secs(180),
@@ -896,9 +906,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(polls.get(), 2);
-        next_instance
-            .try_lock()
-            .expect("更新助手退出等待后仍占用桌面实例锁");
+        try_test_lease(&temp.0).expect("更新助手退出等待后仍占用桌面实例锁");
         assert!(wait.0.lock().unwrap().is_none());
         assert!(super::install_pending(&temp.0).unwrap());
     }
@@ -919,6 +927,15 @@ mod tests {
         assert!(super::setup_lease_held(&temp.0).unwrap());
         drop(lock);
         assert!(!super::setup_lease_held(&temp.0).unwrap());
+        let _also_checking = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x7)
+            .open(temp.0.join(".tingmo-setup.lock"))
+            .unwrap();
+        assert!(
+            !super::setup_lease_held(&temp.0).unwrap(),
+            "同时双击误报安装器占用"
+        );
     }
 
     #[test]

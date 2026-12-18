@@ -1,10 +1,31 @@
 """Environment checks for media tools and speech models."""
 import importlib.util
+import errno
+import json
+import logging
+import socket
 import subprocess, shutil, os, sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from .core.hardware_detector import probe_whisper_runtime
 from .runtime_paths import bundled_bin_dirs, subprocess_no_window_kwargs
+
+
+def failure_reason(exc: Exception) -> str:
+    """保留系统实际报告的空间、连接或本地运行故障，不把普通异常一概算作网络。"""
+    if isinstance(exc, OSError):
+        if exc.errno == errno.ENOSPC or getattr(exc, "winerror", None) in (39, 112):
+            return "disk_space"
+        if isinstance(exc, (ConnectionError, TimeoutError, socket.gaierror)) or exc.errno in (
+            errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ETIMEDOUT,
+            errno.ECONNRESET, errno.ECONNREFUSED,
+        ):
+            return "network"
+    if type(exc).__module__.startswith(("requests.", "urllib3.", "httpx.", "urllib.error")):
+        return "network"
+    if isinstance(exc.__cause__, Exception):
+        return failure_reason(exc.__cause__)
+    return "runtime_error"
 
 
 def check_ffmpeg() -> dict:
@@ -38,6 +59,7 @@ def check_ffmpeg() -> dict:
                 possible.append(candidate)
     possible.append("ffmpeg")  # fallback to PATH
 
+    failure = None
     for ff in possible:
         if os.path.exists(ff) or shutil.which(ff):
             try:
@@ -46,11 +68,54 @@ def check_ffmpeg() -> dict:
                     timeout=5, encoding="utf-8", errors="replace",
                     **subprocess_no_window_kwargs(),
                 )
+                if r.returncode:
+                    failure = "runtime_error"
+                    continue
                 has_libass = "libass" in r.stdout
                 return {"installed": True, "has_libass": has_libass, "path": ff}
-            except Exception:
+            except Exception as exc:
+                failure = failure_reason(exc)
                 continue
-    return {"installed": False, "has_libass": False, "path": None}
+    return {"installed": False, "has_libass": False, "path": None,
+            "reason_code": failure or "missing"}
+
+
+def verify_bundled_video_files() -> str | None:
+    """显式核验时，按安装器登记的摘要检查随包的视频工具；旧安装继续使用运行检查。"""
+    from . import model_manifest, runtime_paths
+
+    if runtime_paths.installed_data_dir() is None:
+        return None
+    app = runtime_paths.installation_dir()
+    index = app / ".tingmo-program.json"
+    try:
+        try:
+            runtime_paths.direct_path_stat(index)
+        except FileNotFoundError:
+            return None
+        files = json.loads(index.read_text(encoding="utf-8"))["files"]
+        issues = set()
+        for name, versions in files.items():
+            relative = PureWindowsPath(name)
+            if relative.name.lower() not in ("ffmpeg.exe", "ffprobe.exe"):
+                continue
+            # 只读程序目录内的已知工具，清单中的绝对路径不作为文件访问入口。
+            path = model_manifest.safe_member(app, relative.as_posix())
+            expected = {r["sha256"] for r in versions if Path(r["path"]) == path}
+            if not expected:
+                raise ValueError("视频工具缺少安装凭据")
+            try:
+                if model_manifest.sha256_file(path) in expected:
+                    continue
+                reason = "corrupted"
+            except FileNotFoundError:
+                reason = "missing"
+            logging.getLogger(__name__).warning("随包视频工具核对异常 %s %s", relative, reason)
+            issues.add(reason)
+        return "corrupted" if "corrupted" in issues else next(iter(issues), None)
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError) as exc:
+        logging.getLogger(__name__).warning("无法核对视频组件安装清单", exc_info=True)
+        return failure_reason(exc)
 
 
 def check_whisper() -> dict:
@@ -214,7 +279,7 @@ def check_all() -> dict:
         try:
             result[name] = fn()
         except Exception as e:
-            result[name] = {"ready": False, "error": type(e).__name__}
+            result[name] = {"ready": False, "error": type(e).__name__, "reason_code": failure_reason(e)}
     return result
 
 

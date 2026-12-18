@@ -18,7 +18,6 @@ pub(crate) const WEBVIEW_DIR: &str = "webview2";
 const PROGRAM: &str = ".tingmo-program.json";
 const DATA: &str = ".tingmo-data.json";
 const LEASE: &str = ".tingmo-setup.lock";
-const INSTANCE: &str = "desktop-instance.lock";
 const PENDING: &str = ".tingmo-install-pending";
 const DIRECTORIES: [&str; 12] = [
     "temp",
@@ -351,7 +350,6 @@ struct Program {
     app: Folder,
     root: Folder,
     lease: Receipt,
-    instance: Receipt,
     pending: Option<Receipt>,
     files: BTreeMap<PathBuf, Vec<Receipt>>,
     folders: BTreeMap<PathBuf, Folder>,
@@ -478,16 +476,12 @@ fn prepare(app: &Path, updating: bool) -> io::Result<()> {
         )?;
     }
     if create_app {
-        let empty = |name| {
-            let path = app.join(name);
-            File::create_new(&path)?;
-            receipt(&path, None)
-        };
+        let lease = app.join(LEASE);
+        File::create_new(&lease)?;
         let saved = Program {
             app: Folder::new(app, true)?,
             root: Folder::new(root, create_root)?,
-            lease: empty(LEASE)?,
-            instance: empty(INSTANCE)?,
+            lease: receipt(&lease, None)?,
             pending: None,
             files: BTreeMap::new(),
             folders: BTreeMap::new(),
@@ -531,7 +525,7 @@ fn begin(app: &Path, stage: &Path) -> io::Result<()> {
 fn child_path(root: &Path, relative: &Path) -> io::Result<PathBuf> {
     if relative.as_os_str().is_empty()
         || relative.components().any(|c| !matches!(c, Component::Normal(s) if !s.to_string_lossy().contains(':') && !s.to_string_lossy().ends_with([' ', '.'])))
-        || [PROGRAM, INSTANCE, LEASE, PENDING].iter().any(|p| relative.as_os_str().eq_ignore_ascii_case(p))
+        || [PROGRAM, LEASE, PENDING, "desktop-instance.lock", "desktop-instance-address"].iter().any(|p| relative.as_os_str().eq_ignore_ascii_case(p))
     {
         return Err(unsafe_path());
     }
@@ -699,15 +693,9 @@ fn remove_program(app: &Path) -> io::Result<()> {
 }
 
 fn finish_removal(app: &Path, full: bool) -> io::Result<()> {
-    let saved = program(app)?;
+    let mut saved = program(app)?;
     if app.join("TingMo.exe").try_exists()? || app.join("uninstall.exe").try_exists()? {
         return Err(unsafe_path());
-    }
-    for (name, proof) in [(INSTANCE, &saved.instance), (LEASE, &saved.lease)] {
-        let path = app.join(name);
-        if receipt(&path, None).is_ok_and(|current| &current == proof) {
-            fs::remove_file(path)?;
-        }
     }
     let data = data_for_app(app)?;
     let marker = data.join(DATA);
@@ -728,9 +716,23 @@ fn finish_removal(app: &Path, full: bool) -> io::Result<()> {
             let _ = fs::remove_dir(data);
         }
     }
-    fs::remove_file(app.join(PROGRAM))?;
-    if saved.app.created {
-        let _ = fs::remove_dir(app);
+    // 旧版地址或用户文件可能仍在。保留目录凭据，让下次安装仍能核对这个 App。
+    if fs::read_dir(app)?
+        .all(|e| e.is_ok_and(|entry| entry.file_name() == PROGRAM || entry.file_name() == LEASE))
+    {
+        let path = app.join(LEASE);
+        if receipt(&path, None).is_ok_and(|current| current == saved.lease) {
+            fs::remove_file(path)?;
+        }
+        fs::remove_file(app.join(PROGRAM))?;
+        if saved.app.created {
+            let _ = fs::remove_dir(app);
+        }
+    } else {
+        // 程序已经卸载。再装只复用目录身份，不沿用旧文件替换资格。
+        saved.files.clear();
+        saved.pending = None;
+        write_json(&app.join(PROGRAM), &saved)?;
     }
     if full && owned.root.created {
         let _ = fs::remove_dir(saved.root.path);
@@ -841,6 +843,42 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.base);
         }
+    }
+
+    #[test]
+    fn fresh_install_and_legacy_upgrade_do_not_use_desktop_coordination_files() {
+        let f = Fixture::new();
+        f.apply("A");
+        let lock = f.app.join("desktop-instance.lock");
+        let address = f.app.join("desktop-instance-address");
+        assert!(!lock.exists() && !address.exists());
+
+        // 第 20 次包在程序登记里存过空锁的凭据。断电也可能留下通知地址。
+        fs::write(&lock, b"").unwrap();
+        fs::write(&address, b"135 127.0.0.1:10123").unwrap();
+        let record = f.app.join(PROGRAM);
+        let mut old: serde_json::Value = read_json(&record).unwrap();
+        old["instance"] = serde_json::to_value(receipt(&lock, None).unwrap()).unwrap();
+        write_json(&record, &old).unwrap();
+        fs::write(&lock, b"keep").unwrap();
+        let settings = f.data.join("settings/config.json");
+        fs::write(&settings, b"user settings").unwrap();
+        f.apply("B");
+        preflight(&f.app).unwrap();
+        assert!(read_json::<serde_json::Value>(&record)
+            .unwrap()
+            .get("instance")
+            .is_none());
+        remove_program(&f.app).unwrap();
+        finish_removal(&f.app, false).unwrap();
+        assert!(program(&f.app).unwrap().files.is_empty());
+        assert_eq!(fs::read(&lock).unwrap(), b"keep");
+        assert_eq!(fs::read(&address).unwrap(), b"135 127.0.0.1:10123");
+        assert_eq!(fs::read(&settings).unwrap(), b"user settings");
+        f.apply("A"); // 仅卸程序后，带着旧文件的总目录仍可重新安装。
+        assert_eq!(fs::read(lock).unwrap(), b"keep");
+        assert_eq!(fs::read(address).unwrap(), b"135 127.0.0.1:10123");
+        assert_eq!(fs::read(settings).unwrap(), b"user settings");
     }
 
     #[test]

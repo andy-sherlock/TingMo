@@ -1,7 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::{
-    fs::{self, File, OpenOptions, TryLockError},
+    fs::{self, OpenOptions},
     io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
@@ -13,6 +13,11 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime},
 };
+
+#[cfg(any(not(windows), test))]
+use std::fs::File;
+#[cfg(not(windows))]
+use std::fs::TryLockError;
 
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -32,7 +37,9 @@ const LOOPBACK: Ipv4Addr = Ipv4Addr::LOCALHOST;
 const INTENT_UPDATE: u8 = 2;
 #[cfg(windows)]
 const UPDATE_SUCCEEDED: u8 = 4;
+#[cfg(not(windows))]
 const SHOW_INSTANCE: &[u8; 11] = b"tingmo-show";
+#[cfg(not(windows))]
 const UPDATE_INSTANCE: &[u8; 11] = b"tingmo-updt";
 
 #[derive(Clone)]
@@ -45,6 +52,30 @@ struct StartupLog {
 }
 
 impl StartupLog {
+    fn desktop(contended: bool) -> Self {
+        let logs = desktop_data_dir(&desktop_home()).join("logs");
+        let path = logs.join("backend-startup.log");
+        #[cfg(windows)]
+        let contended = contended || !install_layout::owned_or_new(&path);
+        // 只有持有运行资格的桌面写主日志。唤回成功由原窗口记，失败沿用已有的 PID 备用日志。
+        let path = if contended {
+            logs.join(format!("backend-startup-{}.log", std::process::id()))
+        } else {
+            path
+        };
+        #[cfg(windows)]
+        let prepared = install_layout::directory(&logs);
+        #[cfg(not(windows))]
+        let prepared = fs::create_dir_all(&logs);
+        if let Err(err) = prepared {
+            eprintln!("无法准备启动日志目录：{err}");
+        }
+        Self {
+            path,
+            lock: Arc::new(Mutex::default()),
+        }
+    }
+
     fn write(&self, data: &[u8]) -> io::Result<()> {
         self.append(data, true)
     }
@@ -118,34 +149,173 @@ impl StartupLog {
     }
 }
 
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+#[derive(Clone, Copy)]
+struct StartupClock {
+    start: Instant,
+    utc_ms: u64,
+}
+
+impl StartupClock {
+    fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            utc_ms: unix_ms(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct StartupTiming {
+    clock: StartupClock,
+    log: StartupLog,
+    kind: &'static str,
+    page_marks: Arc<AtomicU8>,
+}
+
+impl StartupTiming {
+    fn new(clock: StartupClock, log: StartupLog) -> Self {
+        let previous = fs::metadata(&log.path).is_ok_and(|file| file.len() > 0);
+        Self {
+            clock,
+            log,
+            kind: if previous { "reopen" } else { "first_recorded" },
+            page_marks: Arc::default(),
+        }
+    }
+
+    fn line(&self, stage: &str, from: Instant, to: Instant, detail: &str) -> String {
+        let elapsed = to.duration_since(self.clock.start).as_millis();
+        let duration = to.duration_since(from).as_millis();
+        format!(
+            "tm_startup stage={stage} launch={} pid={} utc_ms={} elapsed_ms={elapsed} duration_ms={duration} {detail}",
+            self.kind, std::process::id(), self.clock.utc_ms as u128 + elapsed
+        )
+    }
+
+    fn record(&self, stage: &str, from: Instant, to: Instant, detail: &str) {
+        self.log.event(&self.line(stage, from, to, detail));
+    }
+
+    fn mark(&self, stage: &str) {
+        let now = Instant::now();
+        self.record(stage, now, now, "");
+    }
+
+    fn initialization_script(&self) -> String {
+        format!(
+            "window.__TINGMO_STARTUP__=Object.freeze({});\n{STARTUP_OBSERVER}",
+            serde_json::json!({"launch": self.kind, "pid": std::process::id(), "shellUtcMs": self.clock.utc_ms})
+        )
+    }
+}
+
+// 复用首页已验明身份的健康响应、已渲染的灯和按钮状态。只观察这些元素，不额外请求后台。
+const STARTUP_OBSERVER: &str = r#"
+document.addEventListener("DOMContentLoaded", () => {
+  if (window.top !== window) return;
+  const invoke = window.__TAURI_INTERNALS__?.invoke;
+  if (!invoke) return;
+  const sent = new Set();
+  const mark = (stage, count = 0, ready = 0) => {
+    if (sent.has(stage)) return;
+    sent.add(stage);
+    const now = performance.now();
+    void invoke("desktop_startup_mark", {stage, count, ready, pageMs: Math.round(now),
+      pageUtcMs: Math.round(performance.timeOrigin + now)}).catch(() => {});
+  };
+  const get = id => document.getElementById(id);
+  const version = get("versionTag"), lights = get("envPill"), button = get("startBtn");
+  mark("frontend_ready");
+  if (get("dz") && typeof selectDesktopPath === "function" && !settingsLocked) mark("video_selectable");
+  if (!version || !lights || !button) return;
+  const observe = () => {
+    if (version.textContent) mark("backend_reachable");
+    const dots = Array.from(lights.querySelectorAll(".env-dot"));
+    const ready = dots.filter(dot => dot.classList.contains("ok")).length;
+    if (dots.length >= 4 && !dots.some(dot => dot.classList.contains("checking"))) {
+      mark("lights_checked", dots.length, ready);
+      if (ready === dots.length) mark("lights_ready", dots.length, ready);
+    }
+    if (version.textContent && button.getAttribute("aria-disabled") === "false") {
+      mark("backend_ready");
+      if (!button.disabled && !button.hasAttribute("data-startup-blocked")) mark("start_available");
+    }
+    if (sent.has("backend_ready") && sent.has("lights_ready") && sent.has("start_available")) observer.disconnect();
+  };
+  const observer = new MutationObserver(observe);
+  observer.observe(version, {childList: true, characterData: true, subtree: true});
+  observer.observe(lights, {childList: true, subtree: true, attributes: true, attributeFilter: ["class"]});
+  observer.observe(button, {attributes: true, attributeFilter: ["disabled", "aria-disabled", "data-startup-blocked"]});
+  observe();
+}, {once: true});
+"#;
+
+#[derive(serde::Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum PageMark {
+    FrontendReady,
+    VideoSelectable,
+    BackendReachable,
+    BackendReady,
+    LightsChecked,
+    LightsReady,
+    StartAvailable,
+}
+
+#[tauri::command]
+fn desktop_startup_mark(
+    timing: tauri::State<'_, StartupTiming>,
+    stage: PageMark,
+    count: u8,
+    ready: u8,
+    page_ms: u64,
+    page_utc_ms: u64,
+) {
+    let bit = 1 << stage as u8;
+    if timing.page_marks.fetch_or(bit, Ordering::Relaxed) & bit != 0 {
+        return;
+    }
+    let name = match stage {
+        PageMark::FrontendReady => "frontend_ready",
+        PageMark::VideoSelectable => "video_selectable",
+        PageMark::BackendReachable => "backend_reachable",
+        PageMark::BackendReady => "backend_ready",
+        PageMark::LightsChecked => "lights_checked",
+        PageMark::LightsReady => "lights_ready",
+        PageMark::StartAvailable => "start_available",
+    };
+    let now = Instant::now();
+    timing.record(
+        name,
+        now,
+        now,
+        &format!("page_ms={page_ms} page_utc_ms={page_utc_ms} lamps={count} green={ready}"),
+    );
+}
+
+#[cfg(not(windows))]
 struct Instance {
     lease: InstanceLease,
     listener: TcpListener,
 }
 
+#[cfg(not(windows))]
 struct InstanceLease {
     _lock: File,
     address_file: PathBuf,
-    #[cfg(windows)]
-    address_handle: Mutex<Option<File>>,
 }
 
+#[cfg(not(windows))]
 impl InstanceLease {
     fn publish(&self, address: SocketAddr) -> io::Result<()> {
         // 这是重复启动时通知首个窗口的地址。HTTP 后台另外分配端口。
-        #[cfg(windows)]
-        if current_install_data().is_some() {
-            use std::os::windows::fs::OpenOptionsExt;
-            // 仅新建。系统在最后一个句柄关闭时清理，崩溃后也不用按文件名删除。
-            let mut handle = File::options()
-                .create_new(true)
-                .write(true)
-                .custom_flags(0x04000000)
-                .open(&self.address_file)?;
-            write!(handle, "{} {address}", std::process::id())?;
-            *self.address_handle.lock().expect("address mutex poisoned") = Some(handle);
-            return Ok(());
-        }
         fs::write(
             &self.address_file,
             format!("{} {address}", std::process::id()),
@@ -153,14 +323,6 @@ impl InstanceLease {
     }
 
     fn clear_address(&self) {
-        #[cfg(windows)]
-        if current_install_data().is_some() {
-            self.address_handle
-                .lock()
-                .expect("address mutex poisoned")
-                .take();
-            return;
-        }
         // 必须先删地址再放锁，否则可能删掉刚启动的下一实例写的地址。
         if let Err(err) = fs::remove_file(&self.address_file) {
             if err.kind() != io::ErrorKind::NotFound {
@@ -170,6 +332,7 @@ impl InstanceLease {
     }
 }
 
+#[cfg(not(windows))]
 impl Drop for InstanceLease {
     fn drop(&mut self) {
         self.clear_address();
@@ -205,12 +368,8 @@ fn current_install_data() -> Option<PathBuf> {
     install_layout::data_for_app(exe.parent()?).ok()
 }
 
+#[cfg(not(windows))]
 fn instance_dir() -> PathBuf {
-    #[cfg(windows)]
-    if let Some(dir) = current_install_data().and_then(|p| p.parent().map(|root| root.join("App")))
-    {
-        return dir;
-    }
     let home = desktop_home();
     let legacy = home.join(".video-subber");
     // 老版本可能还在运行，沿用能和它互斥的锁文件。
@@ -221,9 +380,8 @@ fn instance_dir() -> PathBuf {
     }
 }
 
+#[cfg(not(windows))]
 fn open_instance_lock(dir: &Path) -> io::Result<File> {
-    #[cfg(windows)]
-    install_layout::check_direct(&dir.join("desktop-instance.lock"))?;
     fs::create_dir_all(dir)?;
     OpenOptions::new()
         .read(true)
@@ -233,31 +391,12 @@ fn open_instance_lock(dir: &Path) -> io::Result<File> {
         .open(dir.join("desktop-instance.lock"))
 }
 
-#[cfg(windows)]
-fn wait_exclusive_instance(timeout: Duration) -> io::Result<File> {
-    wait_exclusive_instance_at(&instance_dir(), timeout)
-}
-
-#[cfg(windows)]
-fn wait_exclusive_instance_at(dir: &Path, timeout: Duration) -> io::Result<File> {
-    let lock = open_instance_lock(dir)?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        match lock.try_lock() {
-            Ok(()) => return Ok(lock),
-            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(40))
-            }
-            Err(TryLockError::WouldBlock) => return Err(io::ErrorKind::TimedOut.into()),
-            Err(TryLockError::Error(err)) => return Err(err),
-        }
-    }
-}
-
-fn claim_instance(dir: &Path, request_update: bool) -> io::Result<Option<Instance>> {
-    let lock = open_instance_lock(dir)?;
+#[cfg(not(windows))]
+fn claim_instance(intent: u8, _clock: StartupClock) -> io::Result<Option<Instance>> {
+    let dir = instance_dir();
+    let lock = open_instance_lock(&dir)?;
     let address_file = dir.join("desktop-instance-address");
-    let message = if request_update {
+    let message = if intent == INTENT_UPDATE {
         UPDATE_INSTANCE
     } else {
         SHOW_INSTANCE
@@ -269,8 +408,6 @@ fn claim_instance(dir: &Path, request_update: bool) -> io::Result<Option<Instanc
                 let lease = InstanceLease {
                     _lock: lock,
                     address_file,
-                    #[cfg(windows)]
-                    address_handle: Mutex::default(),
                 };
                 let listener = TcpListener::bind((LOOPBACK, 0))?;
                 lease.publish(listener.local_addr()?)?;
@@ -287,7 +424,6 @@ fn claim_instance(dir: &Path, request_update: bool) -> io::Result<Option<Instanc
                         if let Ok(mut stream) =
                             TcpStream::connect_timeout(&addr, Duration::from_millis(200))
                         {
-                            allow_foreground(pid);
                             let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
                             let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
                             let mut reply = [0; 4];
@@ -319,6 +455,340 @@ fn local_desktop_page(url: &url::Url, page: &str) -> bool {
         && (url.path() == page || (page == "/index.html" && url.path() == "/"))
 }
 
+#[cfg(any(windows, test))]
+fn instance_key(install: &Path) -> io::Result<String> {
+    // 卷号和目录的文件 ID 不随盘符大小写、短路径写法或 App 内的版本替换而变。
+    let root = if install
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("App"))
+    {
+        install
+            .parent()
+            .ok_or_else(|| io::Error::other("无法定位安装总目录"))?
+    } else {
+        install // 从源码运行的 Windows 桌面壳。
+    };
+    let (volume, id) = install_layout::identity(root)?;
+    Ok(format!("TingMo.Desktop.{volume:016x}.{id:032x}"))
+}
+
+#[cfg(any(windows, test))]
+fn wait_for_instance<T>(
+    timeout: Duration,
+    mut try_claim: impl FnMut() -> io::Result<Option<T>>,
+    mut wake: impl FnMut(Duration) -> io::Result<bool>,
+) -> io::Result<Option<T>> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(owner) = try_claim()? {
+            return Ok(Some(owner));
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "等待听墨的运行资格或原窗口超时",
+            ));
+        }
+        if wake(left)? {
+            return Ok(None); // 原窗口确认收到，本次请求到此为止。
+        }
+        thread::sleep(
+            Duration::from_millis(50).min(deadline.saturating_duration_since(Instant::now())),
+        );
+    }
+}
+
+#[cfg(windows)]
+mod windows_instance {
+    use super::*;
+    use std::os::windows::io::{FromRawHandle, OwnedHandle, RawHandle};
+    use std::ptr::{null, null_mut};
+
+    const ERROR_ALREADY_EXISTS: i32 = 183;
+    const ERROR_INVALID_WINDOW_HANDLE: i32 = 1400;
+    const ACK: usize = 0x544d;
+    const SW_MAXIMIZE: i32 = 3;
+    type Subclass = unsafe extern "system" fn(RawHandle, u32, usize, isize, usize, usize) -> isize;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateMutexW(attributes: RawHandle, owner: i32, name: *const u16) -> RawHandle;
+        fn SetLastError(code: u32);
+        fn GetTickCount() -> u32;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterWindowMessageW(name: *const u16) -> u32;
+        fn FindWindowW(class: *const u16, title: *const u16) -> RawHandle;
+        fn GetWindowThreadProcessId(window: RawHandle, pid: *mut u32) -> u32;
+        fn AllowSetForegroundWindow(pid: u32) -> i32;
+        fn SendMessageTimeoutW(
+            window: RawHandle,
+            msg: u32,
+            w: usize,
+            l: isize,
+            flags: u32,
+            timeout: u32,
+            result: *mut usize,
+        ) -> isize;
+        fn ShowWindow(window: RawHandle, command: i32) -> i32;
+        fn SetForegroundWindow(window: RawHandle) -> i32;
+    }
+    #[link(name = "comctl32")]
+    extern "system" {
+        fn SetWindowSubclass(window: RawHandle, callback: Subclass, id: usize, data: usize) -> i32;
+        fn RemoveWindowSubclass(window: RawHandle, callback: Subclass, id: usize) -> i32;
+        fn DefSubclassProc(window: RawHandle, msg: u32, w: usize, l: isize) -> isize;
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain([0]).collect()
+    }
+
+    pub(super) fn try_claim(key: &str) -> io::Result<Option<OwnedHandle>> {
+        let name = wide(&format!(r"Global\{key}"));
+        // 由唯一创建者保管句柄，不把所有权绑在某个工作线程上。强杀也由内核收回。
+        unsafe { SetLastError(0) };
+        let raw = unsafe { CreateMutexW(null_mut(), 0, name.as_ptr()) };
+        let error = io::Error::last_os_error();
+        if raw.is_null() {
+            return Err(error);
+        }
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+        Ok((error.raw_os_error() != Some(ERROR_ALREADY_EXISTS)).then_some(handle))
+    }
+
+    fn message() -> io::Result<u32> {
+        let name = wide("TingMo.Desktop.Activate.v1");
+        let id = unsafe { RegisterWindowMessageW(name.as_ptr()) };
+        if id == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(id)
+        }
+    }
+
+    pub(super) struct Instance {
+        pub lease: OwnedHandle,
+        pub key: String,
+    }
+
+    pub(super) fn claim_instance(intent: u8, clock: StartupClock) -> io::Result<Option<Instance>> {
+        let exe = std::env::current_exe()?;
+        let install = exe
+            .parent()
+            .ok_or_else(|| io::Error::other("无法定位程序目录"))?;
+        let key = instance_key(install)?;
+        let class = wide(&key);
+        let shell_tick =
+            unsafe { GetTickCount() }.wrapping_sub(clock.start.elapsed().as_millis() as u32);
+        let lease = wait_for_instance(
+            Duration::from_secs(8),
+            || try_claim(&key),
+            |left| {
+                let hwnd = unsafe { FindWindowW(class.as_ptr(), null()) };
+                if hwnd.is_null() {
+                    return Ok(false); // 首份仍在准备 WebView2，或即将退出。
+                }
+                send_wakeup(hwnd, intent, shell_tick, left)
+            },
+        )?;
+        Ok(lease.map(|lease| Instance { lease, key }))
+    }
+
+    fn send_wakeup(
+        hwnd: RawHandle,
+        intent: u8,
+        shell_tick: u32,
+        left: Duration,
+    ) -> io::Result<bool> {
+        let mut pid = 0;
+        unsafe {
+            if GetWindowThreadProcessId(hwnd, &mut pid) != 0 {
+                AllowSetForegroundWindow(pid);
+            }
+        }
+        let msg = message()?;
+        let mut reply = 0;
+        unsafe { SetLastError(0) };
+        // BLOCK | ABORTIFHUNG | ERRORONEXIT。无应答时交付与否未知，不重发更新。
+        let sent = unsafe {
+            SendMessageTimeoutW(
+                hwnd,
+                msg,
+                if intent == INTENT_UPDATE {
+                    INTENT_UPDATE.into()
+                } else {
+                    0
+                },
+                shell_tick as isize,
+                0x23,
+                left.as_millis().max(1) as u32,
+                &mut reply,
+            )
+        };
+        if sent == 0 {
+            let error = io::Error::last_os_error();
+            return match error.raw_os_error() {
+                Some(ERROR_INVALID_WINDOW_HANDLE) => Ok(false),
+                Some(0) => Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "窗口消息未获确认，系统未提供错误号",
+                )),
+                _ => Err(error),
+            };
+        }
+        Ok(reply == ACK)
+    }
+
+    unsafe extern "system" fn on_message(
+        hwnd: RawHandle,
+        msg: u32,
+        w: usize,
+        l: isize,
+        id: usize,
+        data: usize,
+    ) -> isize {
+        if msg == 0x0010 {
+            // WM_CLOSE，普通关窗也让随后双击的进程等到实际退出。
+            let window = &*(data as *const tauri::WebviewWindow);
+            window
+                .state::<DesktopLifecycle>()
+                .finishing
+                .store(true, Ordering::Release);
+        }
+        if msg as usize == id && matches!(u8::try_from(w), Ok(0 | INTENT_UPDATE)) {
+            // ShowWindow 可能重入窗口回调，先克隆引用，不跨调用借用原指针。
+            let window = (*(data as *const tauri::WebviewWindow)).clone();
+            if window
+                .state::<DesktopLifecycle>()
+                .finishing
+                .load(Ordering::Acquire)
+            {
+                return 0;
+            }
+            ShowWindow(hwnd, SW_MAXIMIZE);
+            let focused = SetForegroundWindow(hwnd) != 0;
+            if w != 0 {
+                notify_desktop(&window, w as u8);
+            }
+            let elapsed = GetTickCount().wrapping_sub(l as u32);
+            window.state::<BackendState>().log.event(&format!(
+                "tm_startup stage=window_recalled launch=wake_existing pid={} utc_ms={} elapsed_ms={elapsed} duration_ms={elapsed} intent={w} foreground={focused}",
+                std::process::id(), unix_ms()
+            ));
+            return ACK as isize;
+        }
+        if msg == 0x0082 {
+            // WM_NCDESTROY：主窗口的最后一条销毁消息。
+            RemoveWindowSubclass(hwnd, on_message, id);
+            drop(Box::from_raw(data as *mut tauri::WebviewWindow));
+        }
+        DefSubclassProc(hwnd, msg, w, l)
+    }
+
+    pub(super) fn listen(window: &tauri::WebviewWindow) -> io::Result<()> {
+        let id = message()? as usize;
+        let hwnd = window.hwnd().map_err(io::Error::other)?.0 as RawHandle;
+        let data = Box::into_raw(Box::new(window.clone()));
+        unsafe { SetLastError(0) };
+        if unsafe { SetWindowSubclass(hwnd, on_message, id, data as usize) } == 0 {
+            let error = io::Error::last_os_error();
+            unsafe { drop(Box::from_raw(data)) };
+            if error.raw_os_error() == Some(0) {
+                return Err(io::Error::other("系统未提供窗口消息登记错误号"));
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn registered_wakeup_needs_a_receiver_and_delivers_only_show_or_update() {
+        #[link(name = "user32")]
+        extern "system" {
+            fn CreateWindowExW(
+                ex: u32,
+                class: *const u16,
+                title: *const u16,
+                style: u32,
+                x: i32,
+                y: i32,
+                width: i32,
+                height: i32,
+                parent: RawHandle,
+                menu: RawHandle,
+                module: RawHandle,
+                data: RawHandle,
+            ) -> RawHandle;
+            fn DestroyWindow(hwnd: RawHandle) -> i32;
+        }
+        unsafe extern "system" fn receive(
+            hwnd: RawHandle,
+            msg: u32,
+            w: usize,
+            l: isize,
+            id: usize,
+            data: usize,
+        ) -> isize {
+            if msg as usize == id {
+                (*(data as *mut Vec<(usize, isize)>)).push((w, l));
+                return ACK as isize;
+            }
+            DefSubclassProc(hwnd, msg, w, l)
+        }
+        // 用不可见的系统窗口接收真实 Win32 消息，既不显示应用，也不用启动字幕后台。
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                null(),
+                0,
+                0,
+                0,
+                1,
+                1,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        let timeout = Duration::from_secs(1);
+        assert!(!send_wakeup(hwnd, INTENT_UPDATE, 100, timeout).unwrap());
+        let id = message().unwrap() as usize;
+        let mut events = Vec::<(usize, isize)>::new();
+        assert_ne!(
+            unsafe { SetWindowSubclass(hwnd, receive, id, (&raw mut events) as usize) },
+            0
+        );
+        for (tick, intent) in [(101, INTENT_UPDATE), (102, 0), (103, UPDATE_SUCCEEDED)] {
+            assert!(send_wakeup(hwnd, intent, tick, timeout).unwrap());
+        }
+        assert_eq!(events, [(2, 101), (0, 102), (0, 103)]);
+        unsafe {
+            RemoveWindowSubclass(hwnd, receive, id);
+            DestroyWindow(hwnd);
+        }
+    }
+}
+
+#[cfg(windows)]
+use windows_instance::claim_instance;
+
+#[cfg(windows)]
+fn wait_exclusive_instance_at(
+    install: &Path,
+    timeout: Duration,
+) -> io::Result<std::os::windows::io::OwnedHandle> {
+    let key = instance_key(install)?;
+    wait_for_instance(timeout, || windows_instance::try_claim(&key), |_| Ok(false))?
+        .ok_or_else(|| io::Error::other("未取得听墨的运行期互斥锁"))
+}
+
 #[cfg(windows)]
 fn windows_system32() -> PathBuf {
     std::env::var_os("SystemRoot")
@@ -328,21 +798,7 @@ fn windows_system32() -> PathBuf {
         .join("System32")
 }
 
-#[cfg(windows)]
-fn allow_foreground(pid: u32) {
-    // Windows 通常只允许前台进程抢焦点。由刚被用户双击的进程转授给第一份。
-    #[link(name = "user32")]
-    extern "system" {
-        fn AllowSetForegroundWindow(pid: u32) -> i32;
-    }
-    unsafe {
-        AllowSetForegroundWindow(pid);
-    }
-}
-
 #[cfg(not(windows))]
-fn allow_foreground(_: u32) {}
-
 fn foreground(window: &tauri::WebviewWindow) {
     let _ = window.unminimize();
     let _ = window.show();
@@ -430,17 +886,24 @@ struct DesktopLifecycle {
     finishing: AtomicBool,
 }
 
+impl DesktopLifecycle {
+    fn queue(&self, flags: u8) {
+        self.intents.fetch_or(flags, Ordering::Release);
+    }
+
+    fn take(&self) -> u8 {
+        self.intents.swap(0, Ordering::AcqRel)
+    }
+}
+
 fn notify_desktop(window: &tauri::WebviewWindow, flags: u8) {
-    window
-        .state::<DesktopLifecycle>()
-        .intents
-        .fetch_or(flags, Ordering::Release);
+    window.state::<DesktopLifecycle>().queue(flags);
     let _ = window.eval("window.dispatchEvent(new Event('tingmo-desktop-intent'))");
 }
 
 #[tauri::command]
 fn desktop_take_intent(lifecycle: tauri::State<'_, DesktopLifecycle>) -> u8 {
-    lifecycle.intents.swap(0, Ordering::AcqRel)
+    lifecycle.take()
 }
 
 #[tauri::command]
@@ -1166,9 +1629,10 @@ mod windows_backend {
     }
 }
 
-fn launch_backend(state: BackendState, resources: Option<PathBuf>) {
+fn launch_backend(state: BackendState, resources: Option<PathBuf>, timing: StartupTiming) {
     thread::spawn(move || {
         let mut launch = true;
+        let mut attempt = 0;
         loop {
             {
                 let mut process = state.process.lock().expect("backend mutex poisoned");
@@ -1180,6 +1644,14 @@ fn launch_backend(state: BackendState, resources: Option<PathBuf>) {
                     launch = true;
                 }
                 if launch {
+                    attempt += 1;
+                    let launch_at = Instant::now();
+                    timing.record(
+                        "backend_launch",
+                        launch_at,
+                        launch_at,
+                        &format!("attempt={attempt}"),
+                    );
                     launch = false;
                     process.failure = None;
                     process.port = 0;
@@ -1191,6 +1663,12 @@ fn launch_backend(state: BackendState, resources: Option<PathBuf>) {
                     });
                     match child {
                         Ok((mut backend, port, token)) => {
+                            timing.record(
+                                "backend_spawned",
+                                launch_at,
+                                Instant::now(),
+                                &format!("attempt={attempt} backend_pid={}", backend.child.id()),
+                            );
                             process.port = port;
                             process.token = token;
                             state
@@ -1205,6 +1683,12 @@ fn launch_backend(state: BackendState, resources: Option<PathBuf>) {
                             process.child = Some(backend);
                         }
                         Err(err) => {
+                            timing.record(
+                                "backend_launch_failed",
+                                launch_at,
+                                Instant::now(),
+                                &format!("attempt={attempt} {}", os_error_field(&err)),
+                            );
                             let reason = format!("无法启动后台进程：{err}");
                             state.log.event(&reason);
                             process.failure = Some(reason);
@@ -1261,7 +1745,41 @@ fn desktop_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
 
+fn os_error_field(err: &io::Error) -> String {
+    format!(
+        "os_error={}",
+        err.raw_os_error()
+            .filter(|code| *code != 0)
+            .map_or_else(|| "unknown".to_owned(), |code| code.to_string())
+    )
+}
+
+fn instance_failure_message(clock: StartupClock, err: &io::Error) -> String {
+    let code = os_error_field(err);
+    let timed_out = err.kind() == io::ErrorKind::TimedOut || err.raw_os_error() == Some(1460);
+    let failure = if timed_out {
+        "TM_WAKE_TIMEOUT"
+    } else {
+        "TM_INSTANCE_CHECK"
+    };
+    let elapsed = clock.start.elapsed().as_millis();
+    StartupLog::desktop(true).event(&format!(
+        "tm_startup stage=instance_check_failed launch=attempt pid={} utc_ms={} elapsed_ms={elapsed} code={failure} {code} error={err}",
+        std::process::id(), unix_ms()
+    ));
+    let system = err.raw_os_error().filter(|code| *code != 0).map_or_else(
+        || "系统未提供错误号".to_owned(),
+        |code| format!("系统错误号 {code}"),
+    );
+    if timed_out {
+        format!("暂时无法唤回听墨，请稍后再试。\n错误码 {failure}，{system}")
+    } else {
+        format!("无法完成桌面实例检查。{err}\n错误码 {failure}，{system}")
+    }
+}
+
 fn main() {
+    let clock = StartupClock::new();
     #[cfg(windows)]
     let intent = {
         let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -1290,74 +1808,114 @@ fn main() {
         update::show_setup_message(&error);
         return;
     }
-    let instance = match claim_instance(&instance_dir(), intent == INTENT_UPDATE) {
+    let checking = Instant::now();
+    let instance = match claim_instance(intent, clock) {
         Ok(Some(instance)) => instance,
         Ok(None) => return,
         Err(err) => {
-            eprintln!("无法取得听墨的桌面实例锁：{err}");
-            tauri::Builder::default()
+            #[cfg(windows)]
+            if let Err(message) = update::check_desktop_installation() {
+                update::show_setup_message(&message);
+                return;
+            }
+            let reason = instance_failure_message(clock, &err);
+            #[cfg(windows)]
+            if err.kind() == io::ErrorKind::TimedOut || err.raw_os_error() == Some(1460) {
+                update::show_startup_message(&reason);
+                return;
+            }
+            let script = format!("document.addEventListener('DOMContentLoaded',()=>{{document.querySelector('main p').textContent={};}})",
+                serde_json::json!(reason));
+            let fallback = reason.clone();
+            let result = tauri::Builder::default()
                 .setup(move |app| {
-                    desktop_webview(
+                    let window = desktop_webview(
                         app,
                         "startup-error",
                         WebviewUrl::App("desktop-startup-error.html".into()),
                         None,
-                    )?
-                    .title("听墨启动失败")
-                    .inner_size(720.0, 460.0)
-                    .build()?;
+                    )
+                    .and_then(|builder| {
+                        builder
+                            .initialization_script(script)
+                            .title("听墨启动失败")
+                            .inner_size(720.0, 460.0)
+                            .build()
+                    });
+                    if let Err(error) = window {
+                        eprintln!("{fallback}\n{error}");
+                        #[cfg(windows)]
+                        update::show_startup_message(&fallback);
+                        app.handle().exit(1);
+                    }
                     Ok(())
                 })
-                .run(desktop_context())
-                .expect("听墨启动错误窗口初始化失败");
+                .run(desktop_context());
+            if let Err(error) = result {
+                eprintln!("{reason}\n{error}");
+                #[cfg(windows)]
+                update::show_startup_message(&reason);
+            }
             return;
         }
     };
+    let claimed = Instant::now();
+    #[cfg(windows)]
+    let windows_instance::Instance {
+        lease: _instance_guard,
+        key,
+    } = instance;
+    #[cfg(not(windows))]
     let Instance { lease, listener } = instance;
+    #[cfg(not(windows))]
     let lease = Arc::new(lease);
     #[cfg(windows)]
     if let Err(error) = update::check_desktop_installation() {
         update::show_setup_message(&error);
         return;
     }
-    let log_path = desktop_data_dir(&desktop_home())
-        .join("logs")
-        .join("backend-startup.log");
-    #[cfg(windows)]
-    let log_path = if install_layout::owned_or_new(&log_path) {
-        log_path
-    } else {
-        log_path.with_file_name(format!("backend-startup-{}.log", std::process::id()))
-    };
-    let log = StartupLog {
-        path: log_path,
-        lock: Arc::new(Mutex::default()),
-    };
+    let rechecked = Instant::now();
+    let timing = StartupTiming::new(clock, StartupLog::desktop(false));
+    // 获得运行资格后一次补写先前的时间点，只同步一次日志归属凭据。
+    timing.log.event(
+        &[
+            timing.line("shell_start", clock.start, clock.start, ""),
+            timing.line("install_check", clock.start, checking, ""),
+            timing.line("instance_check", checking, claimed, "result=primary"),
+            timing.line("install_recheck", claimed, rechecked, ""),
+        ]
+        .join("\n"),
+    );
+    let log = timing.log.clone();
     let state = BackendState {
         process: Arc::new(Mutex::new(BackendProcess::default())),
         log,
     };
     let signal_state = state.clone();
+    #[cfg(not(windows))]
     let signal_lease = Arc::downgrade(&lease);
     ctrlc::set_handler(move || {
         kill_backend(&signal_state);
         // process::exit 跳过 Drop。持锁清理后直接退出，期间不让新实例写入。
-        let lease = signal_lease.upgrade();
-        if let Some(lease) = &lease {
+        #[cfg(not(windows))]
+        if let Some(lease) = signal_lease.upgrade() {
             lease.clear_address();
         }
         std::process::exit(130);
     })
     .expect("无法注册桌面退出处理");
 
+    let shell_log = timing.log.clone();
     let app = tauri::Builder::default()
         .manage(state.clone())
+        .manage(timing.clone())
         .manage(DesktopLifecycle {
             intents: AtomicU8::new(intent),
             ..DesktopLifecycle::default()
         })
         .manage(update::Updates::default())
         .invoke_handler(tauri::generate_handler![
+            desktop_startup_mark,
             desktop_backend_status,
             restart_desktop_backend,
             desktop_pick_video,
@@ -1367,13 +1925,61 @@ fn main() {
             desktop_finish
         ])
         .setup(move |app| {
-            let window = desktop_webview(app, "main", WebviewUrl::App("index.html".into()), None)?
-                .title("听墨 · TingMo")
-                .inner_size(1100.0, 620.0)
-                .min_inner_size(800.0, 560.0)
-                .on_navigation(|url| local_desktop_page(url, "/index.html"))
-                .build()?;
+            let webview_start = Instant::now();
+            timing.log.event(
+                &[
+                    timing.line("desktop_runtime_ready", rechecked, webview_start, ""),
+                    timing.line("webview_prepare", webview_start, webview_start, ""),
+                ]
+                .join("\n"),
+            );
+            let create_window = || -> tauri::Result<_> {
+                let builder =
+                    desktop_webview(app, "main", WebviewUrl::App("index.html".into()), None)?;
+                let profile_ready = Instant::now();
+                timing.record("webview_profile_ready", webview_start, profile_ready, "");
+                #[cfg(windows)]
+                let builder = builder.window_classname(key);
+                let window = builder
+                    .initialization_script(timing.initialization_script())
+                    .title("听墨 · TingMo")
+                    .inner_size(1100.0, 620.0)
+                    .min_inner_size(800.0, 560.0)
+                    .on_navigation(|url| local_desktop_page(url, "/index.html"))
+                    .build()?;
+                let ready = Instant::now();
+                #[cfg(windows)]
+                if let Err(err) = windows_instance::listen(&window) {
+                    state
+                        .log
+                        .event(&format!("唤回消息登记失败 {} {err}", os_error_field(&err)));
+                }
+                timing.record("webview_ready", profile_ready, ready, "");
+                Ok(window)
+            };
+            let window = match create_window() {
+                Ok(window) => window,
+                Err(err) => {
+                    timing.record(
+                        "webview_failed",
+                        webview_start,
+                        Instant::now(),
+                        &err.to_string(),
+                    );
+                    #[cfg(windows)]
+                    update::show_startup_message(&format!("无法建立听墨窗口。\n{err}"));
+                    app.handle().exit(1);
+                    return Ok(());
+                }
+            };
+            match window.is_visible() {
+                Ok(true) => timing.mark("main_window_visible"),
+                Ok(false) => timing.mark("main_window_hidden"),
+                Err(err) => state.log.event(&format!("无法核对主窗口可见状态：{err}")),
+            }
+            #[cfg(not(windows))]
             let handle = app.handle().clone();
+            #[cfg(not(windows))]
             thread::spawn(move || {
                 for mut stream in listener.incoming().flatten() {
                     let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
@@ -1396,16 +2002,25 @@ fn main() {
                     }
                 }
             });
-            launch_backend(state, app.path().resource_dir().ok());
+            launch_backend(state, app.path().resource_dir().ok(), timing);
             Ok(())
         })
-        .build(desktop_context())
-        .expect("听墨桌面窗口初始化失败");
+        .build(desktop_context());
+    let app = match app {
+        Ok(app) => app,
+        Err(err) => {
+            shell_log.event(&format!("tm_startup stage=desktop_init_failed error={err}"));
+            #[cfg(windows)]
+            update::show_startup_message(&format!("无法初始化听墨桌面窗口。\n{err}"));
+            return;
+        }
+    };
 
     app.run(move |handle, event| match event {
         tauri::RunEvent::Exit => {
             kill_backend(&handle.state::<BackendState>());
             // Tauri 在退出事件后直接结束进程，不能只靠析构。
+            #[cfg(not(windows))]
             lease.clear_address();
         }
         #[cfg(target_os = "macos")]
@@ -1421,6 +2036,160 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn install_identity_is_stable_across_versions_and_ignores_stale_files() {
+        let base = std::env::temp_dir().join(desktop_token().unwrap());
+        let app = base.join("第一次 安装/App");
+        let other = base.join("另一次安装/App");
+        fs::create_dir_all(&app).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let key = instance_key(&app).unwrap();
+        assert_ne!(key, instance_key(&other).unwrap());
+        assert_eq!(key, instance_key(&app.with_file_name("APP")).unwrap());
+        for (name, text) in [
+            ("desktop-instance.lock", "keep"),
+            ("desktop-instance-address", "99 127.0.0.1:4321"),
+        ] {
+            fs::write(app.join(name), text).unwrap();
+        }
+        fs::rename(&app, app.with_file_name("previous-version")).unwrap();
+        fs::create_dir(&app).unwrap();
+        assert_eq!(key, instance_key(&app).unwrap());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn clicks_during_window_creation_wait_and_each_confirmed_request_stops() {
+        use std::cell::Cell;
+        let clock = Instant::now();
+        let accepted = Cell::new(0);
+        // 第一份的 WebView2 超过三秒才可用。后面紧接的两次点击也都要送达。
+        for _ in 0..3 {
+            let owner = wait_for_instance(
+                Duration::from_secs(8),
+                || Ok(None::<()>),
+                |_| {
+                    let ready = clock.elapsed() >= Duration::from_millis(3050);
+                    if ready {
+                        accepted.set(accepted.get() + 1);
+                    }
+                    Ok(ready)
+                },
+            )
+            .unwrap();
+            assert!(owner.is_none());
+        }
+        assert_eq!(accepted.get(), 3);
+    }
+
+    #[test]
+    fn wake_timeout_does_not_start_a_backend_or_resend_an_ambiguous_update() {
+        let mut sends = 0;
+        let result = wait_for_instance(
+            Duration::from_secs(8),
+            || Ok(None::<()>),
+            |_| {
+                sends += 1;
+                Err(io::Error::from_raw_os_error(1460))
+            },
+        );
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(1460));
+        assert_eq!(sends, 1);
+        let result = wait_for_instance(Duration::ZERO, || Ok(None::<()>), |_| panic!());
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+
+        let lifecycle = DesktopLifecycle::default();
+        lifecycle.queue(INTENT_UPDATE);
+        lifecycle.queue(INTENT_UPDATE);
+        assert_eq!(lifecycle.take(), INTENT_UPDATE);
+        assert_eq!(lifecycle.take(), 0);
+        lifecycle.queue(INTENT_UPDATE); // 下一次独立操作立即可用。
+        assert_eq!(lifecycle.take(), INTENT_UPDATE);
+    }
+
+    #[test]
+    fn new_owner_can_take_over_only_after_previous_owner_exits() {
+        let mut claims = 0;
+        let mut wakes = 0;
+        let owner = wait_for_instance(
+            Duration::from_secs(1),
+            || {
+                claims += 1;
+                Ok((claims == 2).then_some(123))
+            },
+            |_| {
+                wakes += 1;
+                Ok(false)
+            },
+        )
+        .unwrap();
+        assert_eq!(owner, Some(123));
+        assert_eq!(wakes, 1);
+        let denied = wait_for_instance::<()>(
+            Duration::from_secs(1),
+            || Err(io::Error::from_raw_os_error(5)),
+            |_| panic!("权限错误不能当作已有窗口"),
+        );
+        assert_eq!(os_error_field(&denied.unwrap_err()), "os_error=5");
+    }
+
+    #[test]
+    fn timing_matches_the_shell_clock_and_separates_first_and_next_open() {
+        let dir = std::env::temp_dir().join(desktop_token().unwrap());
+        fs::create_dir(&dir).unwrap();
+        let log = StartupLog {
+            path: dir.join("backend-startup.log"),
+            lock: Arc::default(),
+        };
+        let clock = StartupClock {
+            start: Instant::now(),
+            utc_ms: 1000,
+        };
+        let first = StartupTiming::new(clock, log.clone());
+        assert_eq!(first.kind, "first_recorded");
+        let from = clock.start + Duration::from_millis(100);
+        first.record("webview_ready", from, from + Duration::from_millis(350), "");
+        let line = fs::read_to_string(&log.path).unwrap();
+        assert!(line.contains("stage=webview_ready launch=first_recorded pid="));
+        assert!(line.contains("utc_ms=1450 elapsed_ms=450 duration_ms=350"));
+        let second = StartupTiming::new(StartupClock::new(), log);
+        assert_eq!(second.kind, "reopen");
+        assert!(second
+            .initialization_script()
+            .contains(r#""launch":"reopen""#));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_kernel_discards_the_handle_after_exit_without_destructors() {
+        const FIXTURE: &str = "TINGMO_TEST_ABRUPT_INSTANCE_ROOT";
+        if let Some(app) = std::env::var_os(FIXTURE) {
+            let key = instance_key(Path::new(&app)).unwrap();
+            let _owner = windows_instance::try_claim(&key).unwrap().unwrap();
+            assert!(windows_instance::try_claim(&key).unwrap().is_none());
+            std::process::exit(0); // 跳过 Rust 的 Drop。
+        }
+        let root = std::env::temp_dir().join(desktop_token().unwrap());
+        let app = root.join("App");
+        fs::create_dir_all(&app).unwrap();
+        let address = app.join("desktop-instance-address");
+        fs::write(&address, b"19 127.0.0.1:1234").unwrap();
+        assert!(Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::windows_kernel_discards_the_handle_after_exit_without_destructors"
+            ])
+            .env(FIXTURE, &app)
+            .status()
+            .unwrap()
+            .success());
+        let _owner = wait_exclusive_instance_at(&app, Duration::ZERO).unwrap();
+        assert!(!app.join("desktop-instance.lock").exists());
+        assert_eq!(fs::read(address).unwrap(), b"19 127.0.0.1:1234");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn desktop_picker_and_close_are_native() {
@@ -1563,6 +2332,7 @@ mod tests {
         assert_eq!(process.status(), (9020, "new-token".into(), String::new()));
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn instance_address_tracks_the_notification_listener_and_clears_on_exit() {
         let dir =
@@ -1576,8 +2346,6 @@ mod tests {
             InstanceLease {
                 _lock: lock,
                 address_file: address_file.clone(),
-                #[cfg(windows)]
-                address_handle: Mutex::default(),
             }
         };
         let lease = own();

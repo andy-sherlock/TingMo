@@ -24,16 +24,22 @@ def test_desktop_package_identity(field, expected):
     assert config[field] == expected
 
 
-@pytest.mark.parametrize(("label", "title"), [
-    ("main", "听墨 · TingMo"),
-    ("startup-error", "听墨启动失败"),
+@pytest.mark.parametrize(("label", "page", "title"), [
+    ("main", "index.html", "听墨 · TingMo"),
+    ("startup-error", "desktop-startup-error.html", "听墨启动失败"),
 ])
-def test_desktop_window_title(label, title):
+def test_desktop_window_title(label, page, title):
     rust = (V3 / "src-tauri" / "src" / "main.rs").read_text(encoding="utf-8")
+    launch = rust.split("fn main() {", 1)[1].split("\n#[cfg(test)]", 1)[0]
     window = re.search(
-        rf'WebviewWindowBuilder::new\(\s*\w+,\s*"{label}",.*?\.build\(\)', rust, re.S
+        rf'\bdesktop_webview\(\s*app,\s*"{label}",\s*WebviewUrl::App\("{re.escape(page)}"\.into\(\)\)',
+        launch,
     )
-    assert window and f'.title("{title}")' in window.group()
+    assert window, f"没有找到 {label} 加载 {page} 的窗口入口"
+    # 从本窗口入口查到它的 build，不能借用另一个窗口的标题。
+    options, built, _ = launch[window.end():].split("desktop_webview(", 1)[0].partition(".build()")
+    assert built, f"{label} 未构建"
+    assert re.findall(r'\.title\(\s*"([^"]*)"\s*\)', options) == [title]
 
 
 @pytest.mark.parametrize(("page", "tag", "text"), [

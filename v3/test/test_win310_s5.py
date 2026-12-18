@@ -359,36 +359,38 @@ def test_marker_for_inaccessible_file_must_not_be_treated_as_stale(data, monkeyp
 def test_windows_locked_setup_file_is_checked_without_open_stat(data, monkeypatch):
     import ctypes
     import sys
+    from io import BytesIO
     from unittest.mock import Mock
 
     install = data.with_name("App")
     exe = file(install / "backend-dist/tingmo-backend.exe", managed=False)
     desktop = file(install / "TingMo.exe", managed=False)
-    file(install / "desktop-instance.lock", managed=False)
     setup = file(install / ".tingmo-setup.lock", managed=False)
     direct = paths.direct_path_stat
+    root = install.parent.stat()
+    expected_mutex = rf"Global\TingMo.Desktop.{root.st_dev:016x}.{root.st_ino:032x}"
 
     def locked(path):
         if path == setup:
             raise PermissionError("模拟 Windows 独占锁，普通属性查询拿不到链接数")
+        if path.name in {"desktop-instance.lock", "desktop-instance-address"}:
+            pytest.fail("清理前核验不应访问旧防双开文件")
         return direct(path)
 
     values = {"parent": desktop, "error": 32}
     kernel = Mock()
+    kernel.OpenProcess.return_value = 100
     kernel.GetFileType.return_value = 3
     kernel.GetFileAttributesW.return_value = 0x80
     kernel.CreateFileW.return_value = ctypes.c_void_p(-1).value
+    live_mutexes = {expected_mutex}
+    kernel.OpenMutexW.side_effect = lambda access, inherit, name: 101 if name in live_mutexes else None
 
     def process(_handle, _flags, buffer, _size):
         buffer.value = str(values["parent"])
         return True
 
-    def lock(*args):
-        values["error"] = 33
-        return False
-
     kernel.QueryFullProcessImageNameW.side_effect = process
-    kernel.LockFile.side_effect = lock
     monkeypatch.setattr(desktop_entry, "direct_path_stat", locked)
     monkeypatch.setattr(desktop_entry, "is_frozen", lambda: True)
     monkeypatch.setattr(desktop_entry, "sys", SimpleNamespace(
@@ -397,7 +399,10 @@ def test_windows_locked_setup_file_is_checked_without_open_stat(data, monkeypatc
     monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **kw: kernel, raising=False)
     monkeypatch.setattr(ctypes, "get_last_error", lambda: values["error"], raising=False)
     assert desktop_entry._maintenance_authorized()
-    values["error"] = 32
+    kernel.OpenMutexW.assert_called_once_with(0x00100000, False, expected_mutex)
+    kernel.CloseHandle.assert_any_call(101)
+    kernel.CloseHandle.assert_any_call(100)
+    kernel.CreateFileW.assert_called_once_with(str(setup), 0x80000000, 7, None, 3, 0x00200080, None)
     values["parent"] = data / "TingMo.exe"
     assert not desktop_entry._maintenance_authorized()
     values["parent"] = desktop
@@ -413,9 +418,31 @@ def test_windows_locked_setup_file_is_checked_without_open_stat(data, monkeypatc
     values["error"] = 5  # 权限错误不能当作已锁定
     assert not desktop_entry._maintenance_authorized()
     values["error"] = 32
-    kernel.LockFile.side_effect = None
-    kernel.LockFile.return_value = True  # 能够拿到程序锁，说明维护窗口已经离开
+    # 即使旧文件都残留、另一份安装仍运行，也不能授权清理本安装。
+    old_lock = file(install / "desktop-instance.lock", "旧锁", managed=False)
+    old_address = file(install / "desktop-instance-address", "旧地址", managed=False)
+    other = data.parent.parent.stat()
+    live_mutexes.clear()
+    live_mutexes.add(rf"Global\TingMo.Desktop.{other.st_dev:016x}.{other.st_ino:032x}")
     assert not desktop_entry._maintenance_authorized()
+    owned_log = file(data / "logs/已登记.log")
+    personal = file(data / "logs/个人文件.txt", "保留", managed=False)
+    inventory = uninstall.build_inventory()
+    selected = request(inventory, "custom", [targets(inventory)["logs"]["id"]])
+
+    def clean_selected():
+        desktop_entry.sys.stdin.buffer = BytesIO(json.dumps(selected).encode("utf-8"))
+        return desktop_entry.main(["--uninstall-cleanup"])
+
+    assert clean_selected() == 1
+    assert owned_log.is_file()
+    live_mutexes.add(expected_mutex)
+    assert clean_selected() == 0
+    assert not owned_log.exists()
+    assert personal.read_text(encoding="utf-8") == "保留"
+    assert old_lock.read_text(encoding="utf-8") == "旧锁"
+    assert old_address.read_text(encoding="utf-8") == "旧地址"
+    kernel.CreateMutexW.assert_not_called()
 
 
 def test_cleanup_pipe_accepts_only_authorized_ids_and_never_starts_service(data, monkeypatch, capsys):

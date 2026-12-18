@@ -3,9 +3,8 @@ use serde::Serialize;
 use std::{
     env,
     ffi::OsString,
-    fs::File,
     io::{self, Read, Write},
-    os::windows::{ffi::OsStringExt, process::CommandExt},
+    os::windows::{ffi::OsStringExt, io::OwnedHandle, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{mpsc, Mutex},
@@ -30,7 +29,7 @@ struct Maintenance {
 #[derive(Default)]
 struct Progress {
     preview: Option<Inventory>,
-    uninstall_lock: Option<(File, i32)>,
+    uninstall_lock: Option<(OwnedHandle, i32)>,
 }
 
 #[derive(Serialize)]
@@ -172,9 +171,9 @@ fn require_closed_processes() -> Result<(), String> {
     })
 }
 
-fn lock_for_removal(install: &Path) -> Result<File, String> {
-    let lock = crate::wait_exclusive_instance(Duration::from_millis(250))
-        .map_err(|_| "请先正常退出听墨，等手头任务保存后再回来卸载。")?;
+fn lock_for_removal(install: &Path) -> Result<OwnedHandle, String> {
+    let lock = crate::wait_exclusive_instance_at(install, Duration::from_millis(250))
+        .map_err(|err| format!("请先正常退出听墨，等手头任务保存后再回来卸载。\n{err}"))?;
     require_closed_processes()?;
     if !matches!(crate::update::setup_lease_held(install), Ok(true))
         || crate::install_layout::preflight(install).is_err()
@@ -374,6 +373,11 @@ pub(crate) fn run() {
         Some(path) => path,
         None => return,
     };
+    // 面板只能在卸载器持有安装保护时运行。普通双击在主入口看到同一保护就返回。
+    if !matches!(crate::update::setup_lease_held(&install), Ok(true)) {
+        crate::update::show_setup_message("请从本次安装的卸载入口打开听墨维护。");
+        std::process::exit(2);
+    }
     let app = tauri::Builder::default()
         .manage(Maintenance {
             install,
