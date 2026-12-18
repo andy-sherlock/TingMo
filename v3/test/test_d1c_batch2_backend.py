@@ -131,9 +131,10 @@ def test_gate_reads_keys_from_the_settings_file_only(monkeypatch, settings_file)
     assert sent == ["Bearer fake-file-key"]
 
 
-def test_gate_without_any_saved_key_reports_no_key(monkeypatch):
-    monkeypatch.setattr("backend.config_manager.load_config", lambda: {"apiKeys": []})
-    assert main.llm_gate({})["kind"] == "no_key"
+def test_empty_home_gate_defers_the_key_decision_without_checking_settings(monkeypatch):
+    monkeypatch.setattr(main, "_current_api_keys", lambda: pytest.fail("提交前不能预查密钥"))
+    response = main.llm_gate({})
+    assert response["ok"] and response["kind"] == "deferred"
 
 
 def test_settings_drawer_check_tests_the_key_being_typed(monkeypatch, settings_file):

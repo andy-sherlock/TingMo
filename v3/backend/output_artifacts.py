@@ -8,6 +8,7 @@ import os
 import re
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 from .core.safe_archive import LARGE_ARCHIVE_MAX_BYTES, read_json_archive, write_json_archive
@@ -262,9 +263,9 @@ def delivery_receipt(job_dir: Path, run_id: str, mode: str, *, fallback=None) ->
     return best
 
 
-def delivery_still_present(job_dir: Path, run_id: str, mode: str) -> bool:
+def delivery_still_present(job_dir: Path, run_id: str, mode: str, *, fallback=None) -> bool:
     """已完整核验过的任务在普通查询时只比较文件身份，变动后重新走完整核验。"""
-    receipt = delivery_receipt(job_dir, run_id, mode)
+    receipt = delivery_receipt(job_dir, run_id, mode, fallback=fallback)
     if not receipt or set(receipt["files"]) != set(output_keys(mode)):
         return False
     try:
@@ -279,7 +280,7 @@ def delivery_still_present(job_dir: Path, run_id: str, mode: str) -> bool:
 
 
 def verified_delivery(job_dir: Path, run_id: str, mode: str, results: dict, *,
-                      fallback=None, previous_roots=(), checked_video=None) -> dict:
+                      fallback=None, previous_roots=(), checked_video=None, receipt_only=False) -> dict:
     receipt = delivery_receipt(job_dir, run_id, mode, fallback=fallback)
     if not receipt:
         return {}
@@ -296,8 +297,12 @@ def verified_delivery(job_dir: Path, run_id: str, mode: str, results: dict, *,
             if old.parent == folder:
                 check_folder = job_dir.parent.parent / "成品"
                 file = dict(file, path=str(check_folder / old.name), created=False)
-        if (source and is_inside(source, job_dir) and
-                verified_output_file(file, folder=check_folder, source=Path(source), checked_video=checked_video)):
+        if receipt_only:
+            valid = verified_output_file(file, folder=check_folder)
+        else:
+            valid = (source and is_inside(source, job_dir) and
+                     verified_output_file(file, folder=check_folder, source=Path(source), checked_video=checked_video))
+        if valid:
             files[key] = file
     return files
 
@@ -459,8 +464,8 @@ def valid_export_rows(rows) -> bool:
     return True
 
 
-def verified_export(job_dir: Path, meta: dict) -> dict | None:
-    """只读检查可完整续存的定稿。目标文件夹还没建或原视频已移走均不妨碍续存。"""
+def bound_export_record(job_dir: Path, meta: dict) -> dict | None:
+    """先认任务、输入、模式和轮次。已交付文件和逐句项目记录可以分别恢复。"""
     export_id = meta.get("export_id") or meta.get("run_id")
     source = meta.get("source_path")
     config = meta.get("config")
@@ -480,6 +485,7 @@ def verified_export(job_dir: Path, meta: dict) -> dict | None:
         digest = data.get("source_sha256")
         if (data.get("version") != 1 or data.get("job_id") != job_dir.name
                 or data.get("export_id") != export_id or data.get("task_identity") != meta.get("file_hash")
+                or (data.get("source_language") or "auto") != (config.get("source_language") or "auto")
                 or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
                 or not output_keys(mode) or mode not in (configured, document_format(configured))):
             return None
@@ -493,6 +499,33 @@ def verified_export(job_dir: Path, meta: dict) -> dict | None:
             return None
         if (hashlib.sha256(url.encode()).hexdigest() if url else digest) != meta.get("file_hash"):
             return None
+        return data
+    except (OSError, OverflowError, TypeError, RuntimeError, ValueError):
+        return None
+
+
+def source_txt_record(data, meta):
+    if not data:
+        return False
+    if data.get("txt_content") == "source":
+        return True
+    from .core.zh_script import is_chinese_language, to_script
+    if is_chinese_language(meta.get("recognized_language")):
+        return True
+    rows = data.get("rows")
+    return valid_export_rows(rows) and all(row["zh"] in (row["text"], to_script(row["text"])) for row in rows)
+
+
+def verified_export(job_dir: Path, meta: dict) -> dict | None:
+    """源片已移走也可核对完整定稿。旧译文 TXT 不具备原语言交付资格。"""
+    data = bound_export_record(job_dir, meta)
+    if not data:
+        return None
+    mode, export_id = data["output_mode"], data["export_id"]
+    if mode == "txt" and not source_txt_record(data, meta):
+        return None
+    folder = job_dir / ".exports" / export_id
+    try:
         doc = document_format(mode)
         name = data.get(f"{doc}_name")
         if not isinstance(name, str) or Path(name).name != name or not name.endswith(f".{doc}"):
@@ -513,7 +546,7 @@ def verified_export(job_dir: Path, meta: dict) -> dict | None:
                 return None
             results["result_video"] = str(video)
         return {"export_id": export_id, "actual_output_mode": mode, "results": results, "checked_video": checked_video,
-                "record": data, "can_record": rows or matching_project(job_dir, data)}
+                "record": data, "can_record": bool(data.get("rows")) or matching_project(job_dir, data)}
     except (OSError, OverflowError, TypeError, RuntimeError, ValueError):
         return None
 
@@ -528,6 +561,138 @@ def matching_project(job_dir: Path, record: dict) -> bool:
                 and archive.get("project_id") == job_dir.name
                 and archive.get("source_sha256") == record.get("source_sha256")
                 and archive.get("run_id") == origin)
+
+
+def recognition_available(job_dir: Path, meta: dict) -> bool:
+    """识别稿独立于翻译、完成断点和冻结定稿。只读属于该输入和语言的识别稿。"""
+    from .core.checkpoint import is_safe_cache_path
+    from .core.sound_map import canonical_json_bytes
+    config = meta.get("config") or {}
+    identity = meta.get("file_hash")
+    url = config.get("source_url")
+    if url:
+        if not isinstance(url, str) or hashlib.sha256(url.encode()).hexdigest() != identity:
+            return False
+        try:
+            identity = content_digest(Path(meta["source_path"]))
+        except (KeyError, OSError, TypeError):
+            return False
+    if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{64}", identity):
+        return False
+    cache = job_dir / "cache" / identity[:12]
+    if not is_safe_cache_path(job_dir, cache.parent, cache):
+        return False
+    archive = read_json_archive(cache / "transcript.json", max_bytes=LARGE_ARCHIVE_MAX_BYTES)
+    if not isinstance(archive, dict) or archive.get("version") != 2:
+        return False
+    receipt, rows = archive.get("receipt"), archive.get("segments")
+    if not isinstance(receipt, dict) or not isinstance(rows, list) or not rows:
+        return False
+    decision = receipt.get("language_decision")
+    if not isinstance(decision, dict) or not decision.get("locked"):
+        return False
+    requested = config.get("source_language") or "auto"
+    if decision.get("language_source") == "manual":
+        if decision.get("language") != requested or requested == "auto":
+            return False
+    elif requested != "auto" or not decision.get("samples"):
+        return False
+    try:
+        return (any(isinstance(row, dict) and isinstance(row.get("text"), str)
+                    and row["text"].strip() for row in rows)
+                and receipt.get("segments_fingerprint") == hashlib.sha256(canonical_json_bytes(rows)).hexdigest())
+    except (TypeError, ValueError):
+        return False
+
+
+def save_recovery_fields(job_dir, meta, mode, material, files, *, retry=False):
+    """一次资产核对同时决定按钮、缺少的成品和给用户的解释。"""
+    missing = [key for key in output_keys(mode) if key not in files]
+    assets = list(files)
+    document = {"txt": "文稿", "srt": "字幕"}.get(mode, "成品")
+    if material:
+        assets.append("final")
+    if files and not missing:
+        kind, status = "project_record_save_failed", "delivered"
+        action = "repair_record"
+        message = f"{document}已保存，但任务记录未能更新。可以补写任务记录，已保存的文件不会重复生成。"
+    elif files:
+        kind, status = "partial_delivery_failed", "partial"
+        action = "complete_delivery" if material else "inspect_files"
+        message = ("视频已保存，配套字幕还没保存成功。" if "mux" in files
+                   else "配套字幕已保存，视频还没保存成功。")
+        if not material and recognition_available(job_dir, meta):
+            assets.append("transcript")
+            if meta.get("source_path") and Path(meta["source_path"]).is_file():
+                assets.append("source")
+                action = "rebuild"
+            else:
+                action = "locate_source"
+        if action in ("complete_delivery", "rebuild"):
+            message += "继续时会核对已保存的文件，只补缺少的部分。"
+    elif material:
+        kind, status, action = "product_delivery_failed", "none", "change_save_location"
+        message = (f"本次仍未确认{document}保存成功。定稿已保留，请检查保存位置后重试。" if retry else
+                   f"{document}已生成，但没能确认写入成功。原稿已保留，点「继续保存成品」即可重试，无需重新听写。")
+    else:
+        status = "none"
+        kind = meta.get("failure_kind")
+        if kind not in ("invalid_export_material", "unconfirmed_output"):
+            kind = "product_delivery_failed"
+        source = meta.get("source_path")
+        has_source = isinstance(source, str) and bool(source) and Path(source).is_file()
+        if has_source:
+            assets.append("source")
+        if recognition_available(job_dir, meta):
+            assets.append("transcript")
+            if has_source:
+                action, message = "rebuild", "原片和听写文字还在，可以继续整理文稿并生成成品。"
+            else:
+                action, message = "locate_source", "听写文字还在，请重新选择原片以继续整理。"
+        elif bound_export_record(job_dir, meta) or saved_project_text(job_dir, meta):
+            # 同轮逐句资料仍在，即使文件被改动，也不能宣称所有文字已丢失。
+            assets.append("export_record")
+            action = "inspect_files"
+            message = "定稿内容与本轮记录不一致，逐句记录仍在。请先核对保存文件和日志。"
+        else:
+            action = "retranscribe"
+            message = "定稿缺失或与本轮记录不一致，也没有找到可恢复的听写文字。是否重新听写由你决定。"
+    pure_save = material and action and (action != "repair_record" or material["can_record"])
+    return dict(failure_kind=kind, delivery_status=status, actual_output_mode=mode,
+                output_ready=False, can_show_output_folder=bool(files), error=message,
+                assets=assets, missing_outputs=missing, recovery_actions=[action] if action else [],
+                partial_resume_action=None, resume_action="save" if pure_save else None)
+
+
+def saved_project_text(job_dir, meta):
+    from .project_archive import project_path
+    project = read_json_archive(project_path(job_dir.name), max_bytes=LARGE_ARCHIVE_MAX_BYTES)
+    if not isinstance(project, dict) or project.get("project_id") != job_dir.name:
+        return False
+    return (project.get("source_sha256") == meta.get("file_hash")
+            and any(isinstance(row, dict) and row.get("text") for row in project.get("sentences") or ()))
+
+
+def save_failure_fact(job_id, run_id, step, exc, fields):
+    """仅把有类型的系统编号和已核实的资产类别写入计时事件。"""
+    fact = dict(job_id=job_id, run_id=run_id, step=step, time_ms=time.time_ns() // 1_000_000,
+                errno=None, winerror=None, error_type=type(exc).__name__,
+                assets=fields.get("assets", []), missing_outputs=fields.get("missing_outputs", []),
+                recovery_actions=fields.get("recovery_actions", []), message=fields["error"])
+    for _ in range(8):
+        if exc is None:
+            break
+        for key in ("errno", "winerror"):
+            code = getattr(exc, key, None)
+            if fact[key] is None and isinstance(code, int):
+                fact[key] = code
+        exc = exc.__cause__ or exc.__context__
+    return fact
+
+
+def save_failure_lines(fact):
+    return ("save_failure " + json.dumps(fact, ensure_ascii=False, separators=(",", ":")),
+            f"「{fact['step']}」失败。{fact['message']}")
 
 
 def save_error_detail(exc: BaseException) -> str:

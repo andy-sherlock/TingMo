@@ -38,7 +38,7 @@ _LEGACY_MODEL_NOT_READY = re.compile(
     r"未就绪，请先在主界面执行一键准备"
 )
 _PROGRESS_SUBSTAGES = {
-    "transcribe": ("preparing_recognition", "recognizing_speech", "organizing", "analyzing_sound", "completed",
+    "transcribe": ("detecting_language", "preparing_recognition", "recognizing_speech", "organizing", "analyzing_sound", "completed",
                    "checking_speech_timing", "checking_subtitles"),
     "burn": ("video_ready",),
 }
@@ -333,6 +333,8 @@ def _confirmed_result(job, run_id, mode):
             or job.get("output_ready") is not True or job.get("delivery_status") != "delivered"
             or mode not in (*DOCUMENT_MODES, *VIDEO_MODES)):
         return False
+    if job.get("delivery_record_only") is True:
+        return True
     names = [f"result_{document_format(mode)}"]
     if mode in VIDEO_MODES:
         names.append("result_video")
@@ -346,6 +348,32 @@ def running_percent(value, substage=None):
     if type(value) not in (int, float) or not 0 <= value <= 100:
         return None
     return min(99, round(value))
+
+
+def _stage_presentation(job, mode, phase, substage, status, message):
+    """五个固定位置，只根据实际动作、原声和交付方式选择文案。"""
+    if mode not in (*DOCUMENT_MODES, *VIDEO_MODES):
+        return {}
+    txt = mode == "txt"
+    config = job.get("config")
+    language = job.get("recognized_language") or (config.get("source_language") if isinstance(config, dict) else None)
+    translate = ("无需翻译" if txt or is_chinese_language(language) else
+                 "按需翻译" if not language or language == "auto" else "翻译字幕")
+    labels = ["准备音频" if job.get("audio_only") else "准备视频", "识别语音",
+              "整理文稿" if txt else "检查字幕", translate, "保存文稿" if txt else "生成文件"]
+    if status == "done" or phase in ("subtitle", "burn", "copy", "validate"):
+        index = 4
+    elif phase == "translate":
+        index = 3
+    elif phase == "subtitle_check" or substage in (
+            "organizing", "completed", "analyzing_sound", "checking_subtitles", "checking_speech_timing"):
+        index = 2
+    elif phase == "transcribe":
+        index = 1
+    else:
+        index = 0
+    action = safe_public_text(job.get("current_action"), job) if status == "running" else None
+    return {"stage_labels": labels, "stage_index": index, "current_action": action or message}
 
 
 def build_public_task_state(job: dict) -> dict:
@@ -394,6 +422,8 @@ def build_public_task_state(job: dict) -> dict:
     error_actions = _model_error_actions(job, status, failure_kind)
     substage = job.get("substage") or job.get("transcription_phase")
     quality = _quality(job)
+    task_config = job.get("config") if isinstance(job.get("config"), dict) else {}
+    new_flow = "source_language" in task_config
     if status == "error":
         quality["sound_reference"] = None
     attempt = _int(job.get("whisper_attempt"))
@@ -406,21 +436,32 @@ def build_public_task_state(job: dict) -> dict:
         # Z2：卡片名只有后台这一个作者——从任务记录里唯一的地址算出来（链接任务下载完成前为空）
         "video_filename": video_filename(job),
         "revision": _int(job.get("revision")) or 0, "status": status, "phase": phase,
-        "percent": (100 if status == "done" else
+        "percent": (None if new_flow else 100 if status == "done" else
                     running_percent(job.get("progress"), substage) if status == "running" else None),
         **({"substage": substage}
            if status in ("running", "error", "interrupted") and substage in _PROGRESS_SUBSTAGES.get(phase, ()) else {}),
-        **({"translation_skipped": True} if is_chinese_language(job.get("recognized_language")) else {}),
+        **_stage_presentation(job, output_mode, phase, substage, status, message),
+        **({"recognized_language": job["recognized_language"]} if new_flow
+           and isinstance(job.get("recognized_language"), str)
+           and re.fullmatch(r"[A-Za-z]{2,3}(?:[-_][A-Za-z]{2,4})*", job["recognized_language"]) else {}),
+        **({"translation_skipped": True} if (output_mode == "txt" and (status != "done" or new_flow))
+           or is_chinese_language(job.get("recognized_language") or task_config.get("source_language")) else {}),
         **({"output_mode": output_mode} if output_mode in ("srt", "txt", "mux", "burn") else {}),
         **({"whisper_attempt": attempt} if phase == "transcribe" and attempt else {}),
         **({"transcription_progress_revision": transcription_revision}
            if phase == "transcribe" and transcription_revision is not None else {}),
         "progress": _progress(job), "display_message": message, "activity": activity,
-        "actions": {"can_resume": status == "interrupted" or retry_download or (status == "error" and action == "save"),
+        "actions": {"can_resume": status == "interrupted" or retry_download or needs_key or (status == "error" and (
+                        action == "save" or "rebuild" in (job.get("recovery_actions") or []))),
                     "can_retry": status == "partial" and (_int(job.get("failed_count")) or 0) > 0,
                     "resume_action": action,
+                    **({"recovery_actions": ["fill_key", "export_original"]} if needs_key else
+                       {"recovery_actions": job["recovery_actions"]} if status in ("error", "interrupted")
+                       and isinstance(job.get("recovery_actions"), list) else {}),
                     **({"error_actions": list(error_actions)} if error_actions else {})},
         "result": {"output_ready": output_ready,
+                   **({"missing_outputs": job["missing_outputs"]} if status in ("error", "interrupted")
+                      and isinstance(job.get("missing_outputs"), list) else {}),
                    **({"delivery_status": delivery} if status in ("done", "partial", "error")
                       and delivery in ("none", "partial", "delivered") else {}),
                    **({"failure_kind": failure_kind}

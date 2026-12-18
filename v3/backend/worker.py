@@ -31,7 +31,7 @@ _TRANSIENT_RUN_CONFIG_KEYS = frozenset({
     "_retry_started_at", "_retry_initial_failed_count",
     "_export_only", "_export_id", "_export_source_run_id", "_previous_export_id",
     "_export_target_dir", "_export_compare_previous", "_resume_export_delivery", "_require_final_export",
-    "_resume_delivered_files",
+    "_resume_delivered_files", "_require_transcript", "_retranscribe",
     "apiKeys",
 })
 _PARTIAL_STATE_FIELDS = frozenset({
@@ -258,9 +258,14 @@ def _setup_file_log(job_id: str):
     log_dir = LOG_DIR / job_id
     runtime_paths.ensure_private_directory(log_dir, confined=True)
 
+    run_id = _current_run_id()
+
     class _ScrubFormatter(logging.Formatter):
         def format(self, record):
-            return scrub_logs(super().format(record))
+            line = scrub_logs(super().format(record))
+            if record.name == "tingmo.timing":
+                return f"{line} job_id={job_id} run_id={run_id}"
+            return line
 
     # ────── 用户日志：只收 INFO+ ──────
     user_path = log_dir / "user.log"
@@ -386,7 +391,7 @@ from backend.output_artifacts import (
     matching_project,
     output_file_receipt,
     output_keys,
-    save_error_detail,
+    save_error_detail, save_failure_fact, save_failure_lines, save_recovery_fields, source_txt_record,
     valid_export_rows,
     verified_export,
 )
@@ -1521,6 +1526,7 @@ def _validate_config(cfg: dict):
 SETTING_STAGE = {
     "subtitles": "extract_audio",
     "model": "transcribe",
+    "source_language": "transcribe",
     "transcriptionTier": "transcribe",
     "style": "subtitle",
     "burn": "burn",
@@ -1542,6 +1548,18 @@ def _api_keys_for_run(config) -> list:
     return keys if isinstance(keys, list) else []
 
 
+def _translation_keys_now(config):
+    """桌面任务只认此刻的主设置。独立运行的旧任务文件可自带 Key。"""
+    from backend import config_manager
+    if config.get("_accept_partial"):
+        return []
+    saved = config_manager.load_config().get("apiKeys", [])
+    if (not saved and "source_language" not in config and not os.getenv("VIDEO_SUBBER_RUN_KIND")
+            and config.get("apiKeys") and not config_manager._config_file_path().exists()):
+        return config["apiKeys"]
+    return saved if isinstance(saved, list) else []
+
+
 def _discard_job_output(filename, config):
     """重新生成前，禁止删除或接着覆盖不属于本任务的同名文件。"""
     path = Path(filename)
@@ -1560,8 +1578,9 @@ def _invalidate_stale_caches(stage, old_config, config,
         return stage
     earliest_affected = None
     for key, affected_stage in setting_stage.items():
-        old_val = old_config.get(key)
-        new_val = config.get(key)
+        default = "auto" if key == "source_language" else None
+        old_val = old_config.get(key, default)
+        new_val = config.get(key, default)
         if old_val != new_val and new_val is not None:
             old_idx = stage_order.index(affected_stage) if affected_stage in stage_order else 99
             cur_idx = stage_order.index(stage) if stage in stage_order else -1
@@ -2318,6 +2337,7 @@ def resolve_delivery_flags(config: dict, video_path: str):
         raise MediaHasNoAudioError(NO_AUDIO_MESSAGE)
 
     # 第二问：成品长什么样。
+    config["audio_only"] = video_streams.get("has_video") is False
     resolved = resolve_output_mode(mode, video_streams.get("has_video"))
     if resolved != mode:
         logging.getLogger("worker").info(
@@ -2367,7 +2387,7 @@ _TRANSCRIPTION_CONTRACT_VERSION = 3
 def transcription_request_fingerprint(
     *, audio_identity, model, transcription_tier,
     skip_vad, vad_threshold, backend, sampling_strategy_version=1,
-    contract_version=None,
+    contract_version=None, source_language="auto",
 ):
     """转录请求指纹 = 音频身份 + 所有转录前已知输入 + 转录缓存合同版本。
 
@@ -2376,7 +2396,7 @@ def transcription_request_fingerprint(
     `checkpoint.json` 缺失或损坏时，「换模型/换模式必须重转录」的保护整个失效，
     旧稿被无条件复用。指纹存在信封自己身上，checkpoint 在不在都拦得住。
 
-    **不掺语言**：语言是转录**之后**才知道的事后事实，进不了转录前的相等比较。
+    手选的原声语言是请求的一部分。自动检测的结果只在读取收据时核对。
     """
     payload = {
         "audio_identity": str(audio_identity or ""),
@@ -2391,6 +2411,8 @@ def transcription_request_fingerprint(
             _TRANSCRIPTION_CONTRACT_VERSION if contract_version is None
             else contract_version),
     }
+    if source_language and source_language != "auto":
+        payload["source_language"] = source_language
     blob = json.dumps(payload, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 _TRANSCRIPTION_RECEIPT_FIELDS = {
@@ -2498,7 +2520,7 @@ def _reuse_rejection_reason(receipt_payload, request_fingerprint):
     if not isinstance(decision, dict) or not decision.get("locked"):
         return "language_decision_not_locked"
     # ⑥ 缺少本次合同要求的采样明细
-    if not decision.get("samples"):
+    if decision.get("language_source", "auto") != "manual" and not decision.get("samples"):
         return "missing_sampling_evidence"
     # ② 决定语言与任一引擎实收语言不一致
     language = decision.get("language")
@@ -2538,7 +2560,7 @@ def _reuse_rejection_reason(receipt_payload, request_fingerprint):
     return None
 
 
-def _read_transcription_envelope(payload, request_fingerprint=None, *, require_precise_pair=False):
+def _read_transcription_envelope(payload, request_fingerprint=None, *, require_precise_pair=False, source_language=None):
     if (
         not isinstance(payload, dict)
         or set(payload) != {"version", "receipt", "segments"}
@@ -2555,6 +2577,11 @@ def _read_transcription_envelope(payload, request_fingerprint=None, *, require_p
     if _reject:
         _log.warning("转录存档不得复用：%s", _reject)
         return None
+    decision = receipt_payload["language_decision"]
+    if source_language is not None:
+        manual = decision.get("language_source") == "manual"
+        if manual != (source_language != "auto") or (manual and decision.get("language") != source_language):
+            return None
     try:
         if receipt_payload["actual_primary"] not in {
             "qwen", "whisper", "dual_failed"
@@ -2647,6 +2674,7 @@ def _with_stuck_note(shortfall, note):
     return {**shortfall, "message": f"{shortfall['message']} {note}"}
 
 
+@measure("task.check_word_times")
 def _source_checked_words(receipt, map_record, cache_dir):
     """G12 第三批 B、P575：修好的词时间**只在这里生成一次**。
 
@@ -2736,7 +2764,7 @@ def _sound_reference_from_record(receipt, map_record, *, words=None):
     )
 
 
-def _chinese_source_segments(transcription, checked_words):
+def _original_source_segments(transcription, checked_words):
     """保留识别段的原文和标点，只把已核准的词时间带入排版。"""
     segments = transcription.segments
     corrections = {
@@ -2827,6 +2855,7 @@ def _sound_map_unavailable_record(identity, reason_code):
     )
 
 
+@measure("task.sound_map")
 def _acquire_task_sound_map(
     media_path, cache_dir, *, source_content_sha256=None, _stage_callback=None
 ):
@@ -2970,6 +2999,7 @@ def _acquire_task_sound_map(
         return record, "unavailable"
 
 
+@measure("task.transcribe")
 def _step_transcribe(stage, audio_path, transcript_path, model,
                      transcription_tier, cache, config, ck):
     """Step 2 (5-35%): 转录音频或读缓存，返回原子 TranscriptionEnvelope。
@@ -2985,6 +3015,7 @@ def _step_transcribe(stage, audio_path, transcript_path, model,
     # 既有漏洞：`_invalidate_stale_caches` 第一句 `if not old_config: return stage`
     # 让 checkpoint 缺失时「换模型/换模式必须重转录」的保护整个失效。
     from backend.core.whisper_runner import choose_whisper_backend
+    source_language = config.get("source_language") or "auto"
     request_fingerprint = transcription_request_fingerprint(
         audio_identity=Path(cache).name,     # 版本化缓存目录名即视频内容身份
         model=model,
@@ -2992,11 +3023,12 @@ def _step_transcribe(stage, audio_path, transcript_path, model,
         skip_vad=True,
         vad_threshold=0.0,
         backend=choose_whisper_backend(),
+        source_language=source_language,
     )
 
     cached_raw = None
     cached_envelope = None
-    if transcript_path.exists():
+    if transcript_path.exists() and not config.get("_retranscribe"):
         cached_raw = read_json_archive(
             transcript_path, max_bytes=LARGE_ARCHIVE_MAX_BYTES
         )
@@ -3011,13 +3043,15 @@ def _step_transcribe(stage, audio_path, transcript_path, model,
         else:
             cached_envelope = _read_transcription_envelope(
                 cached_raw, request_fingerprint=request_fingerprint,
-                require_precise_pair=transcription_tier == "precise")
+                require_precise_pair=transcription_tier == "precise", source_language=source_language)
             if cached_envelope is None:
                 # 可读旧稿不参与本轮，但要让已有断点在故障期间仍可从原卡重开；
                 # 只有新识别成功后，才用下方原子写替换它。
                 _log.warning("识别存档不符合本次条件，将重新识别")
 
     if cached_envelope is None:
+        if config.get("_require_transcript"):
+            raise DeliveryError("听写记录已变化，无法继续整理。")
         from backend.core.extractor import get_video_duration
 
         total_duration = get_video_duration(audio_path)
@@ -3043,6 +3077,7 @@ def _step_transcribe(stage, audio_path, transcript_path, model,
                 processed = float(processed_duration)
                 remaining = total_duration - processed
             message = {
+                "detecting_language": "正在识别原声语言",
                 "preparing_recognition": "正在准备听写",
                 "organizing": organizing,
                 "analyzing_sound": organizing,
@@ -3063,6 +3098,12 @@ def _step_transcribe(stage, audio_path, transcript_path, model,
             last_sample = sample
             emit(
                 "transcription_progress", stage="transcribe", message=message, percent=percent,
+                current_action={
+                    "detecting_language": "正在识别原声语言",
+                    "preparing_recognition": "正在加载听写模型",
+                    "recognizing_speech": "正在听写首段" if not completed_segments else message,
+                    "analyzing_sound": "正在分辨人声和其他声音",
+                }.get(phase, message),
                 transcription_phase=phase, transcription_started_at=transcription_started_at,
                 completed_segments=int(completed_segments),
                 elapsed_seconds=max(0, round(time.monotonic() - started_monotonic)),
@@ -3073,7 +3114,8 @@ def _step_transcribe(stage, audio_path, transcript_path, model,
                 **({"whisper_attempt": whisper_attempt} if whisper_attempt else {}),
             )
 
-        _emit_transcription_progress(0, phase="preparing_recognition")
+        _emit_transcription_progress(0, phase=("detecting_language" if
+            config.get("source_language") == "auto" else "preparing_recognition"))
         progress_lock = threading.Lock()
 
         def _trans_progress(progress):
@@ -3110,7 +3152,7 @@ def _step_transcribe(stage, audio_path, transcript_path, model,
                 filter_keywords=True,
                 transcription_tier=transcription_tier,
                 progress_callback=_trans_progress,
-                cache_dir=str(cache),
+                cache_dir=str(cache), source_language=source_language,
             )
         except LanguageEvidenceMissing as exc:
             # 这里必须在写 transcript.json **之前**——半份信封会被读取器直接删除，
@@ -3458,6 +3500,7 @@ _FOREIGN_NO_KEY_MESSAGE = (
 )
 
 
+@measure("task.translate")
 def _step_translate(stage, segments, translated_path,
                     api_keys, context_aware, config, job_dir, total, ck,
                     include_failure_details=False, require_complete_cache=False):
@@ -3887,6 +3930,7 @@ def _subtitle_quality_summary(report):
     return items or None
 
 
+@measure("task.write_document")
 def _step_subtitle(segments, api_keys, sub_splits, srt_path, ass_path,
                    burn_flag, subtitles, style, video_width, video_height, source_language=None,
                    sound_map=None, *, txt_path=None):
@@ -3905,7 +3949,27 @@ def _step_subtitle(segments, api_keys, sub_splits, srt_path, ass_path,
     if txt_path is not None:
         stderr_progress("subtitle", 85, "正在生成文稿")
         with runtime_paths.task_output(txt_path) as target:
-            build_txt(segments, target)
+            if is_chinese_language(source_language) or not source_language:
+                build_txt(segments, target)
+            else:
+                from backend.core.subtitler import _TXT_PARAGRAPH_PAUSE
+                # 不经过中文译文字形转换，日文汉字等也要保留识别时的写法。
+                parts = []
+                previous_end = None
+                for seg in segments:
+                    text = seg.text.strip()
+                    if not text:
+                        continue
+                    if parts:
+                        if round(seg.start - previous_end, 9) >= _TXT_PARAGRAPH_PAUSE:
+                            parts.append("\n\n")
+                        elif source_language not in ("ja", "th", "lo", "my", "km") and text[0].isalnum():
+                            parts.append(" ")
+                    parts.append(text)
+                    previous_end = seg.end
+                if not parts:
+                    raise ValueError("缺少可导出的文稿正文")
+                Path(target).write_text("".join(parts) + "\n", encoding="utf-8")
         return None
 
     # 中文识别原文和已有译文共用本地繁简转换与显示时间表。
@@ -4008,46 +4072,33 @@ def _emit_save_failure(job_dir, run_id, exc, *, export_id=None, output_mode=None
         mode = material["actual_output_mode"]
     receipt = getattr(exc, "delivery", None) or meta.get("delivery")
     files = verified_delivery(job_dir, run_id, mode, material["results"] if material else fields,
-                              fallback=receipt, checked_video=material and material["checked_video"])
+                              fallback=receipt, checked_video=material and material["checked_video"], receipt_only=not material)
     invalid = isinstance(exc, (FinalExportError, UnsafeCachePath))
-    can_save = bool(material and not invalid)
-    document = {"txt": "文稿", "srt": "字幕"}.get(mode, "成品")
-    if files and len(files) == len(output_keys(mode)):
-        kind, status = "project_record_save_failed", "delivered"
-        can_save = can_save and material["can_record"]
-        message = f"{document}已保存，但任务记录未能更新。" + (
-            "可以补写任务记录，已保存的文件不会重复生成。" if can_save else
-            "请打开日志查看保存位置，现有资料不足以补写记录。")
-    elif files:
-        kind, status = "partial_delivery_failed", "partial"
-        message = ("视频已保存，配套字幕还没保存成功。" if "mux" in files
-                   else "配套字幕已保存，视频还没保存成功。")
-        message += "继续时会核对已保存的文件，只补缺少的部分。" if can_save else "请打开日志查看保存位置。"
-    elif invalid or (retry and not can_save):
-        kind, status = "invalid_export_material", "none"
-        message = (str(exc) if isinstance(exc, FinalExportError) else
-                   "任务里的定稿缺失或内容与记录不一致。") + "请先查看日志，确认定稿是否完整。"
-    else:
-        kind, status = "product_delivery_failed", "none"
-        if not can_save:
-            message = "成品未能保存，任务记录也没能写入。请检查磁盘空间和文件夹的写入权限，然后重新处理。"
-        elif retry:
-            message = f"本次仍未确认{document}保存成功。定稿已保留，请检查保存位置后重试。"
-        else:
-            message = f"{document}已生成，但没能确认写入成功。原稿已保留，点「继续保存成品」即可重试，无需重新听写。"
+    if invalid:
+        meta["failure_kind"] = "invalid_export_material"
+    recovery = save_recovery_fields(job_dir, meta, mode, material, files, retry=retry)
+    if isinstance(exc, FinalExportError) and not material and not files:
+        recovery["error"] = f"{exc} {recovery['error']}"
     step = getattr(exc, "save_step", "核对定稿" if invalid else "保存成品")
-    _log.error("run_id=%s 步骤=%s %s", run_id, step, save_error_detail(exc))
-    locations = "、".join(f["path"] for f in files.values())
-    _user_log.error("%s%s", message, f" 保存位置为 {locations}" if locations else "")
+    fact = save_failure_fact(job_dir.name, run_id, step, exc, recovery)
+    debug, user = save_failure_lines(fact)
+    if "source_language" not in (meta.get("config") or {}):
+        _log.debug("保存系统诊断 %s", save_error_detail(exc))
+    _log.error("%s", debug)
+    locations = ("、".join(f["path"] for f in files.values())
+                 if "source_language" not in (meta.get("config") or {}) else "")
+    _user_log.error("%s%s", user, f" 保存位置为 {locations}" if locations else "")
     if material:
         fields["export_id"] = material["export_id"]
-        if can_save:
-            fields["resume_action"] = "save"
     if files and receipt:
         fields["delivery"] = {**receipt, "files": files}
+    message = recovery.pop("error")
+    if (not retry and "source_language" not in (meta.get("config") or {})
+            and recovery["recovery_actions"] == ["retranscribe"]):
+        # 保持旧工人消息合同；新版任务卡按已核对的资产和动作提示是否重听。
+        message = "成品未能保存，任务记录也没能写入。请检查磁盘空间和文件夹的写入权限，然后重新处理。"
     emit("error", message=message, stage="validate" if invalid else "copy",
-         failure_kind=kind, delivery_status=status, output_ready=False, actual_output_mode=mode,
-         failed_segments=[], user_log_run_id=run_id, **fields)
+         failed_segments=[], user_log_run_id=run_id, **recovery, **fields)
 
 
 def _fsync_path(path: Path) -> None:
@@ -4162,8 +4213,6 @@ def _delivery_plan(job_dir: Path, config: dict, output_mode: str,
 
 def _copy_with_progress(source: Path, dst) -> None:
     """分块复制，期间持续报进度——1GB 跨盘可能几十秒，界面不能看起来卡死。"""
-    total = source.stat().st_size
-    copied = 0
     last_emit = 0.0
     with open(source, "rb") as src:
         while True:
@@ -4171,16 +4220,18 @@ def _copy_with_progress(source: Path, dst) -> None:
             if not chunk:
                 break
             dst.write(chunk)
-            copied += len(chunk)
             now = time.time()
             if now - last_emit >= 1.0:
                 last_emit = now
                 label = {".txt": "文稿", ".srt": "字幕"}.get(source.suffix.lower(), "成品")
-                detail = f"已复制 {int(copied * 100 / total)}%" if copied < total else ""
-                stderr_progress("copy", 99, f"正在保存{label}", detail=detail)
+                stderr_progress("copy", 99, f"正在保存{label}")
         # Windows 只能在有写权限的句柄上确认写入；先清 Python 缓冲区再刷盘。
-        dst.flush()
-        os.fsync(dst.fileno())
+        try:
+            dst.flush()
+            os.fsync(dst.fileno())
+        except OSError as exc:
+            exc.save_step = "确认临时文件写入磁盘"
+            raise
 
 
 def _land_no_replace(tmp_path: Path, target: Path) -> None:
@@ -4309,7 +4360,7 @@ def _deliver_one(job_dir: Path, run_id: str, source: Path, target: Path, *,
                         source=str(source.absolute()), sha256=digest)
             if not write_json_archive(record, part, chmod=0o600, raise_oserror=True):
                 raise DeliveryError("无法记录本轮成品临时文件")
-            step = "复制并确认写入临时文件"
+            step = "复制到成品目录"
             _copy_with_progress(source, dst)
         step = "核对临时文件"
         copied = direct_path_stat(tmp_path)
@@ -4344,7 +4395,7 @@ def _deliver_one(job_dir: Path, run_id: str, source: Path, target: Path, *,
         raise
     except (OSError, ValueError) as exc:
         error = DeliveryError("交付失败")
-        error.save_step = step
+        error.save_step = getattr(exc, "save_step", step)
         raise error from exc
     finally:
         # 正常路径只复核刚刚校验过的身份和修改时间，不重读整份视频。
@@ -4406,6 +4457,7 @@ def _cleanup_after_delivery(job_dir: Path) -> None:
         _log.warning("清理 audio.wav 失败: %s", exc)
 
 
+@measure("task.save")
 def _deliver_outputs(job_dir, config: dict, run_id: str, *,
                      srt_path, video_path, output_mode: str, txt_path=None,
                      on_delivered) -> bool:
@@ -4427,23 +4479,23 @@ def _deliver_outputs(job_dir, config: dict, run_id: str, *,
         return False
 
     folder = plan[0][1].parent
-    if folder.name == "成品":
-        from backend.runtime_paths import output_directory
-        if folder == output_directory():
-            from backend.output_artifacts import ensure_output_folder
-            try:
-                ensure_output_folder(folder)
-            except (OSError, ValueError, RuntimeError) as exc:
-                raise DeliveryError("无法准备默认成品文件夹") from exc
     try:
+        if folder.name == "成品":
+            from backend.runtime_paths import output_directory
+            if folder == output_directory():
+                from backend.output_artifacts import ensure_output_folder
+                ensure_output_folder(folder)
         _ensure_save_dir(folder)
-    except OSError as exc:
-        raise DeliveryError("无法准备成品文件夹") from exc
+    except (OSError, RuntimeError, ValueError) as exc:
+        error = DeliveryError("无法准备成品文件夹")
+        error.save_step = "准备成品文件夹"
+        raise error from exc
 
     from backend.output_artifacts import (
         default_output_claim, record_default_output, record_output_folder, verified_output_file,
     )
-    reuse_numbered = bool(config.get("_export_only") and config.get("_resume_export_delivery") is True)
+    reuse_numbered = bool((config.get("_export_only") or config.get("_require_transcript"))
+                          and config.get("_resume_export_delivery") is True)
     previous = config.get("_resume_delivered_files") or {} if reuse_numbered else {}
     pending_owner = None
     if previous:
@@ -4492,6 +4544,8 @@ def _deliver_outputs(job_dir, config: dict, run_id: str, *,
         if not _still_current_run(job_dir, run_id):
             return False
         step = "更新项目档"
+        if config.get("source_language") is not None:
+            stderr_progress("copy", 99, "正在保存任务记录")
         if on_delivered() is False:
             return False
     except Exception as exc:
@@ -4574,9 +4628,8 @@ def _legacy_export_material(job_dir, meta):
         recorded_hash = get_file_hash(source)
 
     def identity(cfg):
-        return {key: cfg.get(key) for key in (
-            "model", "contextAware", "subtitles", "style", "transcriptionTier", "burn", "outputMode"
-        )}
+        return (cfg.get("source_language") or "auto", *(cfg.get(key) for key in (
+            "model", "contextAware", "subtitles", "style", "transcriptionTier", "burn", "outputMode")))
 
     matches = []
     root = Path(job_dir) / "cache"
@@ -4707,7 +4760,8 @@ def _remember_export_material(job_dir, run_id, source_hash, segments, *,
     export_id = run_id if _re.fullmatch(r"[0-9a-f]{32}", run_id or "") else uuid.uuid4().hex
     frozen = copy.deepcopy(segments)
     frozen_splits = copy.deepcopy(sub_splits or {})
-    convert_segments(frozen, frozen_splits, target="zh-hans")
+    if output_mode != "txt":
+        convert_segments(frozen, frozen_splits, target="zh-hans")
     try:
         task_meta = json.loads((Path(job_dir) / "meta.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -4719,7 +4773,10 @@ def _remember_export_material(job_dir, run_id, source_hash, segments, *,
         "layout_notice": False, "sub_splits": list(frozen_splits.items()),
         "sound_conflicts": list(sound_conflicts or ()),
         "origin_run_id": run_id, "task_identity": task_meta.get("file_hash"),
+        "source_language": (task_meta.get("config") or {}).get("source_language") or "auto",
     }
+    if output_mode == "txt" and all(seg.zh == seg.text for seg in segments):
+        payload["txt_content"] = "source"
     from backend.job_state import translation_summary_snapshot
     summary = translation_summary_snapshot(translation_summary)
     if summary is not None:
@@ -4744,8 +4801,9 @@ def _remember_export_material(job_dir, run_id, source_hash, segments, *,
         ensure_no_symlink(source, target)
         if not is_valid_document_file(source, job_dir, doc_mode) or not _still_current_run(job_dir, run_id):
             raise FinalExportError("无法确认本轮字幕文件。")
-        with runtime_paths.task_output(target) as new_document:
-            shutil.copyfile(source, new_document)
+        if source != target:
+            with runtime_paths.task_output(target) as new_document:
+                shutil.copyfile(source, new_document)
         digest = _sha256_of(source)
         if digest != _sha256_of(target):
             raise FinalExportError("本轮字幕副本核对不一致。")
@@ -4767,6 +4825,8 @@ def _run_pure_export(job_dir, config, run_id):
     mode = document_format(output_mode)
     name_key, hash_key = f"{mode}_name", f"{mode}_sha256"
     payload = _load_export_record(job_dir, export_id, output_mode)
+    if mode == "txt" and payload and not source_txt_record(payload, meta):
+        raise FinalExportError("旧译稿不能用作原语言文稿。")
     if config.get("_require_final_export") and (
             not payload or not payload.get(hash_key)
             or ("rows" in payload and not valid_export_rows(payload["rows"]))
@@ -4786,6 +4846,8 @@ def _run_pure_export(job_dir, config, run_id):
     previous_id = config.get("_previous_export_id")
     if payload is None and previous_id:
         previous = _load_export_record(job_dir, previous_id, mode)
+        if mode == "txt" and previous and not source_txt_record(previous, meta):
+            raise FinalExportError("旧译稿不能用作原语言文稿。")
         prior_task = previous.get("task_identity") if previous else None
         if previous is not None and (prior_task == meta.get("file_hash") if prior_task else
                                      previous.get("source_sha256") == meta.get("file_hash")):
@@ -4808,6 +4870,8 @@ def _run_pure_export(job_dir, config, run_id):
                 record_managed_file(target, digest=expected)
             _save_export_record(job_dir, run_id, export_id, payload)
     if payload is None:
+        if mode == "txt":
+            raise FinalExportError("缺少可确认的原语言定稿，请从听写记录继续整理。")
         source_hash, cache, segments = _legacy_export_material(job_dir, meta)
         reconstructed = _legacy_export_groups(cache, source_hash, segments) if mode == "srt" else None
         if reconstructed is not None:
@@ -4945,7 +5009,9 @@ def _run_pure_export(job_dir, config, run_id):
     result_document = {f"result_{mode}": str(document_path)}
 
     def save_completion(partial=None):
-        _save_completion_checkpoint(ck, meta=checkpoint_meta, run_id=run_id,
+        _save_completion_checkpoint(ck, run_id=run_id,
+                meta={**checkpoint_meta, "project_run_id": run_id if segments is not None else payload.get("origin_run_id"),
+                      "project_source_sha256": source_hash},
                 **result_document, result_video=result_video, output_mode=output_mode,
                 export_layout_notice=bool(payload.get("layout_notice")),
                 **({"partial_result": partial} if partial else {}),
@@ -5111,7 +5177,8 @@ def main():
     # V3.09: 老配置/旧 localStorage 残留的已删型号兜底为 large-v2，并回写以便后续校验通过。
     model = coerce_model(config.get("model", DEFAULT_MODEL))
     config["model"] = model
-    api_keys = _api_keys_for_run(config)
+    api_keys = ([] if config.get("outputMode") == "txt" or is_chinese_language(config.get("source_language"))
+                else _api_keys_for_run(config))
     context_aware = True
     style = config.get("style", None)
     transcription_tier = config.get("transcriptionTier", "standard")
@@ -5153,6 +5220,12 @@ def main():
     snapshot_path = cache / ".snapshot.json"
     srt_path = str(job_dir / f"{_video_stem}.srt")
     txt_path = str(job_dir / f"{_video_stem}.txt")
+    if config.get("outputMode") == "txt" and os.path.lexists(txt_path):
+        # 旧任务内也可能有一份译稿或用户文件。当前轮次另存，交付时保留原文件名。
+        doc_id = run_id if _re.fullmatch(r"[0-9a-f]{32}", run_id) else uuid.uuid4().hex
+        if os.path.lexists(job_dir / ".exports" / doc_id / Path(txt_path).name):
+            doc_id = uuid.uuid4().hex
+        txt_path = str(_final_export_dir(job_dir, doc_id, create=True) / Path(txt_path).name)
     ass_path = str(cache / f"{_video_stem}.ass")
     video_out = str(job_dir / f"{_video_stem}_zh.mp4")
     video_out_mux = str(job_dir / f"{_video_stem}_zh_sub{_video_suffix}")
@@ -5189,6 +5262,9 @@ def main():
     ready_export_id = None
     settled_retry_counts = {}
     sound_reference_summary = None
+    result_document = {}
+    result_video = None
+    output_mode = config.get("outputMode")
     # 和上面两个一样，必须在 try 之前就有值：异常出口会读它，
     # 而它原本要到转录成功那一步才赋值。早期异常（下载失败、音频提取失败、
     # 模型加载失败）会让 except 里的引用 UnboundLocalError，
@@ -5217,7 +5293,8 @@ def main():
         stage = _invalidate_stale_caches(stage, old_config, config,
                                          SETTING_STAGE, STAGE_ORDER, STAGE_CACHE, ck)
 
-        stderr_progress("start", 0, "正在准备…", actual_output_mode=output_mode)
+        stderr_progress("start", 0, "正在准备…", actual_output_mode=output_mode,
+                        audio_only=config.get("audio_only"))
 
         # ── Step 1: Extract Audio (0-5%) ──
         video_width, video_height, source_audio_state = _step_extract_audio(stage, video_path, audio_path, config, ck)
@@ -5234,10 +5311,11 @@ def main():
             config,
             ck,
         )
-        decision = transcription.receipt.language_decision
-        if decision is None or not decision.locked:
-            raise SentenceGroupingError("转录收据缺少已锁定的语言决定，无法断句")
-        language = decision.language
+        with measure("task.read_language_decision"):
+            decision = transcription.receipt.language_decision
+            if decision is None or not decision.locked:
+                raise SentenceGroupingError("转录收据缺少已锁定的语言决定，无法断句")
+            language = decision.language
         config["recognized_language"] = language  # 供中断恢复判断是否需要译文缓存
         chinese_direct = is_chinese_language(language)
         if chinese_direct and (burn_flag or mux_flag) and (
@@ -5247,15 +5325,7 @@ def main():
             # 旧任务可能留下用译文合成的视频。先清本次要合成的任务内副本，
             # 再写直出断点，避免中断后复用旧画面或旧字幕轨。
             _discard_job_output(video_out if burn_flag else video_out_mux, config)
-        cache_only = False
-        if not chinese_direct and not config.get("_accept_partial"):
-            from backend.translation.orchestrator import _build_llm_backends
-            cache_only = not api_keys or not _build_llm_backends(api_keys)
-            if cache_only:
-                api_keys = []
-                if not translated_path.exists() and not snapshot_path.exists():
-                    ck.save("transcribe", meta=_checkpoint_meta(config))
-                    raise PaidAIUnavailable("no_key", _FOREIGN_NO_KEY_MESSAGE)
+        source_only = chinese_direct or output_mode == "txt"
 
         current_step = "subtitle_check"
         stderr_progress("transcribe", 33, "正在检查文稿" if output_mode == "txt" else "正在校准人声时间",
@@ -5301,9 +5371,9 @@ def main():
         # 后面的 Refiner 和翻译只能看到完整组；显示排版仍在翻译之后。
         # D-1 C12：用户在门口选了「继续（只用 AI 翻译）」→ 断句走规则、不润色；
         # 这个选择只记在任务设置一处，每轮从设置现算。
-        translate_only = not chinese_direct and bool(api_keys) and bool(config.get("aiTranslateOnly"))
-        if chinese_direct:
-            segments = _chinese_source_segments(transcription, checked.words)
+        translate_only = not source_only and bool(config.get("aiTranslateOnly"))
+        if source_only:
+            segments = _original_source_segments(transcription, checked.words)
             boundary_fallback_reason = None
         else:
             segments, boundary_fallback_reason = _prepare_sentence_groups(
@@ -5348,7 +5418,7 @@ def main():
         # 成功的句子的译文会当场作废），但**照样要读**：成品在就得装载，
         # 否则重试用的是未润色原文，和上一轮的译文对不上。
         # ── Step 3: Translate (35-80%) ──
-        if chinese_direct:
+        if source_only:
             for seg in segments:
                 seg.zh = seg.text
             failed, sub_splits, failure_by_index, ai_unused = [], {}, {}, []
@@ -5361,6 +5431,13 @@ def main():
             )
             _merge_groups_after_refiner(segments, language=language)
             current_step = "translate"
+            api_keys = _translation_keys_now(config)
+            from backend.translation.orchestrator import _build_llm_backends
+            cache_only = not config.get("_accept_partial") and (not api_keys or not _build_llm_backends(api_keys))
+            if cache_only:
+                api_keys = []
+                if not translated_path.exists() and not snapshot_path.exists():
+                    raise PaidAIUnavailable("no_key", _FOREIGN_NO_KEY_MESSAGE)
             translation_result = _step_translate(
                 stage, segments, translated_path,
                 api_keys, context_aware, config, job_dir, len(segments), ck,
@@ -5431,10 +5508,15 @@ def main():
             stderr_progress("subtitle", 80, "正在生成字幕文件…", retry_status="post_processing")
         txt_output = {"txt_path": txt_path} if output_mode == "txt" else {}
         result_document = {"result_txt": txt_path} if txt_output else {"result_srt": srt_path}
-        subtitle_report = _step_subtitle(
-            segments, None if chinese_direct else api_keys, sub_splits, srt_path, ass_path,
-            burn_flag, subtitles, style, video_width, video_height,
-            language, map_record, **txt_output)
+        try:
+            subtitle_report = _step_subtitle(
+                segments, None if source_only else api_keys, sub_splits, srt_path, ass_path,
+                burn_flag, subtitles, style, video_width, video_height,
+                language, map_record, **txt_output)
+        except (OSError, UnsafeCachePath) as exc:
+            error = DeliveryError("未能写入本轮定稿")
+            error.save_step = "写入文稿定稿" if txt_output else "写入字幕定稿"
+            raise error from exc
 
         # ── Step 5: Burn / Mux (90-100%) ──
         current_step = "burn"
@@ -5466,7 +5548,11 @@ def main():
                     video_created=video_created, **txt_output,
                     translation_summary=translation_summary, sound_conflicts=sound_conflicts)
             except (FinalExportError, OSError, TypeError, UnsafeCachePath, ValueError) as exc:
-                _log.warning("run_id=%s 保存定稿记录失败，仍尝试正常交付。%s", run_id, save_error_detail(exc))
+                facts = {"assets": ["generated_document", "transcript"], "recovery_actions": ["continue_delivery"],
+                         "error": "备用定稿未能写完，已生成的内容仍在。正在尝试保存到成品目录。"}
+                debug, human = save_failure_lines(save_failure_fact(job_id, run_id, "记录备用定稿", exc, facts))
+                _log.warning("%s", debug)
+                _user_log.warning("%s", human)
 
         def _announce_completion():
             """货已确认送达、且确认仍是当前轮之后才会被调用。"""
@@ -5499,7 +5585,8 @@ def main():
                 **_retry_terminal_fields(config, int(config.get("_retry_initial_failed_count", 0))),
             }
             _save_completion_checkpoint(
-                ck, meta=_checkpoint_meta(config), run_id=run_id,
+                ck, run_id=run_id, meta={**_checkpoint_meta(config), "project_run_id": run_id,
+                                         "project_source_sha256": input_content_sha256},
                 **result_document, result_video=result_video,
                 # 记**实际**交付方式：音频输入时 output_mode 已被收敛成 "srt"，
                 # 而 config 里仍是用户当初选的 burn。恢复端认这一个。
@@ -5681,7 +5768,7 @@ def _terminal_error_fields(error) -> dict:
 
 
 def stderr_progress(stage: str, percent: int, message: str, detail: str = "", retry_status=None,
-                    *, recognized_language=None, actual_output_mode=None, substage=None):
+                    *, recognized_language=None, actual_output_mode=None, substage=None, audio_only=None):
     """普通进度。和其他汇报一样只走 emit 这一个出口（P514）。"""
     payload = {"stage": stage, "percent": percent, "message": message, "detail": detail}
     if retry_status is not None:
@@ -5690,6 +5777,8 @@ def stderr_progress(stage: str, percent: int, message: str, detail: str = "", re
         payload["recognized_language"] = recognized_language
     if actual_output_mode is not None:
         payload["actual_output_mode"] = actual_output_mode
+    if audio_only is not None:
+        payload["audio_only"] = audio_only
     if substage is not None:
         payload["substage"] = substage
     emit("progress", **payload)

@@ -260,7 +260,7 @@ def _replay_worker_progress(job):
 
 def test_add_key_resume_then_reexport_complete_foreign_cache_without_key(job, monkeypatch):
     job.language, job.speech = "en", "Hello."
-    event = job.run(outputMode="txt")
+    event = job.run(outputMode="srt")
     assert event[1].get("failure_kind") == "no_key"
     cached = (job.cache / "transcript.json").read_bytes()
     translate = Mock(return_value=(["歡迎回來。"], [], None, {}))
@@ -269,13 +269,14 @@ def test_add_key_resume_then_reexport_complete_foreign_cache_without_key(job, mo
     kind, msg = _run_card_action(job, monkeypatch, event, main.resume_job, {"aiTranslateOnly": True})
     assert kind == "done", msg
     assert translate.call_count == 1
-    assert (job.saved / "訪談.txt").read_text(encoding="utf-8").strip() == "欢迎回来。"
+    assert "欢迎回来" in (job.saved / "訪談.srt").read_text(encoding="utf-8")
     monkeypatch.setattr(orchestrator, "translate_with_orchestrator", _forbidden)
+    monkeypatch.setattr("backend.config_manager.load_config", lambda: {"apiKeys": []})
     kind, msg = job.run(apiKeys=[])
     assert kind == "done", msg
     assert len(job.recognitions) == 1
     assert (job.cache / "transcript.json").read_bytes() == cached
-    assert [p.name for p in job.saved.iterdir()] == ["訪談.txt"]
+    assert [p.name for p in job.saved.iterdir()] == ["訪談.srt"]
 
 
 @pytest.mark.parametrize("matching", [True, False])
@@ -287,7 +288,7 @@ def test_foreign_snapshot_must_match_all_current_sentences(job, monkeypatch, mat
         return ["歡迎。"], [], None, {}
 
     monkeypatch.setattr(orchestrator, "translate_with_orchestrator", translate)
-    assert job.run(outputMode="txt", apiKeys=OFFLINE_API_KEYS, aiTranslateOnly=True)[0] == "done"
+    assert job.run(outputMode="srt", apiKeys=OFFLINE_API_KEYS, aiTranslateOnly=True)[0] == "done"
     (job.cache / "translated.json").unlink()
     if not matching:
         path = job.cache / ".snapshot.json"
@@ -298,25 +299,19 @@ def test_foreign_snapshot_must_match_all_current_sentences(job, monkeypatch, mat
     kind, msg = job.run(apiKeys=[])
     if matching:
         assert kind == "done", msg
-        assert Path(msg["result_txt"]).read_text().strip() == "欢迎。"
+        assert "欢迎" in Path(msg["result_srt"]).read_text()
     else:
         assert kind == "error" and msg["failure_kind"] == "no_key"
     assert len(job.recognitions) == 1
 
 
-def test_foreign_partial_txt_exports_original_only_after_accept(job, monkeypatch):
+def test_foreign_txt_exports_original_immediately_even_for_an_old_partial_retry(job, monkeypatch):
     job.language, job.speech = "en", "Hello."
-    monkeypatch.setattr(orchestrator, "translate_with_orchestrator",
-                        Mock(return_value=(["[翻译失败]"], [0], None, {}, {0: "timeout"})))
-    event = job.run(outputMode="txt", apiKeys=OFFLINE_API_KEYS, aiTranslateOnly=True)
-    assert event[0] == "partial" and not event[1]["output_ready"] and not job.saved.exists()
-    (job.folder / "訪談.mp4").unlink()
-    monkeypatch.setattr(worker, "transcribe_v2", _forbidden)
     monkeypatch.setattr(orchestrator, "translate_with_orchestrator", _forbidden)
-    kind, msg = _run_card_action(job, monkeypatch, event, main.partial_action, {"action": "accept"})
-    assert kind == "partial" and msg["output_ready"] and msg["result_txt"].endswith(".txt")
+    kind, msg = job.run(outputMode="txt", apiKeys=OFFLINE_API_KEYS, _partial_retry=True)
+    assert kind == "done" and msg["output_ready"] and msg["result_txt"].endswith(".txt")
     assert [p.name for p in job.saved.iterdir()] == ["訪談.txt"]
-    assert (job.saved / "訪談.txt").read_text().strip() == "【未翻译】Hello."
+    assert (job.saved / "訪談.txt").read_text().strip() == "Hello."
 
 
 def test_txt_completion_survives_lost_event_and_reveal_uses_only_its_folder(job, monkeypatch):
