@@ -75,24 +75,77 @@ def _create_private_data(home, env):
         pass
     else:
         raise RuntimeError("验包前已存在资料目录")
-    script = """
-$ErrorActionPreference='Stop'
-$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$acl=New-Object System.Security.AccessControl.DirectorySecurity
-$acl.SetSecurityDescriptorSddlForm(('O:{0}D:P(A;OICI;FA;;;{0})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)' -f $sid))
-[void][IO.Directory]::CreateDirectory($env:TINGMO_SETUP_DATA,$acl)
-"""
-    shell = Path(env["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    result = subprocess.run(
-        [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
-        cwd=home, env=dict(env, TINGMO_SETUP_DATA=str(data)), capture_output=True, timeout=30,
-        **subprocess_no_window_kwargs(),
-    )
-    if result.returncode:
-        raise RuntimeError(f"验包创建私有资料目录失败（退出码 {result.returncode}）")
+    _create_windows_private_test_directory(data)
     runtime_paths.direct_path_stat(data)
     if not data.is_dir() or not runtime_paths.windows_path_is_private(data):
         raise RuntimeError("无法确认验包资料目录仅供当前账户使用")
+
+
+def _create_windows_private_test_directory(data):
+    """用安装器的安全描述符原子创建新测试目录，不启动外部 PowerShell。"""
+    import ctypes
+    from ctypes import wintypes
+
+    security, kernel = runtime_paths._windows_security_api()
+    pointer = ctypes.c_void_p
+
+    class SecurityAttributes(ctypes.Structure):
+        _fields_ = [("length", wintypes.DWORD), ("descriptor", pointer),
+                    ("inherit_handle", wintypes.BOOL)]
+
+    convert = security.ConvertStringSecurityDescriptorToSecurityDescriptorW
+    convert.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(pointer),
+                        ctypes.POINTER(wintypes.DWORD)]
+    convert.restype = wintypes.BOOL
+    create = kernel.CreateDirectoryW
+    create.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(SecurityAttributes)]
+    create.restype = wintypes.BOOL
+
+    account = runtime_paths._windows_account_sid()
+    sddl = f"O:{account}D:P(A;OICI;FA;;;{account})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+    descriptor = pointer()
+    if not convert(sddl, 1, ctypes.byref(descriptor), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        attributes = SecurityAttributes(ctypes.sizeof(SecurityAttributes), descriptor, False)
+        if not create(str(data), ctypes.byref(attributes)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.LocalFree(descriptor)
+
+
+def _use_current_user_as_windows_smoke_owner():
+    """让隔离验包模拟按用户安装：只调整本测试进程及其子进程的新建对象归属。"""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    security, kernel = runtime_paths._windows_security_api()
+    pointer = ctypes.c_void_p
+    security.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(pointer)]
+    security.ConvertStringSidToSidW.restype = wintypes.BOOL
+    security.SetTokenInformation.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, pointer, wintypes.DWORD,
+    ]
+    security.SetTokenInformation.restype = wintypes.BOOL
+
+    token, sid = pointer(), pointer()
+    token_adjust_default = 0x0080
+    token_owner = 4
+    if not security.OpenProcessToken(kernel.GetCurrentProcess(), token_adjust_default, ctypes.byref(token)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if not security.ConvertStringSidToSidW(runtime_paths._windows_account_sid(), ctypes.byref(sid)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            # TOKEN_OWNER 只有一个 SID 指针。不给进程添加任何权限，也不修改现有 ACL。
+            if not security.SetTokenInformation(token, token_owner, ctypes.byref(sid), ctypes.sizeof(sid)):
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            kernel.LocalFree(sid)
+    finally:
+        kernel.CloseHandle(token)
 
 
 def _start_isolated_popen(command, **kwargs):
@@ -262,8 +315,12 @@ def _run_document_worker(backend, env, job, meta, config):
     events = [json.loads(line) for line in stdout.splitlines() if line.lstrip().startswith(b"{")]
     terminal = [e for e in events if e.get("type") in {"done", "error", "partial"}]
     if child.returncode or len(terminal) != 1 or terminal[0] is not events[-1]:
+        # 只使用此轮隔离验包的合成输入，记录去除密钥后的末尾诊断。
+        from backend.key_manager import scrub_logs
+        detail = scrub_logs(stderr.decode("utf-8", errors="replace").strip())[-3500:]
         raise RuntimeError(f"包内文稿检查未正常结束，退出码 {child.returncode}，"
-                           f"错误输出共 {len(stderr)} 字节")
+                           f"错误输出共 {len(stderr)} 字节；{_document_event_summary(events)}"
+                           f"\n{detail}")
     if any(e.get("percent") == 100
            or (e.get("stage") == "copy" and e.get("detail") == "100%") for e in events):
         raise RuntimeError("包内程序在任务确认完成前报告了 100%")
@@ -275,6 +332,14 @@ def _run_document_worker(backend, env, job, meta, config):
     return terminal[0]
 
 
+def _document_event_summary(events):
+    from backend.key_manager import scrub_logs
+
+    fields = ("type", "stage", "failure_kind", "message")
+    recent = [{key: item[key] for key in fields if key in item} for item in events[-3:]]
+    return scrub_logs(json.dumps(recent, ensure_ascii=False))[-1200:]
+
+
 def _check_document_records(home, job, meta, result, target, draft):
     if (result.get("type") != "done" or result.get("delivery_status") != "delivered"
             or result.get("export_id") != draft.parent.name
@@ -282,15 +347,27 @@ def _check_document_records(home, job, meta, result, target, draft):
         raise RuntimeError(f"包内文稿交付未成功，{result.get('failure_kind')}")
     if target.read_bytes() != draft.read_bytes() or list(target.parent.glob("*.part")):
         raise RuntimeError("包内文稿交付内容不符或临时文件未清理")
-    info = target.stat()
+    info = target.lstat()
     receipt = json.loads((job / "delivered-output.json").read_text(encoding="utf-8"))
     expected = dict(path=str(target), device=info.st_dev, file_id=info.st_ino, size=info.st_size,
                     mtime_ns=info.st_mtime_ns, sha256=hashlib.sha256(draft.read_bytes()).hexdigest())
     item = receipt["files"]["txt"]
-    if (receipt["job_id"] != job.name or receipt["run_id"] != meta["run_id"]
-            or receipt["output_mode"] != "txt" or Path(receipt["folder"]) != target.parent
-            or item["created"] is not True or any(item[k] != v for k, v in expected.items())):
-        raise RuntimeError("包内文稿逐文件凭据与真实落地文件不符")
+    fields = {
+        "job_id": (receipt.get("job_id"), job.name),
+        "run_id": (receipt.get("run_id"), meta["run_id"]),
+        "output_mode": (receipt.get("output_mode"), "txt"),
+        "folder": (Path(receipt["folder"]), target.parent),
+        **{key: (item.get(key), value) for key, value in expected.items()},
+    }
+    differences = [f"{key}: 实际 {actual!s}, 期望 {want!s}"
+                   for key, (actual, want) in fields.items() if actual != want]
+    if item.get("created") is not True:
+        differences.append(f"created: 实际 {item.get('created')!r}, 期望 True")
+    if runtime_paths.is_link_or_reparse_point(info) or info.st_nlink != 1:
+        differences.append("交付文件包含链接或不是独占文件")
+    if differences:
+        raise RuntimeError(f"包内文稿逐文件凭据与真实落地文件不符（{meta['run_kind']}）："
+                           + "\n" + "\n".join(differences))
     cache = job / "cache" / meta["file_hash"][:12]
     checkpoint = json.loads((cache / "checkpoint.json").read_text(encoding="utf-8"))
     local = draft if meta["run_kind"] == "save" else job / draft.name
@@ -345,6 +422,8 @@ def check_document_delivery(backend, home, env, media):
                     status="running", config=config, file_hash=digest, source_path=str(source))
         result = _run_document_worker(backend, env, job, meta, config)
         draft = job / ".exports" / first_run / existing.name
+        if not draft.is_file():
+            raise RuntimeError("包内文稿检查未生成定稿：" + _document_event_summary([result]))
         if (draft.read_text(encoding="utf-8") != _DOCUMENT_TEXT + "\n"
                 or draft.read_bytes() != (job / existing.name).read_bytes()):
             raise RuntimeError("包内首次处理未生成可验证的文稿定稿")
@@ -517,22 +596,28 @@ def main():
         except OSError as exc:
             raise SystemExit(f"无法监听测试端口 127.0.0.1:{args.port}（{exc}）") from exc
     with tempfile.TemporaryDirectory(prefix="tingmo-smoke-") as tmp:
-        env = isolated_env(resources, Path(tmp), args.port)
+        # Windows TEMP 可以使用 8.3 短目录名；用户选取的交付目录会被解析为实际路径。
+        # 从起点固定同一个绝对路径，仍对文件、目录和逐字段凭据做严格核对。
+        home = Path(tmp).resolve(strict=True)
+        env = isolated_env(resources, home, args.port)
         if os.name == "nt":
-            install = Path(tmp) / "听墨 测试安装" / "App"
+            install = home / "听墨 测试安装" / "App"
             install.mkdir(parents=True)
             env["VSUB_INSTALL_DIR"] = str(install)
             check_uninstall_inventory(backend, install, env)
-            _create_private_data(Path(tmp), env)
-        worker = subprocess.run([backend, "--worker"], cwd=tmp, env=env, capture_output=True, timeout=120)
+            _create_private_data(home, env)
+            # 在启动任何包内进程之前模拟普通用户拥有新资料，避免早期预检
+            # 留下管理员组拥有的目录，干扰后面的完整文稿测试。
+            _use_current_user_as_windows_smoke_owner()
+        worker = subprocess.run([backend, "--worker"], cwd=home, env=env, capture_output=True, timeout=120)
         if worker.returncode != 1 or b"backend.worker <config.json>" not in worker.stderr:
             raise RuntimeError(f"worker 入口异常 ({worker.returncode}): {worker.stderr.decode(errors='replace')}")
-        media = check_sound_map(backend, resources, Path(tmp), env)
+        media = check_sound_map(backend, resources, home, env)
         if os.name == "nt":
-            check_document_delivery(backend, Path(tmp), env, media)
+            check_document_delivery(backend, home, env, media)
         with _start_isolated_popen(
             [backend, "--host", "127.0.0.1", "--port", str(args.port), "--no-reload"],
-            cwd=tmp, env=env, stdin=subprocess.DEVNULL,
+            cwd=home, env=env, stdin=subprocess.DEVNULL,
         ) as server:
             try:
                 check_server(server, args.port, resources, require_mlx=require_mlx)

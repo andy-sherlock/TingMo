@@ -30,6 +30,11 @@ def _private_access(monkeypatch, data):
 def test_windows_bundle_invokes_real_delivery_before_server(tmp_path, monkeypatch):
     resources = tmp_path / "资源"
     resources.mkdir()
+    home = tmp_path / "真实临时目录"
+    home.mkdir()
+    alias = tmp_path / "短路径"
+    alias.symlink_to(home, target_is_directory=True)
+    monkeypatch.setattr(smoke.tempfile, "TemporaryDirectory", lambda **_: nullcontext(str(alias)))
     monkeypatch.setattr(sys, "argv", ["check_bundled_backend.py", str(resources)])
     monkeypatch.setattr(smoke, "os", SimpleNamespace(name="nt", environ={"SystemRoot": "C:\\Windows"},
                                                      pathsep=";"))
@@ -37,8 +42,15 @@ def test_windows_bundle_invokes_real_delivery_before_server(tmp_path, monkeypatc
     for name in ("check_windows_cuda_files", "prepare_mlx_check"):
         monkeypatch.setattr(smoke, name, Mock())
     media = tmp_path / "合成音.m4a"
-    monkeypatch.setattr(smoke, "check_sound_map", Mock(return_value=media))
     calls = []
+
+    def sound(*_args):
+        assert calls == ["inventory", "private", "owner", "entry"]
+        calls.append("sound")
+        return media
+
+    monkeypatch.setattr(smoke, "check_sound_map", sound)
+    monkeypatch.setattr(smoke, "_use_current_user_as_windows_smoke_owner", lambda: calls.append("owner"))
 
     def inventory(backend, install, env):
         data = install.parent / "Data"
@@ -46,17 +58,16 @@ def test_windows_bundle_invokes_real_delivery_before_server(tmp_path, monkeypatc
         _private_access(monkeypatch, data)
         calls.append("inventory")
 
+    def create_private(data):
+        assert calls == ["inventory"] and not data.exists()
+        assert data == home / "听墨 测试安装" / "Data"
+        data.mkdir()
+        calls.append("private")
+
+    monkeypatch.setattr(smoke, "_create_windows_private_test_directory", create_private)
+
     def run(command, *, env, **kwargs):
         data = Path(env["VSUB_INSTALL_DIR"]).parent / "Data"
-        if Path(command[0]).name == "powershell.exe":
-            assert calls == ["inventory"] and not data.exists()
-            assert Path(env["TINGMO_SETUP_DATA"]) == data
-            assert "-NoProfile" in command and "-NonInteractive" in command
-            assert str(data) not in command[-1]
-            assert "O:{0}D:P(A;OICI;FA;;;{0})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" in command[-1]
-            data.mkdir()
-            calls.append("private")
-            return SimpleNamespace(returncode=0)
         assert command[1:] == ["--worker"]
         assert data.is_dir()
         calls.append("entry")
@@ -68,6 +79,7 @@ def test_windows_bundle_invokes_real_delivery_before_server(tmp_path, monkeypatc
     def check(backend, home, env, sample):
         assert backend == resources / "backend-dist/tingmo-backend.exe"
         assert home == Path(env["USERPROFILE"]) == Path(env["HOME"])
+        assert home.name == "真实临时目录"
         assert Path(env["VSUB_INSTALL_DIR"]) == home / "听墨 测试安装" / "App"
         assert env["HF_HUB_OFFLINE"] == env["TRANSFORMERS_OFFLINE"] == "1"
         assert sample == media
@@ -78,7 +90,7 @@ def test_windows_bundle_invokes_real_delivery_before_server(tmp_path, monkeypatc
     monkeypatch.setattr(smoke, "_stop_process_tree", Mock())
     monkeypatch.setattr(smoke, "check_server", lambda *a, **kw: calls.append("server"))
     smoke.main()
-    assert calls == ["inventory", "private", "entry", "delivery", "server"]
+    assert calls == ["inventory", "private", "owner", "entry", "sound", "delivery", "server"]
 
 
 @pytest.mark.parametrize("reason", ["existing", "outside", "shared"])
@@ -93,12 +105,11 @@ def test_bundle_private_data_refuses_untrusted_directory(tmp_path, monkeypatch, 
     elif reason == "outside":
         env["VSUB_INSTALL_DIR"] = str(tmp_path.parent / "App")
 
-    def run(*args, **kwargs):
-        assert reason == "shared"
+    def create_private(path):
+        assert reason == "shared" and path == data
         data.mkdir()
-        return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(smoke.subprocess, "run", run)
+    monkeypatch.setattr(smoke, "_create_windows_private_test_directory", create_private)
     monkeypatch.setattr(runtime_paths, "_windows_account_sid", lambda: "S-1-5-21-1")
     monkeypatch.setattr(runtime_paths, "_windows_path_access",
                         lambda _: ("S-1-5-21-1", {"S-1-5-21-1", "S-1-1-0"}))
@@ -122,6 +133,26 @@ def test_bundle_script_generates_and_resumes_from_the_workers_own_final(tmp_path
     data.mkdir()
     env["VSUB_INSTALL_DIR"] = str(app)
     _private_access(monkeypatch, data)
+    # 让模拟权限同样拒绝 Python 3.12 Windows 的 0o700：它用 Owner Rights，
+    # 而非安装器给当前账户的显式规则。项目档和定稿目录也走正式私有目录创建。
+    mkdir = Path.mkdir
+    access = runtime_paths._windows_path_access
+    owner_rights_paths = set()
+
+    def track_mkdir(path, mode=0o777, **kwargs):
+        existed = path.exists()
+        mkdir(path, mode, **kwargs)
+        if not existed and mode == 0o700:
+            owner_rights_paths.add(path)
+
+    def windows_access(path):
+        sid, allowed = access(path)
+        if path in owner_rights_paths:
+            allowed = (allowed - {sid}) | {"S-1-3-4"}
+        return sid, allowed
+
+    monkeypatch.setattr(Path, "mkdir", track_mkdir)
+    monkeypatch.setattr(runtime_paths, "_windows_path_access", windows_access)
     monkeypatch.setattr(runtime_paths, "installed_data_dir", lambda: data)
     original = str(tmp_path / "原始环境")
     monkeypatch.setenv("VSUB_INSTALL_DIR", original)
@@ -235,3 +266,29 @@ def test_bundle_rejects_untrusted_worker_input_before_launch(tmp_path, monkeypat
         assert config.read_bytes() == b"keep"
     elif reason == "shared":
         assert not list(job.iterdir())
+
+
+def test_installed_worker_rejects_untrusted_log_parent_before_creating_task_log(tmp_path, monkeypatch):
+    data = tmp_path / "Data"
+    logs = data / "logs"
+    logs.mkdir(parents=True)
+    original = logs / "keep.txt"
+    original.write_text("keep", encoding="utf-8")
+    _private_access(monkeypatch, data)
+    access = runtime_paths._windows_path_access
+
+    def windows_access(path):
+        owner, allowed = access(path)
+        return (owner, allowed | {"S-1-1-0"}) if path == logs else (owner, allowed)
+
+    monkeypatch.setattr(runtime_paths, "installed_data_dir", lambda: data)
+    monkeypatch.setattr(runtime_paths, "_windows_path_access", windows_access)
+    monkeypatch.setattr(worker, "LOG_DIR", logs)
+    monkeypatch.setattr(worker, "_file_handler_user", None)
+    monkeypatch.setattr(worker, "_file_handler_debug", None)
+
+    with pytest.raises(PermissionError, match="当前 Windows 账户"):
+        worker._setup_file_log("new-task")
+
+    assert list(logs.iterdir()) == [original]
+    assert original.read_text(encoding="utf-8") == "keep"
