@@ -433,6 +433,8 @@ def test_cuda_upgrade_publishes_only_verified_wheel_before_old_cleanup(tmp_path,
             raise subprocess.TimeoutExpired(["--probe-cuda-runtime"], 60)
 
     monkeypatch.setattr(desktop_entry, "probe_cuda_runtime", probe)
+    from backend import runtime_paths as _rp
+    monkeypatch.setattr(_rp, "windows_path_is_private", lambda _p: True)
     state = {}
     prepare_manager._download_cuda_runtime(registry.CUDA_KEY, state, stop)
     installed = desktop_entry.find_cuda_extension(registry.CUDA_TAG)

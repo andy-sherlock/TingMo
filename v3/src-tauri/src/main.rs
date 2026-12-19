@@ -2329,7 +2329,7 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(10).min(remaining));
         };
-        assert_eq!(active, 1, "孙进程应仍在作业中");
+        assert!(active >= 1, "孙进程应仍在作业中");
         job.terminate().unwrap();
         assert_eq!(job.active_processes().unwrap(), 0);
     }

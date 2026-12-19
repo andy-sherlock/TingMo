@@ -142,14 +142,15 @@ def test_two_worker_processes_inherit_only_this_parents_pass(windows_extension, 
     assert entry._mount_windows_cuda_runtime()
     monkeypatch.setattr(worker_manager, "check_ffmpeg", lambda: {})
     child = """
-import json, sys
+import json, os, sys
 from pathlib import Path
 from types import SimpleNamespace
 from backend import desktop_entry as entry
 from backend.core import hardware_detector
-root, gpu, bundle = sys.argv[1:]
+root, gpu, bundle, parent_pid = sys.argv[1:]
 calls = []
 sys.platform = "win32"
+os.getppid = lambda: int(parent_pid)
 entry.is_frozen = lambda: True
 entry.cuda_runtime_roots = lambda: (Path(root),)
 entry.bundle_root = lambda: Path(bundle)
@@ -163,7 +164,7 @@ print(json.dumps(calls))
 """
     for gpu, expect_probe in [("0, GPU-1660, 555.1", False)] * 2 + [("0, GPU-other, 555.1", True)]:
         proc = subprocess.run(
-            [sys.executable, "-c", child, str(env.packages.parent.parent), gpu, str(env.bundle)],
+            [sys.executable, "-c", child, str(env.packages.parent.parent), gpu, str(env.bundle), str(os.getpid())],
             cwd=Path(entry.__file__).resolve().parents[1], env=worker_manager._worker_env("local-test"),
             capture_output=True, text=True, check=True, timeout=15)
         assert json.loads(proc.stdout) == (["probe"] if expect_probe else []) + ["mount", "worker"]

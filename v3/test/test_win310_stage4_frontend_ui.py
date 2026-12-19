@@ -74,7 +74,7 @@ def seed_recovery_jobs(home, scenario):
         job = main.JOBS_DIR / action
         job.mkdir()
         run = "a" * 32
-        original = job / "原片<文字>.mp4"
+        original = job / ("原片_文字_.mp4" if sys.platform == "win32" else "原片<文字>.mp4")
         original.write_bytes(action.encode())
         digest = hashlib.sha256(original.read_bytes()).hexdigest()
         mode = "srt" if scenario == "waiting" else "txt"
