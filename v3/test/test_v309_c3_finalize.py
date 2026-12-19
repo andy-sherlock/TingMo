@@ -600,8 +600,9 @@ class TestC3FinalInformationArchitecture(unittest.TestCase):
         self.assertIn("function envRuntimeBlocked()", self.html)
         runtime_body = self._fn_body("envRuntimeBlocked")
         self.assertIn(
-            "wh.installed_pkg!==false&&wh.model_ready!==false&&wh.runtime_ready===false",
+            "constready=Array.isArray(wh.models)?wh.models.includes(State.settings.model):wh.model_ready;",
             runtime_body)
+        self.assertIn("returnwh.installed_pkg!==false&&ready!==false&&wh.runtime_ready===false;", runtime_body)
 
         click = re.search(
             r"async function startJob\(\)\{(.*?)\n  // ── 本地路径模式",
@@ -622,8 +623,10 @@ class TestC3FinalInformationArchitecture(unittest.TestCase):
     def test_p357_env_needs_prepare_keeps_runtime_out_of_download_path(self):
         """P357: runtime_ready=false 不是下载缺失，不能走 openPrepareModal。"""
         body = self._fn_body("envNeedsPrepare")
+        self.assertIn("constknownModels=Array.isArray(wh.models);", body)
         self.assertIn(
-            "if(wh.installed_pkg===false||wh.model_ready===false)returntrue",
+            "if(wh.installed_pkg===false||(knownModels?!wh.models.includes(State.settings.model):"
+            "wh.model_ready===false))returntrue;",
             body)
         self.assertIn("if(wh.runtime_ready===false)returnfalse", body)
         self.assertNotIn("d.whisper&&d.whisper.installed===false", body)

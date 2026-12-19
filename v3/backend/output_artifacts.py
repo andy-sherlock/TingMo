@@ -639,7 +639,7 @@ def _text_recovery(job_dir, meta, assets, *, partial=False):
                 return "rebuild", "原片和听写文字还在，可以继续整理文稿并生成成品。"
         elif bound_export_record(job_dir, meta) or saved_project_text(job_dir, meta, source_hash=source_hash):
             assets.append("export_record")
-            return "inspect_files", "逐句记录仍在。请先核对已保存的文件和任务日志。"
+            return "inspect_files", "定稿文件缺失或与原记录不一致。逐句记录仍在，请先核对已保存的文件和任务日志。"
     except (OSError, UnsafeCachePath):
         return "inspect_files", "暂时无法读取任务文件。请核对文件权限、占用情况和任务日志。"
     if not source_matches:

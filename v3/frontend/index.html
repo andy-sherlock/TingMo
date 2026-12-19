@@ -3029,8 +3029,8 @@ function lockFilledKeyForm(){
   }
 }
 function lockUI(disableStart=true){
-  if(_editingKeyIdx>=0)cancelEdit();
-  lockFilledKeyForm();
+  if(typeof _editingKeyIdx!=='undefined'&&_editingKeyIdx>=0)cancelEdit();
+  if(typeof lockFilledKeyForm==='function')lockFilledKeyForm();
   const drawer=$('settingsDrawer');
   for(const section of drawer.querySelectorAll('.acc-item:not([data-acc="smart-translate"])')){
     section.inert=true;section.classList.add('disabled-ctl');section.classList.remove('open');
@@ -4268,10 +4268,10 @@ async function pollStartup(){
     }
   }finally{
     // 选片和开始无需等待偏好写盘。暂时写不成时，下一次健康检查再补写。
-    if(current()&&healthOK&&startupPhase==='ready'&&State.pendingPreferences){
+    if(current()&&healthOK&&startupPhase==='ready'&&typeof State!=='undefined'&&State.pendingPreferences){
       await flushPreferences().catch(()=>{});
     }
-    if(current()&&startupPhase!=='failed'&&(desktopInvoke||startupPhase!=='ready'||State.pendingPreferences)){
+    if(current()&&startupPhase!=='failed'&&(desktopInvoke||startupPhase!=='ready'||(typeof State!=='undefined'&&State.pendingPreferences))){
       clearTimeout(backendPollTimer);
       backendPollTimer=setTimeout(pollStartup,startupPhase==='ready'||Date.now()>backendDeadline?2000:500);
     }

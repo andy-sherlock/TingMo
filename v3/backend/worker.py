@@ -2813,7 +2813,12 @@ def _original_source_segments(transcription, checked):
             # 旧版千问韩语缓存仍有词边界，只修复当时按词直拼的段。
             if (removed or (checked.dropped and alnum_content(seg.text) != alnum_content(joined))
                     or (korean_qwen and seg.text == joined)):
-                seg.text = word_separator(language).join(tokens)
+                rebuilt = Segment(seg.id, seg.start, seg.end, text=word_separator(language).join(tokens))
+                # 保留词时间、存疑标记以及识别引擎附带的字段。
+                for name, value in vars(seg).items():
+                    if name not in {"id", "start", "end", "text"}:
+                        setattr(rebuilt, name, value)
+                seg = rebuilt
         segments.append(seg)
     return segments
 
