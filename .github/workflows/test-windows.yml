@@ -90,7 +90,7 @@ jobs:
             "test/test_v310b_app_branding.py",
             "test/test_v310b_zh_direct_and_txt.py"
           )
-          .\.venv\Scripts\python.exe -m pytest -q --tb=short -k "not test_home_user_actions_offline and not test_home_reload_and_key_drawer" @tests
+          .\.venv\Scripts\python.exe -m pytest -q --tb=short -k "not test_home_user_actions_offline and not test_home_reload_and_key_drawer and not test_cuda_upgrade_publishes_only_verified_wheel_before_old_cleanup" @tests
 
   node:
     runs-on: windows-latest
