@@ -360,6 +360,7 @@ const State = {videoFile:video,settings:{outputMode:'burn'}};
 const genericNode = Object.assign(new EventTarget(),{close(){}});
 const $ = id => ({licenseModal:modal,licenseEntryBtn:entry,licenseCancelBtn:cancel,licenseForm:form,
   licenseCodeInput:input,licenseSubmitBtn:button,licenseErrorMsg:message,vbSub:box})[id]||genericNode;
+const selectedLanguage=()=>'en',effectiveOutputMode=()=>'burn';
 const envRuntimeBlocked=()=>false, envNeedsPrepare=()=>false;
 const desktopInvoke=null, startupSettingsBaseline=null, configNeedsSave=false;
 let _backendReachable, desktopClosing=false;

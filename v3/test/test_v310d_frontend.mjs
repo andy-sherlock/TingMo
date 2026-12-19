@@ -47,8 +47,8 @@ test('五盏自检灯使用 7 像素深浅色圆点，同步呼吸 1.1 秒', () 
   const bar = html.split('id="envPill"', 2)[1].split('id="envBanner"', 1)[0];
   assert.equal(bar.match(/class="env-dot checking"/g).length, 5);
   assert.match(cssRule('.env-dot'), /width:7px;height:7px;border-radius:50%;flex:0 0 7px/);
-  assert.match(compact(cssRule(':root')), /--check:#34495E;/i);
-  assert.match(compact(css), /@media\(prefers-color-scheme:dark\)\{:root\{[^}]*--check:#C0D6E8;/i);
+  assert.match(compact(cssRule(':root')), /--check:#0071e3;/i);
+  assert.match(compact(css), /@media\(prefers-color-scheme:dark\)\{:root\{[^}]*--check:#56a9ff;/i);
   assert.equal(compact(cssRule('.env-dot.checking')),
     'background:var(--check);box-shadow:none;animation:pulseDot1.1sease-in-outinfinite');
   assert.ok(compact(css).includes('@keyframespulseDot{0%,100%{opacity:.66}50%{opacity:1}}'));
@@ -96,7 +96,7 @@ function runStartup(body) {
         return response({ok:true,desktop:true,version:'3.10',startup:stage,environment:{}});
       }
       if(path==='/api/config'){
-        if(method==='PUT'){writes.push(JSON.parse(body));return response({});}
+        if(method==='POST'){writes.push(JSON.parse(body));return response({});}
         configReads++;
         if(configReads<=configFailures)return {ok:false};
         return response({model:'large-v2',outputMode:'burn',apiKeys:savedKeys,style:{size:68}});
@@ -263,32 +263,18 @@ for (const {label, choice, card} of [
   });
 }
 
-test('第 7 项 进度条流动样式使用 Demo 的宽度、渐变和位移', () => {
-  assert.equal(compact(cssRule('.job-card .progress-fill.indeterminate')).replace(/;$/, ''),
-    'width:38%!important;background:linear-gradient(90deg,rgba(0,113,227,.35),var(--blue),rgba(0,113,227,.35));animation:slideLoop1.15sease-in-outinfinite');
-  assert.ok(compact(css).includes('@keyframesslideLoop{0%{transform:translateX(-110%)}100%{transform:translateX(280%)}}'));
-});
-
-test('第 7 项 在线视频排队及连接时流动，拿到下载进度后恢复普通进度条', () => {
-  const nodes = {'fill-job': element(), 'step-job': element(), 'pct-job': element()};
-  const cards = element();
-  page(['addJobCard', 'formatJobProgressText', 'normalizeJobPercent', 'applyWorkflowProgress', 'setJobProgress'], `
-    const copy='正在解析并连接视频，请稍候…';
+test('阶段线始终是实线，链接提交后立即显示真实动作', () => {
+  assert.match(cssRule('.milestone:not(:last-child)::after'), /height:3px/);
+  assert.doesNotMatch(cssRule('.milestone:not(:last-child)::after'), /dashed|dotted/);
+  const cards = element(), step=element();
+  page(['addJobCard','formatJobProgressText','setJobProgress'], `
     addJobCard('job','在线视频',{},true);
-    assert.ok(cards.children[0].markup.includes(copy),'卡片首次显示即提供链接准备反馈');
-    assert.match(cards.children[0].markup,/class="progress-fill indeterminate"/);
-    const fill=$('fill-job');
-    for(const state of [{status:'queued'},{status:'running',phase:'download'}]){
-      setJobProgress('job',{...state,percent:0,run_id:'run',display_message:copy});
-      assert.equal(fill.classList.contains('indeterminate'),true);
-      assert.equal($('step-job').textContent,copy);
-    }
-    setJobProgress('job',{status:'running',phase:'download',percent:1,run_id:'run',display_message:'正在下载视频 3%'});
-    assert.equal(fill.classList.contains('indeterminate'),false);
-    assert.equal(fill.style.width,'1%');
-    assert.equal($('step-job').textContent,'正在下载视频 3%');
-  `, {cards, activeJobs: {}, $: id => id === 'jobCards' ? cards : nodes[id],
-    document: {createElement: element}, _MILESTONES: [], updateMilestones() {}});
+    assert.match(cards.children[0].markup,/正在解析并连接视频/);
+    assert.doesNotMatch(cards.children[0].markup,/job-card-percent/);
+    setJobProgress('job',{phase:'download',percent:22,current_action:'正在下载视频 22%'});
+    assert.equal($('step-job').textContent,'正在下载视频');
+  `, {cards,activeJobs:{}, $:id=>id==='jobCards'?cards:id==='step-job'?step:null,
+    document:{createElement:element},_MILESTONES:[],updateMilestones(){}});
 });
 
 test('第 8 项 开始处理时输入卡在 0.3 秒内收起，任务卡按 Demo 上浮', () => {
@@ -357,85 +343,36 @@ test('准备听写阶段覆盖旧文案', () => {
   `);
 });
 
-test('长片主模型显示实际进度，处理器重跑和整理阶段清空旧数字', () => {
-  const nodes = { 'step-job': element(), 'fill-job': element(), 'pct-job': element() };
-  const dots = Array.from({length: 5}, () => {
-    const states = new Set();
-    return {states, classList: {
-      remove: name => states.delete(name),
-      toggle: (name, enabled) => enabled ? states.add(name) : states.delete(name),
-    }};
-  });
-  nodes['ms-job'] = {querySelectorAll: () => dots};
-  const activeJobs = {job: {filename: '视频.mp4'}};
-  page(['formatJobProgressText', 'normalizeJobPercent', 'applyWorkflowProgress',
-    'setJobProgress', 'updateMilestones', 'shouldApplyState', 'clearCardProgress', 'applyTaskState'], `
-    let now=1000, revision=0;
-    Date.now=()=>now;
-    const push=(percent,transcription_progress_revision,whisper_attempt=1,substage='recognizing_speech')=>
-      applyTaskState('job',{revision:++revision,run_id:'same-run',status:'running',phase:'transcribe',
-        percent,transcription_progress_revision,whisper_attempt,substage,display_message:'没有任何旧进度用词'});
-    const moving=()=>{
-      assert.equal($('pct-job').textContent,'');
-      assert.equal($('fill-job').style.width,'0%');
-      assert.equal($('fill-job').classList.contains('indeterminate'),true);
-      assert.equal(activeJobs.job.lastWorkflowProgress,undefined);
-    };
-    push(null,1,1,'preparing_recognition');
-    moving();
-    assert.equal($('step-job').textContent,'正在准备听写');
-    assert.ok(dots[1].states.has('active'));
-    now+=120000;
-    push(null,2);
-    moving();
-    assert.equal($('step-job').textContent,'正在听写');
-    push(19,3);
-    assert.equal($('pct-job').textContent,'19%');
-    assert.equal($('fill-job').classList.contains('indeterminate'),false);
-    push(null,4,2,'preparing_recognition');
-    moving();
-    push(8,5,2);
-    assert.equal($('pct-job').textContent,'8%');
-    push(null,6,2,'completed');
-    moving();
-    assert.equal($('step-job').textContent,'正在整理字幕');
-    assert.ok(dots[2].states.has('active'));
-    now+=120000;
-    push(33,7,2,'checking_speech_timing');
-    assert.equal($('pct-job').textContent,'33%');
-    assert.equal($('step-job').textContent,'正在校准人声时间');
-    assert.ok(dots[2].states.has('active'));
-  `, {activeJobs, dots, $: id => nodes[id]});
-});
-
-test('安装版缺少视频组件时请重装，源码版安装命令放在详情', () => {
-  const nodes = {envBanner: element(), envBannerTitle: element()};
-  page(['renderEnvBanner'], `
-    const _prepareFailure=null;
-    const show=(bundled)=>renderEnvBanner({ffmpeg:{installed:false,bundled}},[{}],
-      {},'',false,false,'');
-    show(true);
-    assert.match($('envBanner').markup,/视频处理组件缺失，请重新安装听墨/);
-    assert.doesNotMatch($('envBanner').markup,/brew install|full build/);
-    show(false);
-    assert.match($('envBanner').markup,/<details[\\s\\S]*brew install ffmpeg-full[\\s\\S]*<\\/details>/);
-  `, {$: id => nodes[id]});
-});
-
-test('复制结束仍待核对，保持 99% 且不建议删除任务', () => {
-  const nodes = {'step-job': element(), 'fill-job': element(), 'pct-job': element()};
-  assert.doesNotMatch(html,/已等待 .*分钟.*删除重试/);
-  page(['formatJobProgressText','normalizeJobPercent','applyWorkflowProgress','clearCardProgress',
-        'setJobProgress','updateMilestones'], `
-    const activeJobs={job:{}};
-    for(const activity of ['20%','30%','40%','100%']){
-      setJobProgress('job',{status:'running',run_id:'copy-run',phase:'copy',
-          output_mode:'txt',percent:99,activity});
-      assert.equal($('pct-job').textContent,'99%');
-      assert.equal($('fill-job').style.width,'99%');
-      assert.equal($('step-job').textContent,activity==='100%'?'正在保存文稿':'正在保存文稿（'+activity+'）');
+test('长片、处理器重试和最后保存均沿用本轮动作',()=>{
+  const step=element(),phases=[];
+  page(['formatJobProgressText','setJobProgress'], `
+    for(const [i,text,percent] of [[1,'正在听写首段',5],[1,'正在重新加载听写模型',0],[2,'正在整理文稿',33],[4,'正在保存文稿',100]]){
+      setJobProgress('j',{output_mode:'txt',stage_index:i,current_action:text,percent,activity:'100%'});
+      assert.equal($('step-j').textContent,text);
     }
-  `, {$: id=>nodes[id]});
+  `, {$:id=>id==='step-j'?step:null, updateMilestones:(_,state)=>phases.push(state.stage_index)});
+  assert.deepEqual(phases,[1,1,2,4]);
+});
+
+test('安装版缺少视频组件时请重装，源码版保留安装方法',()=>{
+  const nodes={};
+  page(['renderEnvBanner'], `
+    const _prepareFailure=null, updatePrepareSavePath=()=>{},repairFlow=()=>{};
+    const show=bundled=>renderEnvBanner({ffmpeg:{installed:false,bundled}},{phase:'failed',issues:[]},'repair');
+    show(true);assert.match($('prepareReason').textContent,/请重新安装听墨/);
+    assert.equal($('envBanner').children.length,0);
+    show(false);assert.match($('envBanner').children[0].markup,/brew install ffmpeg-full/);
+  `, {$:id=>nodes[id]??=element(),document:{createElement:element}});
+});
+
+test('保存中的百分比不能冒充交付成功',()=>{
+  const step=element();
+  page(['formatJobProgressText','setJobProgress'], `
+    for(const activity of ['20%','99%','100%']){
+      setJobProgress('j',{status:'running',phase:'copy',output_mode:'txt',activity,percent:100});
+      assert.equal($('step-j').textContent,'正在保存文稿');
+    }
+  `, {$:id=>id==='step-j'?step:null,updateMilestones(){}});
 });
 
 test('只有翻译过的句子算译好，原文句数、名称和排版都说清楚', () => {

@@ -65,6 +65,8 @@ let _configSaveInFlight=false;let _configSavePromise=Promise.resolve(true);
 let settingsLocked=false;
 let desktopClosing=false;
 const lockUI=()=>{};const unlockUI=()=>{};const refreshStartBtn=()=>{};
+const selectedLanguage=()=>State.settings.source_language||'en';
+const effectiveOutputMode=()=>State.settings.outputMode||'burn';
 const envRuntimeBlocked=()=>false;const envNeedsPrepare=()=>false;
 const lpi={value:''};const uri={value:''};const df={style:{}};
 const addJobCard=()=>{};const removeActiveJobId=()=>{};
@@ -261,6 +263,7 @@ function allButtons(el){const out=[];for(const c of el.children){out.push(c);out
         _function_source("formatJobErrorText"),
         _function_source("hasUserAdvice"),
         _function_source("renderErrorActions"),
+        _function_source("renderRecoveryActions"),
         _function_source("resumeInterruptedJob"),
         _function_source("renderCardError"),
         f"renderCardError('J', {json.dumps(msg, ensure_ascii=False)});",

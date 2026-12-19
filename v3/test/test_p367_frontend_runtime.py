@@ -251,7 +251,7 @@ def test_unknown_model_is_normalized_before_slider_render():
     """P363：旧模型 id 进入模型区时，说明、选中项和保存值必须统一。"""
     js = "\n".join([
         """
-function element(){return{innerHTML:'',children:[],textContent:'',className:'',classList:{toggle(){},add(){}},appendChild(x){this.children.push(x)},addEventListener(){}}}
+function element(){return{innerHTML:'',children:[],get textContent(){return this.text||''},set textContent(v){this.text=v;this.children.length=0},className:'',classList:{toggle(){},add(){}},appendChild(x){this.children.push(x)},addEventListener(){}}}
 const els={modelDots:element(),modelHintText:element(),modelCurrent:element()};
 const $=id=>els[id];
 const document={createElement:()=>element()};
@@ -396,7 +396,6 @@ def test_partial_card_and_modal_use_terminal_counts_and_clear_actions():
         "card": ["正文", "重试未翻译的句子", "保留未翻译字幕并生成文件"],
         "modal": ["重试未翻译的句子", "保留未翻译字幕并生成文件"],
         "pct": "",
-        "width": "0%",
         "stop": "关闭卡片",
     }
 
@@ -563,7 +562,6 @@ def test_interrupted_card_has_direct_one_click_resume_button():
     assert _run_node(js) == {
         "step": "任务已中断",
         "pct": "",
-        "width": "0%",
         "buttons": ["从上次保存的进度继续"],
     }
 
@@ -628,7 +626,6 @@ def test_retry_running_card_shows_real_round_counts_without_actions_or_percent()
     assert _run_node(js) == {
         "step": "正在重试未翻译的句子",
         "pct": "",
-        "width": "0%",
         "texts": ["还剩 2 句待处理，已处理的句子中有 1 句没翻译。"],
     }
 
@@ -730,7 +727,7 @@ def test_error_card_log_button_describes_the_real_action():
 def test_render_output_folder_follows_can_show_output_folder():
     """B2：应用内不再有下载入口，只按后端布尔决定「在文件夹中显示」。"""
     js = "\n".join([
-        "function element(){const s=new Set();return{innerHTML:'',children:[],textContent:'',className:'',classList:{add:c=>s.add(c),remove:c=>s.delete(c),contains:c=>s.has(c)},appendChild(x){this.children.push(x);return x}}}",
+        "function element(){const s=new Set();return{innerHTML:'',children:[],get textContent(){return this.text||''},set textContent(v){this.text=v;this.children.length=0},className:'',classList:{add:c=>s.add(c),remove:c=>s.delete(c),contains:c=>s.has(c)},appendChild(x){this.children.push(x);return x}}}",
         "const els={'result-j':element()};const $=id=>els[id];const document={createElement:()=>element()};const revealJobOutput=()=>{};",
         _function_source("renderOutputFolder"),
         "const snap=()=>({show:els['result-j'].classList.contains('show'),labels:els['result-j'].children.map(b=>b.textContent)});",
@@ -757,12 +754,12 @@ def test_structured_error_renders_red_terminal_without_reformatting_message():
         "const activeJobs={};",
         _CARD_PROGRESS,
         _function_source("renderCardError"),
-        "els['pct-j'].textContent='99%';els['fill-j'].style.width='99%';els['fill-j'].classList.add('working');",
+        "milestones.forEach(e=>e.querySelector=()=>({textContent:''}));",
         "renderCardError('j',{stage:'burn',failure_kind:'output_mux_failed',message:'字幕文件已生成，但视频封装失败。',result_srt:'x'});console.log(JSON.stringify({width:els['fill-j'].style.width,color:els['step-j'].style.color,working:els['fill-j'].classList.contains('working'),pct:els['pct-j'].textContent,step:els['step-j'].textContent,terminal:els['card-j'].classList.contains('job-card-error-terminal'),message:els['err-j'].textContent,formatted,states:milestones.map(x=>({done:x.classList.contains('done'),failed:x.classList.contains('failed'),active:x.classList.contains('active')}))}));",
     ])
 
     data = _run_node(js)
-    assert data["width"] == "0%"
+    assert "width" not in data
     assert data["color"] == "var(--red)"
     assert data["working"] is False
     assert data["pct"] == ""

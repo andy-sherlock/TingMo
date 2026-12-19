@@ -241,7 +241,7 @@ const calls=[], healthRequests=[], modals=[], toasts=[], cleared=[];
 const timers=new Map(), nodes={};
 let timerId=0, busy=true, statuses=[], preparing=true, modalOpen=false, configNeedsSave=false;
 let startupSettingsBaseline=null, _prepareBannerActive=false, _prepareFailure=null, _backendReachable=true;
-let modelDownloads={}, latestEnvStatus=null;
+let modelStatusRequest=0,modelDownloads={}, latestEnvStatus=null;
 const env={cuda_component:{available:true,status:'restart_required',ready:true}};
 const $=id=>nodes[id]??={textContent:'',style:{},classList:{add(){}},close(){modalOpen=false},showModal(){modalOpen=true}};
 const sbtn={disabled:false,toggleAttribute(){},setAttribute(){}};
@@ -290,7 +290,8 @@ const fetchWithTimeout=(url,options)=>fetch(url,options);
   backendPollTimer=setTimeout(()=>{});
   const oldTimer=backendPollTimer;
   const oldGeneration=backendPollGeneration;
-  pollPrepareUntilDone(null,'prepare',true);
+  pollPrepareUntilDone('prepare',true);
+  await new Promise(r=>setImmediate(r));
   const tick=[...timers.values()].at(-1);
   await tick();
   assert.equal(calls.length,0);
@@ -327,7 +328,7 @@ const fetchWithTimeout=(url,options)=>fetch(url,options);
 })().catch(error=>{console.error(error);process.exitCode=1});
 """
     source = "\n".join(_function_source(name) for name in (
-        "renderPrepareBanner", "pollPrepareUntilDone", "prepareFailureFromStatus",
+        "renderPrepareBanner", "pollPrepareUntilDone",
     ))
     script = harness + _CHECKING + bridge + startup + source + case
     result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)

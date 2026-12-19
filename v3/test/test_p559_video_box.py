@@ -80,7 +80,7 @@ const activeJobs={J:{filename:'原片'}},$=()=>null,location={protocol:'http:',h
 class WebSocket{}
 const timers=[];const setTimeout=f=>{timers.push(f);return timers.length};const clearTimeout=()=>{};
 const computePollDelay=()=>0,shouldStopPolling=()=>true;
-let release;const fetch=()=>new Promise(r=>{release=r});const readJobResponse=x=>x;
+let release;const fetchWithTimeout=()=>new Promise(r=>{release=r});const readJobResponse=x=>x;
 const applied=[];const applyTaskState=(id,s)=>applied.push(s.run_id);
 """
     script += (

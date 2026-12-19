@@ -250,6 +250,7 @@ def test_start_button_recovers_when_cuda_idle_recheck_blocks_submission(busy_res
     stub = stub.replace("const refreshStartBtn=()=>{};", "")
     _node(stub + r"""
 const assert=require('node:assert/strict');
+State.settings.outputMode='srt';
 let cudaRestartChecking=false,cudaEnabling=false,desktopWrites=0;
 let gateReply,busyReply;
 const startupPhase='ready',modelDownloads={},_prepareBannerActive=false;
@@ -258,10 +259,12 @@ const desktopInvoke=command=>{
   return new Promise(resolve=>{busyReply=resolve});
 };
 const closeGatePanel=()=>{},gateMark=()=>{},_gateMinShown=async()=>{};
+// 暂停本机设置核对，模拟显卡启用与提交交错。
+const startGate=async btn=>{btn.disabled=true;await new Promise(resolve=>{gateReply=resolve});return {}};
 const openGatePanel=(_,actions)=>actions.find(action=>action.text==='继续生成').onclick();
 const testGate=()=>new Promise(resolve=>{gateReply=resolve});
-const syncMainModelSummary=()=>{},syncOutputModeUI=()=>{},effectiveOutputMode=()=> 'srt';
-""" + _functions("refreshStartBtn", "gatePanelFor", "startGate", "startJob",
+const syncMainModelSummary=()=>{},syncOutputModeUI=()=>{},OUTPUT_CHOICES={srt:['SRT','开始导出字幕文件（SRT）']};
+""" + _functions("refreshStartBtn", "gatePanelFor", "startJob",
                   "readDesktopBusy", "restartCudaIfIdle") + r"""
 (async()=>{
   const draft='https://example.test/video';
@@ -278,7 +281,7 @@ const syncMainModelSummary=()=>{},syncOutputModeUI=()=>{},effectiveOutputMode=()
   assert.equal(await rechecking,false);
   assert.equal(State.sourceUrl,draft);
   assert.equal(sbtn.disabled,false,'复查结束后同一份草稿仍可开始');
-  assert.equal(sbtn.textContent,'开始生成字幕');
+  assert.equal(sbtn.textContent,'开始导出字幕文件（SRT）');
   const again=startJob();
   gateReply({kind:'no_key'});
   await again;
@@ -312,7 +315,7 @@ assert.deepEqual(_envComponents({ffmpeg:{installed:true}}).map(item=>item.name),
     assert "name:'显卡组件'" in _functions('renderEnv')
 
 
-def test_checking_light_pulses_gray_without_a_halo():
+def test_checking_light_pulses_blue_without_a_halo():
     checking = re.search(r'\.env-dot\.checking\s*\{([^}]+)\}', HTML)[1]
     assert re.search(r'background:\s*var\(--check\)', checking)
     assert re.search(r'box-shadow:\s*none\b', checking)
@@ -336,7 +339,7 @@ uri.value=draft;
 const State={settings:{},sourceUrl:draft},activeJobs={old:{filename:'中断影片.mp4'}},requests=[];
 let settingsLocked=false;
 const fetch=async(url,opts)=>{requests.push([url,opts.method]);return{ok:true,json:async()=>({ok:true,status:'running'})}};
-const startGate=async()=>({}),saveActiveJobs=()=>{},connectCard=()=>{};
+const closeHomeMenu=()=>{},startGate=async()=>({}),saveActiveJobs=()=>{},connectCard=()=>{};
 const showToast=message=>assert.fail(message);
 """ + _functions('clearCardProgress', 'updateMilestones', 'renderInterruptedCard', 'resumeInterruptedJob', 'setScene', 'showVideoBox', 'lockUI') + r"""
 (async()=>{
@@ -371,7 +374,7 @@ const document={createElement:()=>card},$=()=>({appendChild(){}});
 addJobCard('running','测试影片.mp4');
 assert.equal(title.textContent,'测试影片.mp4');
 assert.equal(card.innerHTML.includes(removed),false,`任务卡仍含 ${removed}`);
-assert.deepEqual(Array.from(card.innerHTML.matchAll(/<button[^>]*>(.*?)<\/button>/g),m=>m[1]),['删除任务']);
+assert.deepEqual(Array.from(card.innerHTML.matchAll(/<button[^>]*>(.*?)<\/button>/g),m=>m[1]),['删除任务','立即填写']);
 """)
 
 
@@ -647,9 +650,10 @@ fetch=async (url,opts={})=>{
 
 
 def test_output_folder_picker_only_promises_reuse_for_folders_created_by_tingmo():
-    body = _functions("chooseDataDirectory")
-    assert "此前由听墨创建的成品文件夹可以继续使用" in body
-    assert "已有听墨成品文件夹时会直接使用" not in body
+    body = _functions("chooseOutputPath", "validateOutputPath")
+    assert "desktop_pick_video" in body and "folder:true" in body
+    assert "/api/data-directory/output" in body and "result.savePath" in body
+    assert "setInfoModal" not in body
 
 
 def test_slow_processing_keeps_the_card_without_suggesting_deletion():

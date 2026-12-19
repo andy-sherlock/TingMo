@@ -68,6 +68,8 @@ const terminalJobReason=message=>String(message||'').includes('中断')?'interru
 const isOriginalModelReady=()=>true;
 const VIDEO_EXTS=['mp4'],AUDIO_EXTS=['mp3'],SUBTITLE_EXTS=['srt'];
 const mergeableJobSettings=config=>config;const syncUI=()=>{};
+const selectedLanguage=()=>State.settings.source_language||'en',effectiveOutputMode=()=>State.settings.outputMode||'burn';
+const renderOutputFolder=()=>{};
 const envRuntimeBlocked=()=>false;const envNeedsPrepare=()=>false;
 const taskStateView=(state,details)=>({...state,...details});
 const hasNameWarning=()=>false;const showTranscriptionShortfall=()=>{};

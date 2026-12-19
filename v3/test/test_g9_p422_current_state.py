@@ -457,16 +457,17 @@ const err={{innerHTML:'本轮待处理 1 · 仍失败 1',classList:{{
   add:(...xs)=>xs.forEach(x=>classes.add(x)),remove:(...xs)=>xs.forEach(x=>classes.delete(x))
 }}}};
 const els={{'fill-j':{{style:{{}},classList:{{remove:()=>{{}}}}}},'step-j':{{style:{{color:'var(--red)'}}}},
-  'pct-j':{{}},'card-j':{{classList:{{add:()=>{{}},remove:()=>{{}}}}}},'result-j':null,'err-j':err}};
+  'pct-j':{{textContent:''}},'card-j':{{classList:{{add:()=>{{}},remove:()=>{{}}}}}},'result-j':null,'err-j':err}};
 const document={{getElementById:id=>els[id]||null}};
 function hideMilestones(){{}}
+function renderOutputFolder(){{}}
 {render_done}
 renderCardDone('j',{{status:'done',progress:100,delivery_status:'delivered',
   output_ready:true,can_show_output_folder:false,failed_segments:[]}});
 console.log(JSON.stringify({{text:err.innerHTML,classes:[...classes],color:els['step-j'].style.color,
   percent:els['pct-j'].textContent}}));
 """)
-    assert result == {"text": "", "classes": [], "color": "", "percent": "100%"}
+    assert result == {"text": "", "classes": [], "color": "", "percent": ""}
 
 
 def test_a10_onopen标健康_onmessage更新时间_onclose立即查询():
@@ -480,6 +481,7 @@ const timers=[];let fetches=0;
 function setTimeout(fn,delay){{timers.push({{fn,delay}});return timers.length}}
 function clearTimeout(){{}}
 function readJobResponse(r){{return r}}
+const fetchWithTimeout=(...args)=>fetch(...args);
 function handleCardMsg(){{}}
 function showMissingJobCard(){{}}
 function applyTaskState(){{}}

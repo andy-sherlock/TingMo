@@ -138,11 +138,14 @@ const showToast = msg => { toasts.push(msg); };
 def test_main_window_keeps_native_drop_handler_and_blocks_external_navigation():
     source = _read_main_rs()
     main_match = re.search(
-        r'WebviewWindowBuilder::new\s*\(\s*app\s*,\s*"main".*?\.build\(\)\?;',
+        r'desktop_webview\s*\(\s*app\s*,\s*"main".*?\.build\(\)\?;',
         source,
         re.S,
     )
     assert main_match, '未找到 "main" 主窗口构建代码块'
+    shared = source.split("fn desktop_webview", 1)[1].split("\n}", 1)[0]
+    assert "WebviewWindowBuilder::new(app, label, url)" in shared
+    assert ".disable_drag_drop_handler()" not in shared
     block = main_match.group(0)
     assert ".disable_drag_drop_handler()" not in block
     assert ".on_navigation(" in block, (
@@ -154,7 +157,7 @@ def test_main_window_keeps_native_drop_handler_and_blocks_external_navigation():
 def test_startup_error_window_keeps_default_drag_drop_handler():
     source = _read_main_rs()
     err_match = re.search(
-        r'WebviewWindowBuilder::new\s*\(\s*app\s*,\s*"startup-error".*?\.build\(\)\?;',
+        r'desktop_webview\s*\(\s*app\s*,\s*"startup-error".*?\.build\(\)',
         source,
         re.S,
     )

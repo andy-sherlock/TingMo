@@ -15,7 +15,7 @@ HTML = (Path(__file__).parent.parent / "frontend" / "index.html").read_text(enco
 
 
 def _add_handler_source():
-    m = re.search(r"\$\('apiAddBtn'\)\.addEventListener\('click',(\(\)=>\{.*?\n\})\);", HTML, re.S)
+    m = re.search(r"\$\('apiAddBtn'\)\.addEventListener\('click',(async\(\)=>\{.*?\n\})\);", HTML, re.S)
     assert m, "找不到「添加」按钮的点击处理"
     return m.group(1)
 
@@ -34,9 +34,9 @@ const _readModelFromForm=()=>vals.model||'';
 const _isCustomPlaceholder=()=>false;const modelAccountChanged=()=>false;const editingPlatformDefault=()=>false;
 const setApiCustomModelVisible=()=>{};
 const cancelEdit=()=>{_editingKeyIdx=-1};
-const buildKeyList=()=>{};const saveConfig=()=>{saved++};const refreshStartBtn=()=>{};const syncContextAwareBtn=()=>{};
-(%(handler)s)();
-console.log(JSON.stringify({keys:State.settings.apiKeys,toasts,saved}));
+const settingsLocked=false,pendingKeyResume=null;
+const buildKeyList=()=>{};const saveConfig=async()=>{saved++;return true};const refreshStartBtn=()=>{};const syncContextAwareBtn=()=>{};
+(%(handler)s)().then(()=>console.log(JSON.stringify({keys:State.settings.apiKeys,toasts,saved})));
 """
 
 

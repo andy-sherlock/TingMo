@@ -425,7 +425,7 @@ def test_done_card_shows_output_folder_button_only_when_allowed():
             _function_source("hideMilestones"),
             _function_source("renderTranslationSummary"),
             _function_source("revealJobOutput"),
-            _function_source("renderCardDone"),
+            _function_source("renderOutputFolder"), _function_source("renderCardDone"),
             f"renderCardDone('J', {json.dumps(msg)});",
             """
 const labels=allButtons(els['result-J']).map(b=>b.textContent);
@@ -433,7 +433,8 @@ console.log(JSON.stringify({labels}));
 """,
         ]))
 
-    allowed = _render({"result_srt": "/j/a.srt", "can_show_output_folder": True})
+    allowed = _render({"status": "done", "delivery_status": "delivered", "output_ready": True,
+                       "result_srt": "/j/a.srt", "can_show_output_folder": True})
     refused = _render({"result_srt": "/j/a.srt", "can_show_output_folder": False})
 
     assert any("文件夹" in text for text in allowed["labels"]), allowed["labels"]
@@ -447,7 +448,7 @@ def test_done_card_renders_unavailable_sound_reference_summary():
         _function_source("hideMilestones"),
         _function_source("renderTranslationSummary"),
         _function_source("revealJobOutput"),
-        _function_source("renderCardDone"),
+        _function_source("renderOutputFolder"), _function_source("renderCardDone"),
         f"""
 renderCardDone('J', {{
   result_srt:'/j/a.srt',can_show_output_folder:false,

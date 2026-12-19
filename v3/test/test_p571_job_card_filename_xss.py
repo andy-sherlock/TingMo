@@ -282,7 +282,7 @@ def test_add_job_card_source_does_not_interpolate_filename_into_innerhtml():
     assert "${filename}" not in fn, "addJobCard 不得再将 ${filename} 直接拼入 innerHTML"
     assert '<span class="job-card-name"></span>' in fn, "任务卡标题容器应先渲染为空 span"
     assert "textContent" in fn, "addJobCard 应通过 textContent 写入纯文本文件名"
-    assert "onclick=\"cancelCard('${jid}')\"" in fn, "需保持既有关闭/停止按钮契约兼容旧测试"
+    assert "stop.onclick=()=>cancelCard(jid)" in fn, "删除操作应绑定本卡编号，不能拼成事件代码"
 
 
 @pytest.mark.parametrize(

@@ -182,42 +182,28 @@ def test_transcription_phase_and_phase_only_state_are_persisted(tmp_path,
     assert json.loads((job_dir / "meta.json").read_text())["stage"] == "subtitle_check"
 
 
-def test_workflow_progress_rejects_invalid_values_and_is_monotonic_per_run():
-    from test.test_d1b_frontend import _STUB, _function_source, _run_node
-    script = "\n".join([_STUB, _function_source("normalizeJobPercent"),
-                        _function_source("applyWorkflowProgress"), """
-activeJobs.J={};
+def test_percent_values_never_change_the_stage_or_write_a_visible_number():
+    from test.test_d1b_frontend import _function_source, _run_node
+    samples = _run_node("\n".join([_function_source("setJobProgress"), _function_source("formatJobProgressText"), """
+const step={style:{}}, pct={textContent:''};
+const $=id=>id==='step-J'?step:id==='pct-J'?pct:null;
+const updateMilestones=(id,state)=>{step.stage=state.stage_index};
 const samples=[];
-function push(value,id='first'){
-  applyWorkflowProgress('J',value,id);
-  samples.push([$('pct-J').textContent,$('fill-J').style.width,activeJobs.J.lastWorkflowProgress]);
+for(const value of [33,12,100,null,'',false,'9',Infinity,NaN,-1,101]){
+  setJobProgress('J',{stage_index:2,percent:value,current_action:'正在整理文稿'});
+  samples.push([step.textContent,step.stage,pct.textContent]);
 }
-push(33);push(12);push(2,'next');push(100,'next');
-for(const invalid of [null,'',false,'9',Infinity,NaN,-1,101]){push(invalid);push(2)}
 console.log(JSON.stringify(samples));
-"""])
-    first, lower, reset, capped, *rest = _run_node(script)
-    assert first == lower == ["33%", "33%", 33]
-    assert reset == ["2%", "2%", 2]
-    assert capped == ["99%", "99%", 99]
-    assert rest == [["", "0%", None], reset] * 8
+"""]))
+    assert samples == [["正在整理文稿", 2, ""]] * 11
 
 
-def test_running_progress_callers_forward_run_id_and_transcription_does_not_write_total():
-    """**保护权交接（2026-08-19 · G9/P422）**：原来断言前端有两处
-    `setJobProgress(...,msg.run_id)` / `(...,j.run_id)` 的调用——WebSocket 一处、
-    轮询一处。P422 把两条通道合成一个入口 `applyCurrentState`，所以只剩一处，
-    `run_id` 从固定 state 取。保护的事实没变：**进度渲染必须带上 run_id**，
-    否则 `applyWorkflowProgress` 无法在新一轮开始时重置单调性。"""
+def test_poll_and_websocket_use_the_same_ordered_state_before_rendering_stages():
     source = _source("frontend/index.html")
-    apply_start = source.index("function applyTaskState")
-    apply_block = source[apply_start:source.index("function connectCard", apply_start)]
-    compact = "".join(apply_block.split())
-    assert compact.count("setJobProgress(jid,state)") == 1
-    progress_start = source.index("function setJobProgress")
-    render = source[progress_start:source.index("function updateMilestones", progress_start)]
-    assert "applyWorkflowProgress(jid,percent,run_id)" in render, "进度渲染没有带上 run_id"
-
+    block = source[source.index("function applyTaskState"):source.index("function connectCard")]
+    assert block.index("shouldApplyState(previous,state)") < block.index("setJobProgress(jid,state)")
+    assert "updateMilestones(jid,state)" in source
+    assert "state.stage_index" in source
 
 def test_engine_status_only_wins_during_translate_stage():
     """**保护权交接（2026-08-19 · G9/P422）**：判据从 `j.stage` 换成

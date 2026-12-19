@@ -1237,6 +1237,8 @@ globalThis.State = {{
   localPath: {_json.dumps(local_path)},
   sourceUrl: {_json.dumps(source_url)},
   settings: {{outputMode: {_json.dumps(settings_mode)}}} }};
+const window={{}};
+{_js_const('OUTPUT_CHOICES')}
 {_js_const('VIDEO_EXTS')}
 {_js_const('AUDIO_EXTS')}
 {_js_const('SUBTITLE_EXTS')}
@@ -1276,7 +1278,7 @@ class TestUiPromisesOnlyWhatItCanDeliver(unittest.TestCase):
         got = _run_effective_mode("movie.mp4", None, None, "burn")
         self.assertFalse(got["audio"])
         self.assertEqual(got["mode"], "burn", "换回视频要恢复用户原来的选择")
-        self.assertEqual(got["label"], "开始生成带字幕的视频")
+        self.assertEqual(got["label"], "开始生成视频（字幕固定）")
 
     def test_local_audio_path_also_collapses(self):
         """本地路径输入框是独立的一条入口，同样要算。"""
@@ -1286,7 +1288,7 @@ class TestUiPromisesOnlyWhatItCanDeliver(unittest.TestCase):
     def test_local_video_path_keeps_choice(self):
         got = _run_effective_mode(None, "/movies/a.mkv", None, "mux")
         self.assertEqual(got["mode"], "mux")
-        self.assertEqual(got["label"], "开始生成带字幕的视频")
+        self.assertEqual(got["label"], "开始生成视频（字幕可开关）")
 
     def test_url_keeps_user_choice(self):
         """URL 下载前不知道里面是什么——**不许猜**，保持用户选择，后端会收敛。"""
@@ -1304,14 +1306,10 @@ class TestUiPromisesOnlyWhatItCanDeliver(unittest.TestCase):
         self.assertIn("effectiveOutputMode()", fn,
                       "按钮还在念用户原来的选择——那正是它说谎的地方")
 
-    def test_output_select_reflects_it_too(self):
-        """下拉框也要跟着收敛，否则界面自相矛盾。"""
-        html = (Path(__file__).resolve().parent.parent
-                / "frontend" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("syncOutputModeUI", html)
-        fn = _js_function("syncOutputModeUI")
-        self.assertIn("effectiveOutputMode()", fn)
-        self.assertIn("disabled", fn, "音频输入时不该让用户还能选烧录")
+    def test_output_menu_disables_video_options_for_audio(self):
+        got = _run_sync_output_ui("song.mp3", "burn")
+        self.assertEqual(got["disabledModes"], ["burn", "mux"])
+        self.assertEqual(got["selected"], "srt")
 
 
 class TestAlbumArtIsNotAPicture(unittest.TestCase):
@@ -1401,76 +1399,51 @@ class TestAlbumArtIsNotAPicture(unittest.TestCase):
 
 
 def _run_sync_output_ui(video_name, settings_mode):
-    """真跑 syncOutputModeUI，返回四个界面元素的最终状态。"""
+    """首页菜单的可选项、当前打勾项和抽屉的样式预览必须一致。"""
     src = f"""
-const els = {{}};
-for (const id of ['outputModeSelect','audioOnlyHint','burnWarn','muxHint','styleSubSection'])
-  els[id] = {{id, value:'', disabled:false, style:{{display:''}}}};
-globalThis.window = {{_hasFfmpeg:true, _hasLibass:true}};
-els.outputModeSelect.options = ['burn','mux','srt','txt'].map(value=>({{value,disabled:false}}));
-globalThis.$ = (id) => els[id] || null;
-globalThis.State = {{ videoFile: {_json.dumps(video_name)} ? {{name:{_json.dumps(video_name)}}} : null,
-  localPath: null, sourceUrl: null, settings: {{outputMode: {_json.dumps(settings_mode)}}} }};
+const els={{}}, window={{_hasFfmpeg:true,_hasLibass:true}};
+function element(){{return {{style:{{}},children:[],get childElementCount(){{return this.children.length}},setAttribute(k,v){{this[k]=v}},
+  appendChild(b){{this.children.push(b)}},replaceChildren(){{this.children=[]}},dataset:{{}}}}}}
+const document={{createElement:element}}, $=id=>els[id]??=element();
+$('langSearch').value='';
+const State={{videoFile:{{name:{_json.dumps(video_name)}}},settings:{{outputMode:{_json.dumps(settings_mode)}}}}};
+const menuKind='output',languageName=()=>'英语';
+{_js_const('OUTPUT_CHOICES')}
 {_js_const('VIDEO_EXTS')}
 {_js_const('AUDIO_EXTS')}
 {_js_const('SUBTITLE_EXTS')}
 {_js_function('fileKind')}
 {_js_function('inputIsAudioOnly')}
 {_js_function('effectiveOutputMode')}
+{_js_function('selectedLanguage')}
+{_js_function('hasTranslationKey')}
 {_js_function('syncOutputModeUI')}
-syncOutputModeUI();
-console.log(JSON.stringify({{
-  sel: els['outputModeSelect'].value, disabled: els['outputModeSelect'].disabled,
-  disabledModes: els.outputModeSelect.options.filter(o=>o.disabled).map(o=>o.value),
-  audioHint: els['audioOnlyHint'].style.display,
-  burnWarn: els['burnWarn'].style.display,
-  muxHint: els['muxHint'].style.display,
-  styleSec: els['styleSubSection'].style.display}}));
+{_js_function('renderHomeOptions')}
+syncOutputModeUI();renderHomeOptions();
+const options=$('homeOptions').children;
+console.log(JSON.stringify({{selected:options.find(b=>b['aria-checked']==='true').dataset.value,
+  disabledModes:options.filter(b=>b.disabled).map(b=>b.dataset.value),style:$('styleSubSection').style.display,
+  titles:options.map(b=>b.textContent)}}));
 """
     r = _sp.run(["node", "-e", src], text=True, capture_output=True)
     assert r.returncode == 0, r.stderr
-    return _json.loads(r.stdout.strip().splitlines()[-1])
+    return _json.loads(r.stdout)
 
 
 class TestAudioUiIsConsistentEverywhere(unittest.TestCase):
-    """外审第五轮②：**界面说明没改齐——按钮改了，旁边的烧录说明还在。**
-
-    这不是新问题，是我上一轮**只改了四分之三**：
-    按钮文案 ✅、下拉框 ✅、新增提示 ✅、
-    **「烧录后字幕将永久固定在视频画面上」这行红字 ❌ 忘了**。
-
-    根源正是我半小时前刚写进 CLAUDE.md 第四问的第一种形状——
-    **同一份规则抄了多遍**：烧录相关的界面显隐散在**三处**
-    （下拉框 change 监听器、加载配置、syncOutputModeUI），改一处漏两处。
-
-    **修法就是第四问的答案：让它变成一份。** 显隐逻辑全部收进
-    `syncOutputModeUI()`，另外两处只调用它，不再各写一遍。
-    """
-
     def test_audio_input_hides_every_burn_related_hint(self):
         got = _run_sync_output_ui("song.mp3", "burn")
-        self.assertEqual(got["sel"], "srt")
-        self.assertFalse(got["disabled"], "纯音频仍可以在 SRT 和纯文稿之间切换")
+        self.assertEqual((got["selected"], got["style"]), ("srt", "none"))
         self.assertEqual(got["disabledModes"], ["burn", "mux"])
-        self.assertEqual(got["audioHint"], "block")
-        self.assertEqual(got["burnWarn"], "none",
-                         "按钮说「生成字幕」，底下还挂着「烧录后永久固定在画面上」——自相矛盾")
-        self.assertEqual(got["styleSec"], "none",
-                         "只出字幕时不该还让用户调烧录样式")
 
-    def test_video_input_shows_burn_hints_again(self):
+    def test_video_input_shows_burn_style_again(self):
         got = _run_sync_output_ui("movie.mp4", "burn")
-        self.assertEqual(got["sel"], "burn")
-        self.assertFalse(got["disabled"])
-        self.assertEqual(got["audioHint"], "none")
-        self.assertEqual(got["burnWarn"], "block", "换回视频要把烧录提示放回来")
-        self.assertEqual(got["styleSec"], "block")
+        self.assertEqual((got["selected"], got["style"], got["disabledModes"]), ("burn", "block", []))
 
-    def test_mux_shows_its_own_hint(self):
+    def test_mux_explains_its_output_at_the_home_arrow(self):
         got = _run_sync_output_ui("movie.mp4", "mux")
-        self.assertEqual(got["muxHint"], "block")
-        self.assertEqual(got["burnWarn"], "none")
-        self.assertEqual(got["styleSec"], "none")
+        self.assertEqual((got["selected"], got["style"]), ("mux", "none"))
+        self.assertIn("字幕可在播放器里开关", got["titles"])
 
     def test_the_two_other_places_delegate(self):
         """⚠️ 结构检查：另外两处不许再各写一遍显隐——那正是漏改的来源。"""

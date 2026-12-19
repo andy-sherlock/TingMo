@@ -60,7 +60,7 @@ def _done_harness(msg_js):
         "createElement:()=>element()};",
         "function hideMilestones(){}",
         "const revealJobOutput=()=>{};",
-        _function_source("renderCardDone"),
+        _function_source("renderOutputFolder"), _function_source("renderCardDone"),
         f"renderCardDone('j',{msg_js});",
         "console.log(JSON.stringify({"
         "labels:els['result-j'].children.map(b=>b.textContent),"
@@ -88,7 +88,7 @@ def test_done_card_explains_in_chinese_when_no_trusted_subtitle():
     ))
 
     assert no_result["percent"] == ""
-    assert with_result["percent"] == "100%"
+    assert with_result["percent"] == ""
     assert no_result["step"], "必须给出应用内说明"
     assert re.search(r"[一-鿿]", no_result["step"]), "说明必须是中文"
     assert "可以下载" not in no_result["step"], (

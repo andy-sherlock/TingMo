@@ -137,7 +137,7 @@ def test_settings_fields_use_the_platform_labels():
     html = (Path(__file__).resolve().parents[1] / 'frontend/index.html').read_text(encoding='utf-8')
     assert 'for="apiKeyInput">API Key</label>' in html
     assert 'for="apiName">名称</label>' in html
-    assert '这把密钥' not in html and '翻译密钥' not in html
+    assert '这把密钥' not in html and 'for="apiKeyInput">翻译密钥</label>' not in html
 
 
 @pytest.mark.parametrize("mode", ["burn", "mux"])

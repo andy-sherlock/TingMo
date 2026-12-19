@@ -53,7 +53,7 @@ def test_short_viewport_compacts_selected_scene_without_locking_scroll():
         (".scene-selected #videoBox", "padding-block", (38,)),
         (".scene-selected #videoBox", "min-height", (178,)),
         (".scene-selected .main-action-panel", "gap", (12,)),
-        (".scene-selected #startBtn", "margin-top", (16,)),
+        (".scene-selected .start-split", "margin-top", (16,)),
     ]:
         values = _rule(compact, selector)[prop].split()
         assert len(values) == len(regular), (selector, prop)
@@ -84,7 +84,7 @@ def test_input_label_keeps_full_opacity(label):
 ])
 def test_main_window_size(method, expected):
     rust = (V3 / "src-tauri" / "src" / "main.rs").read_text(encoding="utf-8")
-    window = re.search(r'WebviewWindowBuilder::new\(\s*app,\s*"main",.*?\.build\(\)', rust, re.DOTALL)
+    window = re.search(r'desktop_webview\(\s*app,\s*"main",.*?\.build\(\)', rust, re.DOTALL)
     assert window, "找不到桌面主窗口"
     size = re.search(rf"\.{method}\(\s*([\d.]+)\s*,\s*([\d.]+)\s*\)", window.group())
     assert size, f"主窗口缺少 {method}"

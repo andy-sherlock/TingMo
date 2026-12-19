@@ -274,23 +274,23 @@ class TestA1FrontendSourceGating(unittest.TestCase):
     def test_poll_gates_repair_error_by_source(self):
         """收口点③：只有修复发起的轮询结束才读 p.repair.error。"""
         body = self._fn_body("pollPrepareUntilDone")
-        self.assertIn("prepareFailureFromStatus(p,source,onReady)", body)
-        self.assertIn("if(source==='repair')", self._fn_body("prepareFailureFromStatus"))
+        self.assertIn("modelDownloads=d", body)
+        self.assertIn("issues", self._fn_body("renderEnvBanner"))
 
     def test_repair_flow_uses_repair_source(self):
         body = self._fn_body("repairFlow")
-        self.assertIn("pollPrepareUntilDone(onReady,'repair')", body,
+        self.assertIn("pollPrepareUntilDone('repair')", body,
                       "修复发起必须标记 repair 来源")
 
     def test_start_prepare_uses_prepare_source(self):
         body = self._fn_body("startPrepareNow")
-        self.assertIn("pollPrepareUntilDone(null,'prepare',", body,
+        self.assertIn("pollPrepareUntilDone('prepare',", body,
                       "一键准备发起必须标记 prepare 来源，不读 repair.error")
 
     def test_recovery_poll_uses_repair_source_when_repairing(self):
         """收口点①：页面刷新恢复轮询，正在修复时也要按 repair 来源，否则真失败被吞。"""
         self.assertIn(
-            "pollPrepareUntilDone(null,p.repair?.repairing?'repair':'prepare',",
+            "pollPrepareUntilDone(p.repair?.repairing?'repair':'prepare',",
             self._fn_body("fetchModelStatus"),
             "恢复轮询必须按 p.repair.repairing 决定来源")
 
@@ -316,7 +316,8 @@ class TestA2LockInversion(unittest.TestCase):
     def test_lockui_locks_acc_body_containers(self):
         """问题3+4：lockUI 锁每个 .acc-body 容器（默认全锁 + 豁免 acc-head）。"""
         body = self._fn_body("lockUI")
-        self.assertIn(".acc-body", body, "lockUI 必须锁 .acc-body 容器")
+        self.assertIn('.acc-item:not([data-acc="smart-translate"])', body)
+        self.assertIn("section.inert=true", body)
         self.assertIn("disabled-ctl", body)
 
     def test_lockui_keeps_maintiertoggle_outside_lock(self):
@@ -341,14 +342,13 @@ class TestA2LockInversion(unittest.TestCase):
 
     def test_savepath_save_guarded_by_settingslocked(self):
         """已经打开的保存目录对话框也要挡住处理中的保存。"""
-        body = self._fn_body("chooseDataDirectory")
-        self.assertIn("if(settingsLocked)", body)
-        self.assertLess(body.index("if(settingsLocked)"), body.index("State.settings.savePath=result.savePath"))
+        body = self._fn_body("changeOutputLocation")
+        self.assertLess(body.index("path===null||settingsLocked"), body.index("State.settings.savePath=path"))
 
     def test_drawer_lock_banner_visible_only_while_locked(self):
         """任务运行中打开抽屉时，抽屉内部也要解释为什么设置改不了。"""
         self.assertIn('id="drawerLockBanner"', self.html)
-        self.assertIn("任务进行中，设置暂不可改", self.html)
+        self.assertIn("任务进行中，可以补充翻译密钥", self.html)
         self.assertIn(".drawer-lock-banner{display:none", self.compact,
                       "drawerLockBanner 初始必须隐藏，未锁定时不可见")
         lock_body = self._fn_body("lockUI")
@@ -405,7 +405,7 @@ class TestB5SubtitleStyleMerged(unittest.TestCase):
         change 监听器只负责调用它。断言跟着搬到新位置，**意图不变**：
         烧录才显示样式控件。
         """
-        self.assertIn("styleSec.style.display=mode==='burn'?'block':'none'",
+        self.assertIn("$('styleSubSection').style.display=mode==='burn'?'block':'none'",
                       self.compact, "烧录才显示样式控件（现由 syncOutputModeUI 统一控制）")
         self.assertNotIn("styleModeHint", self.compact,
                          "styleModeHint 已彻底删除，任何引用（DOM/handler/init/place）都不该留")
@@ -557,11 +557,9 @@ class TestC3FinalInformationArchitecture(unittest.TestCase):
         self.assertIn("renderEnvStatusLine(items)", render,
                       "renderEnv 应刷新主界面的轻量环境状态行")
         banner = self._fn_body("renderEnvBanner")
-        self.assertIn("label:'一键修复'", banner)
-        self.assertIn("d.model_repair?.has_downloads===true", banner,
-                      "有本地模型内容才把缺失项当成修复")
-        self.assertIn("it.repairable===true", banner,
-                      "一键修复只能看组件自己声明的可修复状态，不能只排除 video")
+        self.assertIn("label:'修复'", banner)
+        self.assertIn("action==='repair'", banner)
+        self.assertIn("modelDownloads.prepare_action", render)
 
     def test_repair_button_only_targets_missing_model_files(self):
         """一键修复只修模型文件，不承诺安装 Python 包或 FFmpeg。"""
@@ -637,7 +635,7 @@ class TestC3FinalInformationArchitecture(unittest.TestCase):
         js = "\n".join([
             copy_match.group(0),
             self._fn_source("_envComponents"),
-            "let latestEnvStatus=null;",
+            "let latestEnvStatus=null;const modelDownloads={};",
             self._fn_source("envRuntimeBlocked"),
             self._fn_source("envNeedsPrepare"),
             """
@@ -701,6 +699,7 @@ console.log(JSON.stringify({
             "const document={getElementById:()=>null,createElement:()=>({})};",
             "const window={};",
             "let _prepareBannerActive=false,_envCheckedOnce=false,latestEnvStatus=null,_prepareFailure=null;",
+            "const modelDownloads={},cudaEnabling=false,settingsLocked=false,refreshStartBtn=()=>{},refreshStartupButton=()=>{};",
             copy_match.group(0),
             self._fn_source("_envComponents"),
             self._fn_source("renderEnvStatusLine"),
@@ -761,9 +760,10 @@ console.log(JSON.stringify({
         js = "\n".join([
             "function mkEl(){const s=new Set();return{classList:{"
             "add:c=>s.add(c),remove:c=>s.delete(c),contains:c=>s.has(c)}};}",
-            "const _els={app:mkEl(),settingsDrawer:mkEl(),settingsScrim:mkEl()};",
+            "const _els={app:mkEl(),continueWithKey:mkEl(),settingsDrawer:mkEl(),settingsScrim:mkEl()};",
             "const document={querySelector:sel=>sel==='.app'?_els.app:null};",
             "const $=id=>_els[id]||null;",
+            "const settingsLocked=false;let pendingKeyResume=null;",
             open_src,
             close_m.group(0),
             """
@@ -794,14 +794,13 @@ console.log(JSON.stringify({threw,opened,closed}));
         self.assertFalse(data["closed"]["app"], "关闭后 .app 不应残留 drawer-open")
         self.assertFalse(data["closed"]["drawer"], "关闭后抽屉应收起")
 
-    def test_p359_running_job_card_has_percent_and_delete_button(self):
-        """P359: 用户开始任务后，任务卡要同时看到数字百分比和删除任务按钮。"""
+    def test_p359_running_job_card_keeps_stages_and_delete_button(self):
         add_body = self._fn_body("addJobCard")
-        self.assertIn("job-card-percent", add_body)
-        self.assertIn("id=\"pct-${jid}\"", add_body)
+        self.assertNotIn("job-card-percent", add_body)
+        self.assertIn("milestones", add_body)
         self.assertIn("job-card-stop", add_body)
         self.assertIn("删除任务", add_body)
-        self.assertIn("onclick=\"cancelCard('${jid}')\"", add_body)
+        self.assertIn("stop.onclick=()=>cancelCard(jid)", add_body)
 
         self.assertIn("function setJobProgress(jid,state)", self.html)
         # **保护权交接（2026-08-20 · G9/P422 减法回炉）**：WebSocket 和查询接口
@@ -1058,7 +1057,7 @@ class TestC3Fix2ApiModelName(unittest.TestCase):
             match = re.search(r"(?:async )?function " + name + r"\([^)]*\)\{.*?\n\}", self.html, re.S)
             self.assertIsNotNone(match, name)
             functions.append(match.group(0))
-        save = self.html.split("$('apiAddBtn').addEventListener('click',()=>{", 1)[1].split("\n});", 1)[0]
+        save = self.html.split("$('apiAddBtn').addEventListener('click',async()=>{", 1)[1].split("\n});", 1)[0]
         script = """
 const assert=require('node:assert/strict'), elements={};
 function field(){return {value:'',textContent:'',style:{},options:[],classList:{toggle(){}},
@@ -1066,17 +1065,18 @@ function field(){return {value:'',textContent:'',style:{},options:[],classList:{
   set innerHTML(v){this.options=[];this.value='';},focus(){},scrollIntoView(){}};}
 const $=id=>elements[id]||(elements[id]=field()),document={createElement:field};
 const State={settings:{apiKeys:[]},_llmModels:{},_llmModelSigs:{}};
+const settingsLocked=false,pendingKeyResume=null;
 let _editingKeyIdx=-1,_modelReqSeq=0,saved=0,message='',pending=[];
-const cancelEdit=()=>{},buildKeyList=()=>{},saveConfig=()=>saved++,refreshStartBtn=()=>{};
+const cancelEdit=()=>{},buildKeyList=()=>{},saveConfig=async()=>{saved++;return true},refreshStartBtn=()=>{};
 const showToast=s=>message=s,fetch=()=>new Promise((resolve,reject)=>pending.push({
   ok(data){resolve({ok:true,json:async()=>data})},fail(){reject(new Error('offline'))}}));
-""" + "\n".join(functions) + "\nfunction save(){\n" + save + "\n}\n" + """
+""" + "\n".join(functions) + "\nasync function save(){\n" + save + "\n}\n" + """
 (async()=>{
 const sel=$('apiPlatform'),key=$('apiKeyInput'),endpoint=$('apiEndpoint'),manual=$('apiModelName');
 for(const p of ['gpt','custom']){
   sel.value=p;key.value='test-a';endpoint.value=p==='custom'?'https://example.invalid/v1':'';
   manual.value='';onPlatformChange();assert.notEqual($('apiModelNameField').style.display,'none');
-  message='';save();assert.equal(message,'请输入模型名称');
+  message='';await save();assert.equal(message,'请输入模型名称');
   manual.value='hand-entered';assert.equal(_getFormEntry().model,'hand-entered');save();
   assert.equal(State.settings.apiKeys.at(-1).model,'hand-entered');
   const refresh=fetchAndFillModels();manual.value='edited-while-waiting';
@@ -1100,12 +1100,12 @@ assert.equal(manual.value,'new-draft');
 endpoint.value='https://two.invalid';clearChangedModelAccount();
 const req=fetchAndFillModels();pending.shift().ok({models:[{id:'custom-default',name:'占位'}]});await req;
 assert.notEqual($('apiModelNameField').style.display,'none');
-manual.value='custom-default';const previous=saved;save();assert.equal(saved,previous);
-manual.value='manual-new';save();assert.equal(State.settings.apiKeys[0].model,'manual-new');
+manual.value='custom-default';const previous=saved;await save();assert.equal(saved,previous);
+manual.value='manual-new';await save();assert.equal(State.settings.apiKeys[0].model,'manual-new');
 State.settings.apiKeys=[{platform:'gpt',key:'legacy-key',name:'旧账户'}];
 editKey(0);pending.shift().ok({models:[{id:'first-account-model',name:'首项'}]});
 await new Promise(resolve=>setImmediate(resolve));
-$('apiName').value='仅改名';save();assert.equal(State.settings.apiKeys[0].model,undefined);
+$('apiName').value='仅改名';await save();assert.equal(State.settings.apiKeys[0].model,undefined);
 $('apiModel').value='__custom__';$('apiCustomModel').value='draft-kept';
 key.value='rotated';clearChangedModelAccount();assert.equal(_getFormEntry().model,'draft-kept');
 console.log('ok');

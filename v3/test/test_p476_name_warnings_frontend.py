@@ -155,7 +155,7 @@ const resetAfterUserCancel=()=>{};const discardInterruptedCard=()=>{};const requ
 
 
 _REAL_FUNCTIONS = [
-    "aiUnusedText", "renderTranslationSummary", "renderCardDone", "addJobCard",
+    "aiUnusedText", "renderTranslationSummary", "renderOutputFolder", "renderCardDone", "addJobCard",
     "normalizeJobOutputMode", "fileKind",
     "taskStateView", "hasNameWarning", "shouldApplyState", "applyTaskState", "readJobResponse",
     "mergeableJobSettings", "reconnectJobs", "fetchWithTimeout", "restoreActiveJobsAtStartup",

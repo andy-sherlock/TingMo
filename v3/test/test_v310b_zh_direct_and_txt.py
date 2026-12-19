@@ -446,33 +446,25 @@ def test_no_key_public_event_and_restored_error_card_can_open_guide_and_resume()
                      + f"\nconsole.log(JSON.stringify(taskStateView({json.dumps(state)})));")
     assert view.get("failure_kind") == "no_key" and view["stage"] == "translate"
     data = _run_node(_error_card_js(view, """
-const opened=[];function openSettingsDrawer(tab){opened.push(tab)}function openKeyGuide(){opened.push('guide')}
+const opened=[];let pendingKeyResume=null;
+const hasTranslationKey=()=>false;
+function openSettingsDrawer(tab){opened.push(tab)}function openKeyGuide(){opened.push('guide')}
 const buttons=allButtons(els['err-J']);
-buttons.find(b=>b.textContent==='去填写 API Key')?.onclick();
-const resume=buttons.find(b=>['继续','重新开始'].includes(b.textContent));
-Promise.resolve(resume?.onclick()).then(()=>console.log(JSON.stringify({opened,urls:fetched.map(f=>f.url)})));
+buttons.find(b=>b.textContent==='去填密钥继续').onclick();
+const resume=buttons.find(b=>b.textContent==='改导出原语言文稿');
+Promise.resolve(resume.onclick()).then(()=>console.log(JSON.stringify({
+  opened,pending:pendingKeyResume.jid,urls:fetched.map(f=>f.url),body:fetched[0].body})));
 """))
-    assert data == {"opened": ["api", "guide"], "urls": ["/api/jobs/J/resume"]}
+    assert data == {"opened": ["api", "guide"], "pending": "J", "urls": ["/api/jobs/J/resume"],
+                    "body": {"action": "export_original"}}
+
 
 
 def test_audio_can_select_txt_after_drop_and_change_back_to_srt():
-    assert '<option value="txt">仅导出纯文稿 (.txt)</option>' in HTML
-    js = """
-const opts=['burn','mux','srt','txt'].map(value=>({value,disabled:false}));
-const els={};const $=id=>els[id] ||= {style:{},options:opts};
-const window={}; const sbtn={};const State={videoFile:{name:'訪談.mp3'},settings:{outputMode:'burn'}};
-function inputIsAudioOnly(){return !!State.videoFile?.name.endsWith('.mp3')}function syncMainModelSummary(){}
-""" + "\n".join(_function_source(f) for f in ("effectiveOutputMode", "syncOutputModeUI", "refreshStartBtn")) + """
-function snapshot(){refreshStartBtn();return {value:$('outputModeSelect').value,disabled:!!$('outputModeSelect').disabled,
-  label:sbtn.textContent,hidden:['burnWarn','muxHint','styleSubSection'].every(id=>$(id).style.display==='none')}}
-const first=snapshot();State.settings.outputMode='txt';const txt=snapshot();
-State.videoFile.name='訪談.mp4';const video=snapshot();
-State.videoFile=null;const empty=snapshot();
-console.log(JSON.stringify([first,txt,video,empty]));
-"""
-    first, audio, video, empty = _run_node(js)
-    assert first["value"] == "srt" and not first["disabled"]
-    assert first["label"] == "开始生成字幕"
-    assert audio == video == {"value": "txt", "disabled": False, "label": "开始导出纯文稿", "hidden": True}
-    assert empty["label"] == audio["label"]
+    from test.test_g12_batch3a_rework import _run_sync_output_ui
+    for name, selected, expected in (("訪談.mp3", "burn", "srt"), ("訪談.mp3", "txt", "txt"),
+                                     ("訪談.mp3", "srt", "srt"), ("訪談.mp4", "txt", "txt")):
+        result = _run_sync_output_ui(name, selected)
+        assert result["selected"] == expected and result["style"] == "none"
+        assert result["disabledModes"] == (["burn", "mux"] if name.endswith(".mp3") else [])
     assert extractor.resolve_output_mode("txt", False) == "txt"

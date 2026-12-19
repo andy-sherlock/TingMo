@@ -14,7 +14,7 @@ if(/Windows/i.test(navigator.userAgent))document.documentElement.classList.add('
 :root{
   --bg:#f5f5f7;--card:#fff;--text:#1d1d1f;--sub:#86868b;
   --blue:#0071e3;--red:#ff3b30;--green:#34c759;--yellow:#ff9500;
-  --border:#c7c7cc;--surface:#f0f0f0;--check:#34495E;
+  --border:#c7c7cc;--surface:#f0f0f0;--check:#0071e3;
   --drawer-sub:#626269;--drawer-open:#eef5ff;--warning-ink:#805100;
   --r-sm:8px;--r-md:12px;--r-lg:16px;--r-pill:999px;
   transition:background-color .3s,color .3s;
@@ -22,7 +22,7 @@ if(/Windows/i.test(navigator.userAgent))document.documentElement.classList.add('
 @media(prefers-color-scheme:dark){
   :root{
     --bg:#1c1c1e;--card:#2c2c2e;--text:#f5f5f7;--sub:#98989d;
-    --border:#636366;--surface:#3a3a3c;--check:#C0D6E8;
+    --border:#636366;--surface:#3a3a3c;--check:#56a9ff;
     --drawer-sub:#b7b7bf;--drawer-open:#313d4c;--warning-ink:#ffbd65;
   }
 }
@@ -182,7 +182,12 @@ button.update-pill:hover{background:#0066ce}
 .milestone span{font-size:10px;color:var(--sub)}
 .milestone.active span{color:var(--text);font-weight:600}
 .milestone.failed span{color:var(--red);font-weight:600}
-.milestone.skip .milestone-dot{border-style:dashed}
+.milestone{position:relative;isolation:isolate}
+.milestone:not(:last-child)::after{content:"";position:absolute;top:4px;left:50%;width:100%;height:3px;border-radius:2px;background:var(--border);z-index:-1}
+.milestone.done:not(:last-child)::after,.milestone.passed:not(:last-child)::after{background:var(--green)}
+.milestone-dot{outline:3px solid var(--card)}
+.job-card-connection,.job-key-hint{margin-top:8px;font-size:12px;color:var(--drawer-sub)}
+.job-output-path,.env-location{overflow-wrap:anywhere;white-space:pre-line}
 .job-error-action{margin-left:8px;border:1px solid var(--blue);background:var(--card);color:var(--blue);border-radius:var(--r-sm);padding:2px 10px;font-size:11px;cursor:pointer}
 .job-card-error.job-retry-status{color:var(--sub);background:var(--surface);border-color:var(--border)}
 
@@ -369,7 +374,6 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 /* ── Buttons ── */
 .btn-primary{margin-top:16px;width:100%;padding:13px;border:none;border-radius:var(--r-sm);background:var(--blue);color:#fff;font-size:15px;font-weight:600;cursor:pointer;transition:all .15s}
 .btn-primary:disabled{opacity:.35;cursor:not-allowed}
-#startBtn[data-startup-blocked]{background:var(--surface);color:var(--sub);border:1px solid var(--border)}
 #backendFailure{position:fixed;inset:0;margin:auto;max-width:min(480px,85vw);padding:22px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--card);color:var(--text)}
 #backendFailure::backdrop{background:#0006}
 #backendFailure h3,#backendFailure p{margin:0 0 12px}
@@ -420,29 +424,19 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 .job-card-body{background:var(--card);border-radius:var(--r-md);padding:14px 18px}
 .job-card-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
 .job-card-name{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.job-card:is(.job-card-error-terminal,.job-card-interrupted,.job-card-partial) .progress-bar{display:none}
-.job-card .progress-bar{height:4px;background:var(--surface);border-radius:2px;overflow:hidden;margin:6px 0}
-.job-card .progress-fill{height:100%;width:0;background:var(--blue);border-radius:2px;transition:width .3s}
-.job-card .progress-fill.working{animation:pulse 2s ease-in-out infinite}
-.job-card .progress-fill.indeterminate{
-  width:38%!important;background:linear-gradient(90deg,rgba(0,113,227,.35),var(--blue),rgba(0,113,227,.35));
-  animation:slideLoop 1.15s ease-in-out infinite;
-}
-@keyframes slideLoop{0%{transform:translateX(-110%)}100%{transform:translateX(280%)}}
-.job-card-status-row{display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:10px;margin-top:6px}
+.job-card-status-row{display:grid;grid-template-columns:1fr auto;align-items:center;gap:10px;margin-top:6px}
 .job-card-step{font-size:11px;color:var(--sub)}
-.job-card-percent{font-size:12px;color:var(--text);font-weight:600;min-width:38px;text-align:right}
 .job-card-stop{border:1px solid var(--border);background:var(--card);color:var(--red);border-radius:var(--r-sm);padding:4px 10px;font-size:11px;cursor:pointer}
 .job-card-stop:hover{border-color:var(--red);background:rgba(255,59,48,.06)}
 .job-card-result{display:none;gap:8px;margin-top:8px}
-.job-card-result.show{display:flex}
+.job-card-result.show{display:flex;align-items:center;flex-wrap:wrap}
 .job-card-result a{font-size:11px;color:var(--blue);text-decoration:none;padding:4px 10px;border:1px solid var(--border);border-radius:var(--r-sm)}
 .job-card-result a:hover{border-color:var(--blue)}
 .job-card-error{display:none;font-size:11px;color:var(--red);margin-top:4px}
 .job-card-error.show{display:block}
 .job-card-quality{display:none;font-size:11px;color:var(--warning-ink);background:rgba(255,149,0,.10);border:1px solid rgba(255,149,0,.26);border-radius:var(--r-sm);padding:6px 8px;margin-top:6px}
 .job-card-quality.show{display:block}
-.job-card-done .milestones{display:none}
+.job-card-done .milestones,.job-card-done .job-key-hint,.job-card-done .job-card-connection{display:none}
 .job-card-done .job-card-stop{display:none}
 .job-card-done:is(.job-card-restored,.job-card-name-warning) .job-card-stop{display:block}
 .job-card:is(.job-card-done,.job-card-partial) .job-card-stop{color:var(--drawer-sub)}
@@ -455,13 +449,45 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
   .scene-selected .main-input-card{padding-block:14px}
   .scene-selected #videoBox{padding-block:22px;min-height:156px}
   .scene-selected .main-action-panel{gap:8px}
-  .scene-selected #startBtn{margin-top:8px}
+  .scene-selected .start-split{margin-top:8px}
 }
 
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:0.01ms!important;animation-iteration-count:1!important;transition-duration:0.01ms!important}}
 #desktopLifecycle{margin:auto;max-width:min(430px,calc(100vw - 32px));width:100%;box-sizing:border-box;border:1px solid var(--border);border-radius:var(--r-lg);padding:22px;background:var(--card);color:var(--text)}
 #desktopLifecycle::backdrop{background:#18253955}
 #desktopLifecycle .info-modal-actions{flex-wrap:wrap}
+
+[hidden]{display:none!important}
+#languageLine{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px;font-size:13px}
+.app:not(.scene-selected) #languageLine{display:none}
+#langBtn{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:114px;min-height:34px;padding:7px 11px;color:var(--text);background:var(--card);border:1px solid var(--border);border-radius:var(--r-sm);cursor:pointer;font:inherit}
+#langBtn[aria-expanded=true],#langBtn:hover{border-color:var(--blue)}
+.choice-arrow{display:inline-block;width:9px;height:9px;border:solid currentColor;border-width:0 1.6px 1.6px 0;transform:translateY(-2px) rotate(45deg)}
+#autoNote,#keyHint{font-size:12px;color:var(--drawer-sub);line-height:1.55}
+.home-link{border:0;background:none;color:var(--blue);cursor:pointer;font:inherit}
+.home-link:hover{text-decoration:underline}
+#keyHint{text-align:center}
+.start-split{display:flex;align-items:stretch;width:100%;margin-top:16px;border-radius:var(--r-sm);background:var(--blue);color:white}
+.start-split:has([data-startup-blocked]){background:var(--surface);color:var(--sub);outline:1px solid var(--border)}
+.start-split #startBtn,.start-split #outputBtn{margin:0;border:none;background:transparent;color:inherit;cursor:pointer}
+.start-split #startBtn{flex:1;min-width:0;border-radius:var(--r-sm) 0 0 var(--r-sm)}
+#outputBtn{width:56px;position:relative;border-radius:0 var(--r-sm) var(--r-sm) 0}
+#outputBtn::before{position:absolute;content:"";left:0;top:9px;bottom:9px;border-left:1px solid currentColor;opacity:.48}
+.start-split button:not(:disabled):hover,#outputBtn[aria-expanded=true]{background:rgba(0,0,0,.09)}
+#homeMenu{position:fixed;z-index:65;display:flex;flex-direction:column;--menu-corner:11px;--menu-row-corner:6px;overflow:hidden;padding:5px;border:1px solid var(--border);border-radius:var(--menu-corner);background:var(--card);box-shadow:0 3px 7px #1622340a,0 12px 32px #1622341c}
+#homeOptions{overflow:auto;min-height:0;overscroll-behavior:contain}
+#homeMenu button{display:flex;gap:6px;align-items:center;width:100%;min-height:32px;padding:5px 9px;border:0;border-radius:var(--menu-row-corner);background:transparent;color:var(--text);font-family:inherit;font-size:13px;text-align:left;cursor:pointer}
+#homeMenu button:hover,#homeMenu button:focus-visible,#homeMenu button[aria-checked=true]{background:var(--drawer-open);color:var(--blue)}
+#homeMenu button[role=menuitemradio]::before{content:"";width:15px;flex:none}
+#homeMenu button[aria-checked=true]::before{width:5px;height:10px;margin:0 5px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg)}
+#homeMenu button:disabled{opacity:.45;cursor:not-allowed}
+#langMore{border-top:1px solid var(--border)!important;flex:none}
+#langQuery{display:flex;align-items:center;gap:3px;margin-bottom:4px}
+#homeMenu #langBack{width:28px;justify-content:center}
+#langSearch{width:100%;min-width:0}
+#savePathDisplay{overflow-wrap:anywhere}
+.scene-locked #settingsDrawer .api-key-del{display:none}
+@media(max-width:620px){#outputBtn{width:42px}}
 </style>
 </head>
 <body>
@@ -484,7 +510,7 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
     <div><h2>设置</h2><p>常用流程不需要打开这里。需要改模型、字幕样式、翻译方式时再进来。</p></div>
     <button class="drawer-close" id="settingsClose" type="button">×</button>
   </div>
-  <div class="drawer-lock-banner" id="drawerLockBanner">任务进行中，设置暂不可改</div>
+  <div class="drawer-lock-banner" id="drawerLockBanner">任务进行中，可以补充翻译密钥。</div>
   <label class="drawer-pref"><span>鼠标移到左侧边缘时打开设置</span><input type="checkbox" id="edgeHoverToggle"></label>
 
   <div class="acc" id="accDrawer">
@@ -497,10 +523,10 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
     </section>
     <section class="acc-item" data-acc="smart-translate">
       <button class="acc-head" type="button" onclick="toggleAcc('smart-translate')"><div class="nav-icon">智</div><div class="acc-title"><strong>智能翻译</strong><span>API Key</span></div><div class="chev">›</div></button>
-      <div class="acc-body" id="accBodySmartTranslate"></div>
+      <div class="acc-body" id="accBodySmartTranslate"><button type="button" id="continueWithKey" class="home-link" hidden>使用已保存的密钥继续</button></div>
     </section>
     <section class="acc-item" data-acc="output">
-      <button class="acc-head" type="button" onclick="toggleAcc('output')"><div class="nav-icon">出</div><div class="acc-title"><strong>字幕与输出</strong><span>输出方式、字幕样式、保存位置</span></div><div class="chev">›</div></button>
+      <button class="acc-head" type="button" onclick="toggleAcc('output')"><div class="nav-icon">出</div><div class="acc-title"><strong>字幕与输出</strong><span>原视频字幕、字幕样式、保存位置</span></div><div class="chev">›</div></button>
       <div class="acc-body" id="accBodyOutput"></div>
     </section>
   </div>
@@ -563,14 +589,21 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 </div>
 
 <div class="main-action-panel" id="mainActionPanel">
+  <div id="languageLine"><span>原声语言</span><button id="langBtn" type="button" aria-label="选择原声语言" aria-haspopup="menu" aria-controls="homeMenu" aria-expanded="false"><span id="languageName">英语</span><i class="choice-arrow"></i></button><span id="autoNote"><span id="autoChoice">不确定？<button type="button" class="home-link" id="autoBtn">自动识别</button>（需额外时间）</span><span id="autoSelected" hidden>仅本次生效，点击开始后检测</span></span></div>
   <div class="mode-row" id="mainTierToggle" aria-label="字幕生成模式">
     <button class="active" data-v="standard">标准</button>
     <button data-v="precise">精确</button>
   </div>
   <p class="mode-hint" id="modeHint">标准：默认推荐，速度和质量平衡。精确：更慢，字幕准确率更高。</p>
   <div class="main-model-summary" id="mainModelSummary">识别模型：日常推荐 <button type="button" onclick="openSettingsDrawer('model')">更改</button></div>
-  <button class="btn-primary" id="startBtn" data-startup-blocked aria-disabled="true">开始生成字幕</button>
+  <div id="keyHint" hidden><span id="keyHintText"></span> <button type="button" class="home-link" onclick="openSettingsDrawer('api');openKeyGuide()">填写翻译密钥</button></div>
+  <div class="start-split"><button class="btn-primary" id="startBtn" data-startup-blocked aria-disabled="true">开始生成视频（字幕固定）</button><button type="button" id="outputBtn" aria-label="选择输出方式" aria-haspopup="menu" aria-controls="homeMenu" aria-expanded="false"><i class="choice-arrow"></i></button></div>
   <div class="gate-panel" id="gatePanel" aria-live="polite"></div>
+</div>
+
+<div id="homeMenu" hidden>
+  <div id="langQuery" hidden><button id="langBack" type="button" aria-label="返回常用语言">‹</button><input type="text" id="langSearch" aria-label="搜索全部语言" placeholder="搜索全部语言" autocomplete="off"></div>
+  <div id="homeOptions" role="menu"></div><button id="langMore" type="button" hidden>更多语言 ›</button>
 </div>
 
 <!-- ═══════════════ Region 2a: Subtitle Settings ═══════════════ -->
@@ -584,22 +617,11 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
     </div>
     <span style="font-size:11px;color:var(--sub);margin-left:4px">有字幕时新字幕显示在顶部，避免遮挡</span>
   </div>
-  <div class="row" style="margin-top:8px">
-    <span style="font-size:13px;min-width:80px">输出方式</span>
-    <select id="outputModeSelect">
-      <option value="burn">字幕固定在画面上</option>
-      <option value="mux">字幕可在播放器里开关</option>
-      <option value="srt">仅保存字幕文件（.srt）</option>
-      <option value="txt">仅导出纯文稿 (.txt)</option>
-    </select>
-  </div>
-  <div id="audioOnlyHint" style="display:none;font-size:12px;color:var(--sub);margin-top:4px">音频文件可保存为字幕文件（.srt）或纯文稿。</div>
-  <div class="burn-warn" id="burnWarn">保存后，成品画面里的字幕无法改动或去掉。</div>
-  <div class="info-note" id="muxHint" style="display:none">视频画质保持原样。播放时可在支持字幕的播放器里开关字幕。</div>
   <div class="row" style="font-size:12px;color:var(--sub);margin-top:4px">
-    <span style="min-width:80px">保存位置</span>
+    <span style="min-width:80px">成品保存位置</span>
     <span id="savePathDisplay">成品</span>
-    <button id="savePathBtn" style="font-size:11px;background:none;border:none;color:var(--blue);cursor:pointer;padding:0">查看或更改保存位置</button>
+    <button id="savePathBtn" style="font-size:11px;background:none;border:none;color:var(--blue);cursor:pointer;padding:0">更改位置</button>
+    <button id="savePathDefault" class="home-link" type="button">恢复默认</button>
   </div>
 </div>
 
@@ -802,10 +824,11 @@ const State={
   desktopSourcePath:null,
   localPath:null,
   sourceUrl:null,
+  autoSource:false,
   doneJobConfig:null,
   availableBackends:{llm:[]},
   settings:{
-    subtitles:"no",outputMode:"burn",model:DEFAULT_MODEL,
+    subtitles:"no",outputMode:"burn",source_language:"en",model:DEFAULT_MODEL,
     apiKeys:[],savePath:"",
     transcriptionTier:"standard",
     style:{font:"Sarasa UI SC",size:72,color:"white",outlineColor:"black",bgColor:"transparent"}
@@ -828,10 +851,11 @@ const envCheckingMarkup=$('envPill').innerHTML;
 let envRequest=0;
 let _prepareBannerActive=false;
 let _prepareFailure=null;
-const CUDA_IGNORE_KEY='tingmo-cuda-ignored-version';
+let modelStatusRequest=0;
 function showEnvChecking(){
   const pill=$('envPill');
   pill.innerHTML=envCheckingMarkup;
+  delete pill.renderedLamps;
   pill.classList.add('show');
 }
 function reloadEnv(){
@@ -875,6 +899,7 @@ function _envComponents(d){
     if(o.model_ready===false)return{dot:'err',text:copy.no_model,repairable:true,preparable:true};
     if(o.runtime_ready===false)return{dot:'err',text:copy.runtime||copy.bad,repairable:false,preparable:false};
     if(o.ready===false)return{dot:'err',text:copy.bad,repairable:false,preparable:true};
+    if(o.ready!==true&&o.model_ready!==true&&o.installed!==true)return{dot:'checking',text:'正在检查',repairable:false,preparable:false};
     return{dot:'ok',text:copy.ok,repairable:false,preparable:false};
   };
   const asr=split(qa,_COMP_COPY.qwen_asr);
@@ -882,7 +907,7 @@ function _envComponents(d){
   const enhanceOk=asr.dot==='ok'&&align.dot==='ok';
   return [
     {key:'voice',name:'语音识别',...split(wh,_COMP_COPY.whisper)},
-    {key:'enhance',name:'识别增强',dot:enhanceOk?'ok':'err',text:enhanceOk?_COMP_COPY.qwen_asr.ok:[asr.text,align.text].filter(Boolean).join('。'),repairable:asr.repairable||align.repairable,preparable:asr.preparable||align.preparable},
+    {key:'enhance',name:'识别增强',dot:enhanceOk?'ok':[asr.dot,align.dot].includes('err')?'err':'checking',text:enhanceOk?_COMP_COPY.qwen_asr.ok:[asr.text,align.text].filter(Boolean).join('。'),repairable:asr.repairable||align.repairable,preparable:asr.preparable||align.preparable},
     {key:'sound',name:'声音分类',...split(sv,_COMP_COPY.sensevoice)},
     {key:'video',name:'视频处理',dot:ff.installed?'ok':'err',text:ff.installed?'视频处理已就绪':'视频处理组件缺失',repairable:false,preparable:false}
   ];
@@ -890,16 +915,17 @@ function _envComponents(d){
 function renderEnvStatusLine(items){
   const pill=$('envPill');
   if(!pill)return;
-  pill.innerHTML=items.map(it=>{
+  const markup=items.map(it=>{
     const content=`<span class="env-dot ${it.dot}"></span>${it.name}`;
     return it.open?`<a class="env-status-item is-link" id="envState${it.key}" href="#envBanner">${content}</a>`:
       `<span class="env-status-item" id="envState${it.key}">${content}</span>`;
   }).join('');
+  if(pill.renderedLamps!==markup){pill.innerHTML=markup;pill.renderedLamps=markup}
   for(const it of items){
     const node=$('envState'+it.key);
     if(node){
       node.title=it.detail||it.text||'';
-      if(it.open)node.onclick=it.open;
+      node.onclick=it.open||null;
     }
   }
 }
@@ -907,114 +933,94 @@ function renderEnv(d){
   latestEnvStatus=d;
   const ff=d.ffmpeg||{};
   const items=_envComponents(d);
-  const blocking=items.filter(it=>it.dot==='err');
-  const cuda=d.cuda_component?.available?d.cuda_component:{};
-  const cudaTexts={
-    enabled:'识别增强的显卡加速已启用',
-    restart_required:'显卡加速已通过检查，等待启用',
-    not_installed:'显卡加速组件尚未安装',
-    incompatible:'显卡组件版本不匹配或文件不完整',
-    probe_failed:'显卡加速检查没通过',
-    load_failed:'听墨没能启用显卡加速'
-  };
-  const cudaProbeFailed=cuda.status==='probe_failed';
-  const cudaText=cuda.reason||cudaTexts[cuda.status];
-  const enabling=typeof cudaEnabling!=='undefined'&&cudaEnabling;
-  const cudaOnly=blocking.length===0&&cuda.available&&cuda.status!=='enabled'&&(!_prepareFailure||_prepareFailure.cuda);
-  const canIgnore=cudaOnly&&cuda.status!=='restart_required'&&!_prepareBannerActive&&!enabling;
-  const version=canIgnore?$('versionTag')?.textContent:'';
-  const ignored=version&&localStorage.getItem(CUDA_IGNORE_KEY)===version;
-  if(cuda.available){
-    const failed=_prepareFailure?.cuda||['incompatible','probe_failed','load_failed'].includes(cuda.status);
-    const detail=_prepareFailure?.cuda?_prepareFailure.message:cudaText;
-    const open=ignored?e=>{
-      e.preventDefault();
-      localStorage.removeItem(CUDA_IGNORE_KEY);
-      renderEnv(d);
-    }:null;
-    items.push({key:'cuda',dot:cuda.status==='enabled'?'ok':failed?'err':'warn',name:'显卡组件',detail,open});
+  const cuda=d.cuda_component||{};
+  const p=modelDownloads.prepare||{};
+  if(cuda.available||p.lamps?.gpu_acceleration&&p.lamps.gpu_acceleration.state!=='not_applicable'){
+    items.push({key:'cuda',name:'显卡组件',dot:cuda.status==='enabled'?'ok':'warn',text:cuda.reason||'显卡组件尚未启用'});
+  }
+  const ids={voice:'speech_recognition',enhance:'recognition_enhancement',sound:'sound_classification',video:'video_processing',cuda:'gpu_acceleration'};
+  const dots={ready:'ok',failed:'err',missing:'warn',accepted:'warn',restart_required:'warn',
+    checking:'checking',preparing:'checking',repairing:'checking',verifying_files:'checking'};
+  for(const item of items){
+    const lamp=p.lamps?.[ids[item.key]];
+    // 开机有的灯（例如随包的视频处理）由环境检查确认，空闲时的文件库存不能证明运行正常。
+    if(lamp&&dots[lamp.state]&&!(p.phase==='idle'&&item.dot==='err'&&lamp.state==='ready')){
+      item.dot=dots[lamp.state];
+      item.text=item.name+' · '+({ok:'已就绪',err:'需要修复',warn:'尚未就绪',checking:'正在检查或准备'}[item.dot]);
+    }
+    if(item.key==='cuda'&&p.using_cpu){
+      item.dot='warn';item.text='正在使用处理器，点击重新修复显卡组件';
+      item.open=e=>{e.preventDefault();repairFlow()};
+    }
   }
   renderEnvStatusLine(items);
   $('envPill').classList.add('show');
-  if(!_prepareBannerActive&&!enabling){
-    if(ignored)$('envBanner').classList.remove('show');
-    else renderEnvBanner(d,blocking,cuda,cudaText,cudaProbeFailed,cudaOnly,version);
+  if(!cudaEnabling){
+    if(p.running||p.repair?.repairing)renderPrepareBanner(p);
+    else renderEnvBanner(d,p,modelDownloads.prepare_action);
   }
-  if(typeof refreshStartupButton==='function')refreshStartupButton();
-  // Fix #9: disable burn when libass missing; disable burn+mux when ffmpeg missing
   window._hasFfmpeg=Boolean(ff.installed);
   window._hasLibass=Boolean(ff.installed&&ff.has_libass);
-  const bs=document.getElementById('outputModeSelect');
-  if(bs){
-    if(!window._hasFfmpeg){
-      if(bs.value==='burn'||bs.value==='mux'){bs.value='srt';bs.dispatchEvent(new Event('change'));}
-    }else if(!window._hasLibass){
-      if(bs.value==='burn'){bs.value='mux';bs.dispatchEvent(new Event('change'));}
-    }
-    syncOutputModeUI();
-  }
+  if(!settingsLocked)refreshStartBtn();
+  refreshStartupButton();
 }
-function renderEnvBanner(d,blocking,cuda,cudaText,cudaProbeFailed,cudaOnly,ignoreVersion){
-  const b=$('envBanner');
-  const allReady=blocking.length===0;
-  const failure=_prepareFailure?.cuda&&!cudaOnly?null:_prepareFailure;
-  if(allReady&&!cudaOnly&&!failure){
-    b.classList.remove('show');
-    return;
-  }
+function renderEnvBanner(d,p,action){
+  const b=$('envBanner'),cuda=d.cuda_component||{};
+  const issues=Array.isArray(p.issues)?p.issues:[];
+  const restart=cuda.status==='restart_required'||p.lamps?.gpu_acceleration?.state==='restart_required';
+  const repair=action==='repair';
+  const primary=restart&&!repair?{label:'重启启用',run:()=>restartCudaIfIdle(true)}:
+    repair?{label:'修复',run:()=>repairFlow()}:action==='prepare'?{label:'一键准备',run:()=>startPrepareNow()}:null;
+  if(!primary&&!_prepareFailure&&p.can_accept_current_state!==true){b.classList.remove('show');return}
   const ffmpegMissing=d.ffmpeg?.installed===false;
-  const canPrepare=!ffmpegMissing&&blocking.some(it=>it.preparable===true);
-  const repairable=d.model_repair?.has_downloads===true&&blocking.some(it=>it.repairable===true);
-  const targets=d.model_repair?.targets||[];
-  let action;
-  const restartRequired=cuda.status==='restart_required';
-  if(failure){
-    action={label:'重试',run:failure.retry};
-  }else if(cudaOnly){
-    action=restartRequired?{label:'重启启用',run:()=>restartCudaIfIdle(true)}:
-      {label:cuda.action==='upgrade'?'一键升级':'安装显卡组件',run:()=>startPrepareNow(true)};
-  }else if(repairable&&(canPrepare||targets.length)){
-    // 有受损的安装记录时走文件级修复。新增或下载了一部分的组件走补齐流程。
-    const target=targets.length===1?targets[0]:undefined;
-    action={label:'一键修复',run:targets.length?()=>repairFlow(target):()=>startPrepareNow()};
-  }else if(canPrepare){
-    action={label:'一键准备',run:()=>startPrepareNow()};
-  }
-  const showLocation=action&&(!cudaOnly||!restartRequired);
-  const videoHelp=d.ffmpeg?.bundled===false?
-    '<div class="env-location">视频处理组件缺失。<details><summary>查看源码版安装方法</summary>macOS 终端运行 <code>brew install ffmpeg-full</code>。Windows 到 ffmpeg.org 下载 full build。</details></div>':
-    '<div class="env-location">视频处理组件缺失，请重新安装听墨。</div>';
   b.className='env-banner show warn';
   b.innerHTML='<div class="env-banner-row"><div class="env-banner-text grow"><strong id="envBannerTitle"></strong>'+
-    (ffmpegMissing?videoHelp:'')+
-    (showLocation?'<div class="env-location"><span id="prepareSavePath"></span> <a href="#" id="prepareDataLocation" hidden>更改位置</a></div>':'')+
-    (cudaOnly?'<div class="env-location">仍可生成字幕。识别增强暂用处理器，速度可能较慢。语音识别会单独检查能否用显卡。 <a href="#" id="envBannerLogs">打开日志文件夹</a></div>':'')+'</div>'+
-    (action?'<button type="button" class="btn-small" id="envBannerAction"></button>':'')+
-    (ignoreVersion?'<button type="button" class="btn-plain" id="envBannerIgnore">忽略</button>':'')+'</div>';
-  const missingTitle='还缺少生成字幕所需的组件'+(cudaProbeFailed?'。'+cudaText:'');
-  $('envBannerTitle').textContent=failure?.message||
-    (allReady?cudaText||'可安装显卡加速组件':missingTitle);
-  if(action){
-    const button=$('envBannerAction');
-    button.textContent=action.label;
-    button.onclick=async()=>{
-      if(_prepareBannerActive)return;
-      button.disabled=true;
-      try{await action.run()}finally{button.disabled=false}
-    };
+    '<div class="env-location" id="prepareReason"></div><div class="env-location" id="prepareSavePath"></div>'+
+    '<a href="#" class="home-link" id="prepareDataLocation" hidden>更改模型和任务文件的位置</a>'+
+    (cuda.available?'<div class="env-location"><a href="#" id="envBannerLogs">打开日志文件夹</a></div>':'')+'</div>'+
+    '<button type="button" class="btn-small" id="envBannerAction"></button>'+
+    (p.can_accept_current_state===true?'<button class="btn-plain" id="acceptPrepareState">接受现状</button>':'')+'</div>';
+  const lamp=p.lamp_name||p.lamps?.[p.lamp_id]?.name;
+  $('envBannerTitle').textContent=_prepareFailure?.message||(restart&&!repair?'显卡加速已通过检查，等待启用':
+    p.phase==='stopped'?(lamp||'组件')+'准备中断':issues.length?'组件需要修复':
+    repair?'检查并修复所需组件':'准备好所需组件后，就能开始听写');
+  const reasons=issues.map(issue=>{
+    const name=issue.lamp_name||p.lamps?.[issue.lamp_id]?.name||'';
+    const description=issue.message||'';
+    return [name&&!description.startsWith(name)?name:'',description,issue.suggestion,issue.target_dir].filter(Boolean).join(' ');
+  });
+  if(ffmpegMissing){
+    reasons.push(d.ffmpeg.bundled===false?'视频处理组件缺失。':'视频处理组件缺失，请重新安装听墨。');
+    if(d.ffmpeg.bundled===false){
+      const help=document.createElement('details');
+      help.innerHTML='<summary>查看源码版安装方法</summary>macOS 终端运行 <code>brew install ffmpeg-full</code>。Windows 到 ffmpeg.org 下载 full build。';
+      b.appendChild(help);
+    }
   }
-  if(showLocation)updatePrepareSavePath();
-  if(ignoreVersion)$('envBannerIgnore').onclick=()=>{
-    if(_prepareBannerActive)return;
-    localStorage.setItem(CUDA_IGNORE_KEY,ignoreVersion);
-    renderEnv(d);
+  if(cuda.reason&&!p.using_cpu)reasons.push(cuda.reason);
+  if(!reasons.length&&repair)reasons.push('将核对所需组件，只修复有问题的文件。');
+  if(p.can_accept_current_state===true)reasons.push('仍可使用处理器，听写速度可能较慢。');
+  $('prepareReason').textContent=reasons.join('\n');
+  const run=_prepareFailure?.retry||primary?.run;
+  const button=$('envBannerAction');button.hidden=!run;button.textContent=_prepareFailure?'重试':primary?.label||'';
+  button.onclick=async()=>{if(!run||_prepareBannerActive)return;button.disabled=true;try{await run()}finally{button.disabled=false}};
+  if(p.can_accept_current_state===true)$('acceptPrepareState').onclick=async e=>{
+    e.currentTarget.disabled=true;
+    try{
+      const res=await fetch('/api/prepare/accept',{method:'POST'});
+      const result=await res.json();
+      if(!res.ok||result.using_cpu!==true)throw new Error(result.error||'暂时无法接受现状');
+      showToast(result.message||'本次将使用处理器');
+    }catch(error){showToast(error.message)}
+    await fetchModelStatus();
   };
-  if(cudaOnly)$('envBannerLogs').onclick=async e=>{
+  updatePrepareSavePath();
+  if(cuda.available)$('envBannerLogs').onclick=async e=>{
     e.preventDefault();
     try{
       const response=await fetch('/api/logs/open',{method:'POST',headers:{'X-Video-Subber-Action':'open-logs'}});
       if(!response.ok)throw new Error();
-    }catch(e){showToast('无法打开日志文件夹，请稍后重试。')}
+    }catch(error){showToast('无法打开日志文件夹，请稍后重试。')}
   };
 }
 // ============ Backends ============
@@ -1087,22 +1093,24 @@ lpi.addEventListener('input',()=>{
     State.localPath=null;sbtn.disabled=true;refreshStartBtn();
     rejectInput(p.split(/[\\/]/).pop(),fileKind(p));return
   }
-  if(p){State.localPath=p;State.desktopSourcePath=null;State.videoFile=null;State.sourceUrl=null;uri.value='';State.doneJobConfig=null;df.style.display='none';sbtn.disabled=false;refreshStartBtn()}
+  if(p){State.autoSource=false;State.localPath=p;State.desktopSourcePath=null;State.videoFile=null;State.sourceUrl=null;uri.value='';State.doneJobConfig=null;df.style.display='none';sbtn.disabled=false;refreshStartBtn()}
   else{State.localPath=null;refreshStartBtn()}
 });
 uri.addEventListener('input',()=>{
   $('vbSub').videoChoice={};
+  State.autoSource=false;
   const u=uri.value.trim();
   if(u){State.sourceUrl=u;State.desktopSourcePath=null;State.videoFile=null;State.localPath=null;lpi.value='';State.doneJobConfig=null;df.style.display='none';sbtn.disabled=false;refreshStartBtn()}
   else{State.sourceUrl=null;refreshStartBtn()}
 });
 // 链接是边输入边生效的，输入完（回车/失焦）才切到第二幕，避免打字时输入框消失
 uri.addEventListener('keydown',e=>{if(e.key==='Enter')uri.blur()});
+uri.addEventListener('paste',()=>requestAnimationFrame(()=>{if(uri.value.trim()===State.sourceUrl)uri.dispatchEvent(new Event('change'))}));
 uri.addEventListener('change',()=>{
   const u=uri.value.trim();
   if(u&&/^https?:\/\//i.test(u)){
     showVideoBox(u.split('/').pop().split('?')[0]||'在线视频','视频链接');
-    setScene('selected');
+    setScene('selected');refreshStartBtn();
   }
 });
 // P462：支持的输入格式。**只有一份清单**——accept 属性和这里都从它来，
@@ -1133,6 +1141,7 @@ function rejectInput(name,kind){
 function selectFile(f, sourcePath=null){
   const kind=fileKind(f.name);
   if(kind!=='video'&&kind!=='audio'){rejectInput(f.name,kind);return}
+  State.autoSource=false;
   State.videoFile=f;State.desktopSourcePath=sourcePath;State.localPath=null;lpi.value='';State.sourceUrl=null;uri.value='';State.doneJobConfig=null;
   const size=Number.isFinite(f.size)?(f.size/1024/1024).toFixed(0)+'MB':'';
   df.style.display='block';df.textContent=f.name+(size?' ('+size+')':'');
@@ -1168,6 +1177,7 @@ function _settingsMatchDone(){
   const c=State.doneJobConfig;if(!c)return false;const s=State.settings;
   if(String(s.subtitles)!==String(c.subtitles??'no'))return false;
   if(String(normalizeJobOutputMode(s))!==String(normalizeJobOutputMode(c)))return false;
+  if((s.source_language||'en')!==(c.source_language||'en')||State.autoSource)return false;
   if(String(s.model)!==String(c.model??DEFAULT_MODEL))return false;
   if(JSON.stringify(s.apiKeys||[])!==JSON.stringify(c.apiKeys||[]))return false;
   if(JSON.stringify(s.style||{})!==JSON.stringify(c.style||{}))return false;
@@ -1189,31 +1199,43 @@ function inputIsAudioOnly(){
 // 注意只改**显示**，不动 State.settings.outputMode——那是用户的设置，
 // 换回视频文件时要原样恢复。
 function effectiveOutputMode(){
-  const mode=State.settings.outputMode;
-  return inputIsAudioOnly()&&(mode==='burn'||mode==='mux')?'srt':mode;
+  const mode=State.settings.outputMode||'burn';
+  if((inputIsAudioOnly()||window._hasFfmpeg===false)&&['burn','mux'].includes(mode))return 'srt';
+  return mode==='burn'&&window._hasLibass===false?'mux':mode;
 }
-// 输出方式相关的界面显隐**全部在这里**，别处只准调用它。
-// 外审第五轮②：这段显隐原本散在三处（下拉框 change、加载配置、这里），
-// 改按钮文案时只改到其中一处，于是拖 mp3 时按钮写着「生成字幕」，
-// 底下还挂着「烧录后字幕将永久固定在视频画面上」——自相矛盾。
-// **同一件事三份，改一处漏两处**（CLAUDE.md 第四问的第一种形状）。
+const OUTPUT_CHOICES={
+  burn:['字幕固定在画面上','开始生成视频（字幕固定）'],
+  mux:['字幕可在播放器里开关','开始生成视频（字幕可开关）'],
+  srt:['仅保存字幕文件（SRT）','开始导出字幕文件（SRT）'],
+  txt:['仅导出纯文稿（TXT）','开始导出纯文稿（TXT）']
+};
+const commonLanguages=['en','zh','ja','ru','ko'];
+const languageNames={en:'英语',zh:'中文',ja:'日语',ru:'俄语',ko:'韩语',yue:'粤语',jw:'爪哇语'};
+const regionNames=new Intl.DisplayNames(['zh-CN'],{type:'language'});
+let allSourceLanguages=[], languageRequest=null, menuKind='';
+let preferenceWrites=Promise.resolve();
+function languageName(code){
+  if(Object.hasOwn(languageNames,code))return languageNames[code];
+  try{return regionNames.of(code)||code}catch{return code}
+}
+function selectedLanguage(){
+  return State.autoSource?'auto':State.settings.source_language||'en';
+}
+function hasTranslationKey(){
+  return (State.settings.apiKeys||[]).some(entry=>entry.platform&&entry.key?.trim());
+}
 function syncOutputModeUI(){
-  const sel=$('outputModeSelect');if(!sel)return;
-  const audioOnly=inputIsAudioOnly();
-  const mode=effectiveOutputMode();
-  sel.value=mode;
-  for(const option of sel.options){
-    if(option.value==='burn')option.disabled=audioOnly||window._hasFfmpeg===false||window._hasLibass===false;
-    if(option.value==='mux')option.disabled=audioOnly||window._hasFfmpeg===false;
-  }
-  const hint=$('audioOnlyHint');
-  if(hint)hint.style.display=audioOnly?'block':'none';
-  const burnWarn=$('burnWarn');
-  if(burnWarn)burnWarn.style.display=mode==='burn'?'block':'none';
-  const muxHint=$('muxHint');
-  if(muxHint)muxHint.style.display=mode==='mux'?'block':'none';
-  const styleSec=$('styleSubSection');
-  if(styleSec)styleSec.style.display=mode==='burn'?'block':'none';
+  const mode=effectiveOutputMode(),lang=selectedLanguage();
+  $('styleSubSection').style.display=mode==='burn'?'block':'none';
+  $('languageName').textContent=lang==='auto'?'自动识别':languageName(lang);
+  $('autoChoice').hidden=State.autoSource;
+  $('autoSelected').hidden=!State.autoSource;
+  const hasInput=Boolean(State.videoFile||State.localPath||State.sourceUrl);
+  const hint=$('keyHint');
+  hint.hidden=mode==='txt'||hasTranslationKey()||(hasInput&&['zh','yue'].includes(lang));
+  $('keyHintText').textContent=!hasInput?'外语字幕需要翻译密钥，中文和纯文稿无需填写。':
+    lang==='auto'?'如果识别为外语，听写完成后会等你填写翻译密钥。':
+    '当前选择的是'+languageName(lang)+'原声，生成中文字幕需要翻译密钥。';
 }
 function refreshStartBtn(){
   sbtn.disabled=false;
@@ -1222,23 +1244,151 @@ function refreshStartBtn(){
   if(typeof cudaEnabling!=='undefined'&&cudaEnabling){
     sbtn.disabled=true;sbtn.textContent='正在启用显卡加速…';return;
   }
-  const mode=effectiveOutputMode();
-  if(!State.videoFile&&!State.localPath&&!State.sourceUrl&&mode!=='txt'){sbtn.textContent='开始生成字幕';return}
-  const _modeLabels={burn:'开始生成带字幕的视频',mux:'开始生成带字幕的视频',srt:'开始生成字幕',txt:'开始导出纯文稿'};
-  sbtn.textContent=_modeLabels[mode]||'开始生成字幕'
+  sbtn.textContent=OUTPUT_CHOICES[effectiveOutputMode()][1];
 }
+function choosePreference(key,value){
+  if(settingsLocked)return;
+  if(key==='source_language')State.autoSource=false;
+  State.settings[key]=value;
+  startupSettingsEdited=true;
+  if(startupSettingsBaseline)(State.startupPreferenceEdits??={})[key]=value;
+  refreshStartBtn();
+  // 快速连续点选时，按点击顺序落盘。普通设置和任务恢复不写这个接口。
+  preferenceWrites=preferenceWrites.then(async()=>{
+    const response=await fetch('/api/preferences',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({[key]:value})});
+    if(!response.ok)throw new Error();
+  }).catch(()=>showToast('本次选择已生效，但未能记住。请重新点选以保存。'));
+}
+function closeHomeMenu(focus=false){
+  if(!menuKind)return;
+  const ref=$(menuKind==='output'?'outputBtn':'langBtn');
+  ref.setAttribute('aria-expanded','false');
+  $('homeMenu').hidden=true;menuKind='';
+  if(focus)ref.focus({preventScroll:true});
+}
+function positionHomeMenu(){
+  if(!menuKind)return;
+  const menu=$('homeMenu'),output=menuKind==='output';
+  const anchor=$(output?'outputBtn':'langBtn').getBoundingClientRect();
+  const below=innerHeight-anchor.bottom-12,above=anchor.top-12;
+  const down=below>=Math.min(menu.scrollHeight,224)||below>=above;
+  menu.style.width=Math.min(innerWidth-20,output?260:menuKind==='all'?222:155)+'px';
+  menu.style.maxHeight=Math.max(65,Math.min(menuKind==='all'?298:224,down?below:above))+'px';
+  menu.style.left=Math.max(8,Math.min(output?anchor.right-menu.offsetWidth:anchor.left,innerWidth-menu.offsetWidth-8))+'px';
+  menu.style.top=Math.max(5,down?anchor.bottom+5:anchor.top-menu.offsetHeight-5)+'px';
+}
+function renderHomeOptions(){
+  const output=menuKind==='output',all=menuKind==='all',list=$('homeOptions');
+  list.replaceChildren();
+  list.setAttribute('aria-label',output?'输出方式':all?'全部语言':'常用语言');
+  const query=$('langSearch').value.trim().toLowerCase();
+  const options=output?Object.keys(OUTPUT_CHOICES):all?allSourceLanguages:commonLanguages;
+  for(const value of options){
+    const name=output?OUTPUT_CHOICES[value][0]:languageName(value);
+    if(all&&query&&!name.includes(query)&&!value.includes(query))continue;
+    const button=document.createElement('button');
+    button.type='button';button.textContent=name;button.dataset.value=value;
+    button.setAttribute('role','menuitemradio');
+    button.setAttribute('aria-checked',String(value===(output?effectiveOutputMode():selectedLanguage())));
+    button.disabled=output&&((['burn','mux'].includes(value)&&(inputIsAudioOnly()||window._hasFfmpeg===false))||
+      (value==='burn'&&window._hasLibass===false));
+    button.onclick=()=>{choosePreference(output?'outputMode':'source_language',value);closeHomeMenu(true)};
+    list.appendChild(button);
+  }
+  if(!list.childElementCount)list.textContent=languageRequest?'正在读取语言…':allSourceLanguages.length?'未找到匹配语言':'暂时无法读取语言，请重新打开。';
+  list.scrollTop=0;
+}
+async function openHomeMenu(kind){
+  if(settingsLocked)return;
+  if(menuKind===kind){closeHomeMenu(true);return}
+  closeHomeMenu();menuKind=kind;
+  const output=kind==='output',all=kind==='all';
+  $(output?'outputBtn':'langBtn').setAttribute('aria-expanded','true');
+  $('homeMenu').hidden=false;$('langQuery').hidden=!all;$('langMore').hidden=kind!=='common';$('langSearch').value='';
+  if(all&&!allSourceLanguages.length&&!languageRequest){
+    languageRequest=fetch('/api/source-languages').then(async response=>{
+      if(!response.ok)throw new Error();
+      const {supported}=await response.json();
+      allSourceLanguages=supported.filter(code=>typeof code==='string'&&/^[a-z]{2,3}$/.test(code));
+    }).catch(()=>showToast('暂时无法读取完整语言列表')).finally(()=>{
+      languageRequest=null;
+      if(menuKind==='all'){renderHomeOptions();positionHomeMenu()}
+    });
+  }
+  renderHomeOptions();positionHomeMenu();
+  const focus=all?$('langSearch'):$('homeOptions').querySelector('[aria-checked=true]')||$('homeOptions').querySelector('button:not(:disabled)');
+  focus?.focus({preventScroll:true});
+}
+$('outputBtn').onclick=()=>openHomeMenu('output');
+$('langBtn').onclick=()=>openHomeMenu('common');
+$('langMore').onclick=()=>openHomeMenu('all');
+$('langBack').onclick=()=>openHomeMenu('common');
+$('langSearch').oninput=()=>{renderHomeOptions();positionHomeMenu()};
+$('autoBtn').onclick=()=>{if(!settingsLocked){State.autoSource=true;closeHomeMenu();refreshStartBtn()}};
+document.addEventListener('pointerdown',e=>{if(menuKind&&!e.target.closest('#homeMenu,#outputBtn,#langBtn'))closeHomeMenu()});
+$('homeMenu').addEventListener('keydown',e=>{
+  if(e.isComposing)return;
+  if(e.key==='Escape'){e.preventDefault();if(menuKind==='all')openHomeMenu('common');else closeHomeMenu(true);return}
+  if(e.key==='Enter'&&e.target===$('langSearch')){e.preventDefault();$('homeOptions').querySelector('button')?.click();return}
+  if(!['ArrowDown','ArrowUp'].includes(e.key))return;
+  const buttons=[...$('homeMenu').querySelectorAll('button:not(:disabled)')].filter(b=>b.offsetHeight);
+  if(buttons.length){e.preventDefault();buttons[(buttons.indexOf(document.activeElement)+(e.key==='ArrowUp'?-1:1)+buttons.length)%buttons.length].focus()}
+});
+$('homeMenu').addEventListener('focusout',e=>{if(e.relatedTarget&&!e.relatedTarget.closest('#homeMenu,#langBtn,#outputBtn'))closeHomeMenu()});
+window.addEventListener('resize',positionHomeMenu);
+window.addEventListener('scroll',positionHomeMenu);
 
 // ============ Save Path ============
 let _savePathChangedForResume=localStorage.getItem('resumeSavePathChoice')!==null;
 $('savePathBtn').addEventListener('click',()=>{
-  if(!settingsLocked)viewDataDirectories(true);
+  if(!settingsLocked)changeOutputLocation(false);
 });
-let actualOutputDirectory='', downloadDirectory='', outputDirectoryRequest=0;
+$('savePathDefault').onclick=()=>{if(!settingsLocked)changeOutputLocation(true)};
+async function chooseOutputPath(){
+  if(!desktopInvoke){showToast('请在听墨桌面窗口选择成品文件夹。');return null}
+  const folder=await desktopInvoke('desktop_pick_video',{folder:true});
+  return folder?validateOutputPath(folder):null;
+}
+async function validateOutputPath(folder){
+  const response=await fetch('/api/data-directory/output',{
+    method:'POST',headers:{'Content-Type':'application/json','X-Video-Subber-Action':'change-data-directory'},
+    body:JSON.stringify({path:folder})
+  });
+  const result=await response.json();
+  if(!response.ok||typeof result.savePath!=='string')throw new Error(result.error||'无法使用所选成品文件夹');
+  return result.savePath;
+}
+async function changeOutputLocation(reset){
+  const button=$('savePathBtn'),restore=$('savePathDefault');
+  if(button.disabled)return;
+  button.disabled=true;restore.disabled=true;
+  try{
+    const path=reset?await validateOutputPath(''):await chooseOutputPath();
+    if(path===null||settingsLocked)return;
+    const previous=State.settings.savePath;
+    State.settings.savePath=path;
+    if(!await saveConfig()){
+      State.settings.savePath=previous;
+      await saveConfig();
+      throw new Error('无法保存成品位置，请稍后重试');
+    }
+    outputDirectoryRequest++;actualOutputDirectory=path;
+    _savePathChangedForResume=true;
+    localStorage.setItem('resumeSavePathChoice',path);
+    updateSavePathDisplay();await loadActualOutputDirectory();
+  }catch(error){showToast(error.message||'无法打开文件夹选择窗口')}
+  finally{button.disabled=false;restore.disabled=!State.settings.savePath}
+}
+let actualOutputDirectory='', outputDirectoryRequest=0;
 let canChangeDataRoot=false;
-function updateSavePathDisplay(){$('savePathDisplay').textContent=actualOutputDirectory||State.settings.savePath||'默认成品文件夹'}
+function updateSavePathDisplay(){
+  $('savePathDisplay').textContent=actualOutputDirectory||State.settings.savePath||'默认成品文件夹';
+  $('savePathDefault').disabled=!State.settings.savePath;
+}
 function updatePrepareSavePath(){
   const path=$('prepareSavePath');
-  if(path)path.textContent=downloadDirectory?'模型与组件将下载到：'+downloadDirectory:'正在读取模型与组件保存位置…';
+  const p=modelDownloads.prepare||{};
+  if(path)path.textContent=[p.model_dir?'模型目录　'+p.model_dir:'',p.cuda_dir&&p.lamps?.gpu_acceleration?.state!=='not_applicable'?'显卡目录　'+p.cuda_dir:''].filter(Boolean).join('\n');
   const link=$('prepareDataLocation');
   if(link){
     link.hidden=!canChangeDataRoot;
@@ -1248,7 +1398,6 @@ function updatePrepareSavePath(){
 function showActualOutputDirectory(data){
   if(typeof data?.output==='string'&&data.output){actualOutputDirectory=data.output;updateSavePathDisplay()}
   canChangeDataRoot=data?.fixed_root===false&&typeof data.root==='string'&&!!data.root;
-  if(typeof data?.root==='string'&&data.root)downloadDirectory=data.fixed_root&&data.models?data.models:data.root;
   updatePrepareSavePath();
 }
 async function loadActualOutputDirectory(){
@@ -1265,7 +1414,6 @@ async function loadActualOutputDirectory(){
 
 // ============ Subtitle ============
 $('subToggle').addEventListener('click',e=>{if(e.target.tagName!=='BUTTON')return;e.target.parentElement.querySelectorAll('button').forEach(b=>b.classList.remove('active'));e.target.classList.add('active');State.settings.subtitles=e.target.dataset.v;refreshStartBtn();updatePreview()});
-$('outputModeSelect').addEventListener('change',()=>{State.settings.outputMode=$('outputModeSelect').value;refreshStartBtn()});
 
 // ============ Model Slider ============
 let modelDownloads={}; // model_id → {downloading, progress}
@@ -1273,29 +1421,23 @@ let pendingDeleteModel=null;
 let pendingDeleteTimer=null;
 
 async function fetchModelStatus(){
-  const generation=backendPollGeneration;
+  const generation=backendPollGeneration,request=++modelStatusRequest,selected=State.settings.model;
   try{
     const r=await fetch('/api/models/status',{cache:'no-store'});
     if(!r.ok)return;
     const data=await r.json();
-    if(generation!==backendPollGeneration)return;
+    if(generation!==backendPollGeneration||request!==modelStatusRequest||selected!==State.settings.model)return;
     _backendReachable=true;
     modelDownloads=data;
     // Dev simulate: ?nomodels=1 forces all models to appear as not downloaded
     if((new URLSearchParams(location.search)).get('nomodels')==='1'){
       Object.keys(modelDownloads).forEach(k=>{if(modelDownloads[k]&&typeof modelDownloads[k]==='object')modelDownloads[k].downloaded=false});
     }
-    // 页面加载时准备/修复还在跑 → 恢复进度横幅
     const p=data.prepare;
-    if(p&&!_prepareBannerActive){
-      if(p.running||p.repair?.repairing){
-        renderPrepareBanner(p);
-        pollPrepareUntilDone(null,p.repair?.repairing?'repair':'prepare',p.cuda_queued===true);
-      }else if(!_prepareFailure){
-        _prepareFailure=prepareFailureFromStatus(p,p.repair?.error?'repair':'prepare');
-        if(_prepareFailure&&latestEnvStatus)renderEnv(latestEnvStatus);
-      }
+    if(p&&(p.running||p.repair?.repairing)&&!_prepareBannerActive){
+      pollPrepareUntilDone(p.repair?.repairing?'repair':'prepare',p.cuda_queued===true);
     }
+    if(latestEnvStatus)renderEnv(latestEnvStatus);
     buildModelSlider();
     renderModelProgress();
   }catch(e){}
@@ -1399,7 +1541,7 @@ function selectWhisperModel(modelId){
   buildModelSlider();
   refreshStartBtn();
   void saved.then(ok=>{
-    if(ok&&State.settings.model===modelId)reloadEnv();
+    if(ok&&State.settings.model===modelId)reloadEnv().then(()=>{if(State.settings.model===modelId)fetchModelStatus()});
   });
 }
 async function onModelDotClick(modelId){
@@ -1783,7 +1925,15 @@ function gatePanelFor(btn){
   if(!panel){panel=document.createElement('div');panel.className='gate-panel';holder.appendChild(panel)}
   return panel;
 }
-async function startGate(button,onChoice){
+async function startGate(button,onChoice,config){
+  if(config){
+    const lang=config.source_language;
+    if(config.outputMode==='txt'||['zh','yue','auto'].includes(lang)||hasTranslationKey())return {};
+    setInfoModal('填写翻译密钥','当前选择的是'+languageName(lang)+'原声。生成中文字幕需要翻译密钥。可以填写后开始，也可以返回更改原声语言或导出纯文稿。',[
+      {label:'去填写',primary:true,onClick:()=>{openSettingsDrawer('api');openKeyGuide()}},{label:'取消'}
+    ]);
+    return null;
+  }
   // 返回本次任务要额外带上的设置（{} 或 {aiTranslateOnly:true}）；null = 不开始、不锁设置。
   // 转圈的是被点的那个按钮（开始 / 卡片上的继续、重试）。P512：Key 由后台从设置文件读。
   const btn=button||sbtn;
@@ -1901,7 +2051,7 @@ $('apiKeyInput').addEventListener('blur',fetchAndFillModels);
 });
 $('apiEndpoint').addEventListener('blur',fetchAndFillModels);
 
-$('apiAddBtn').addEventListener('click',()=>{
+$('apiAddBtn').addEventListener('click',async()=>{
   const platform=$('apiPlatform').value;
   const name=$('apiName').value.trim();
   const key=$('apiKeyInput').value.trim();
@@ -1927,7 +2077,13 @@ $('apiAddBtn').addEventListener('click',()=>{
     State.settings.apiKeys.push(entry);
   }
   cancelEdit();
-  buildKeyList();saveConfig();refreshStartBtn();
+  buildKeyList();
+  const saved=await saveConfig();
+  if(!saved){showToast('密钥尚未保存，请稍后重新保存。');return}
+  if(!settingsLocked)refreshStartBtn();
+  else document.querySelectorAll('.job-key-hint').forEach(el=>el.hidden=true);
+  if(pendingKeyResume)await continueAfterKey();
+  else if(settingsLocked)showToast('密钥已保存，本次任务翻译前会读取。');
 });
 
 $('apiCancelBtn').addEventListener('click', cancelEdit);
@@ -2105,7 +2261,7 @@ function saveConfig(){
   }
   const run=async()=>{
     for(let attempt=0;attempt<2;attempt++){
-      try{const r=await fetchWithTimeout('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)},3000);if(r.ok){configNeedsSave=false;return true}}catch(e){}
+      try{const r=await fetchWithTimeout('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)},3000);if(r.ok){configNeedsSave=false;return true}}catch(e){}
       if(attempt===0)await new Promise(resolve=>setTimeout(resolve,1000));
     }
     configNeedsSave=true;
@@ -2145,13 +2301,14 @@ async function loadConfig(){
   configNeedsSave=Object.keys(edits).length>0;
   startupSettingsEdited ||= configNeedsSave;
   startupSettingsBaseline=null;
-  applyConfig({...config,...edits});
+  applyConfig({...config,...edits,...State.startupPreferenceEdits});
+  delete State.startupPreferenceEdits;
   syncUI();updateSavePathDisplay();
 }
 
 // ============ Job ============
 function mergeableJobSettings(config){
-  const blocked=new Set(['source_url','source_dir','video_filename','video_path','force','local_path','apiKeys','contextAware']);
+  const blocked=new Set(['source_url','source_dir','video_filename','video_path','force','local_path','apiKeys','contextAware','outputMode','source_language','burn']);
   // 恢复任务时保留用户另选的成品位置，旧任务自己的位置仍在任务记录里。
   if(typeof _savePathChangedForResume!=='undefined'&&_savePathChangedForResume)blocked.add('savePath');
   return Object.fromEntries(Object.entries(config||{}).filter(([key])=>!blocked.has(key)));
@@ -2168,7 +2325,8 @@ function taskStateView(state,details={}){
   const result=(state&&state.result)||{},quality=result.quality||{},actions=(state&&state.actions)||{},counts=(state&&state.progress)||{};
   return {status:state&&state.status,stage:state&&state.phase,progress:state&&state.percent,
     substage:state?.substage,output_mode:state?.output_mode,translation_skipped:state?.translation_skipped===true,
-    delivery_status:result.delivery_status,
+    run_id:state?.run_id,stage_labels:state?.stage_labels,stage_index:state?.stage_index,current_action:state?.current_action,
+    recovery_actions:actions.recovery_actions,missing_outputs:result.missing_outputs,delivery_status:result.delivery_status,
     failure_kind:result.failure_kind,download_error_reason:result.download_error_reason,
     message:state&&state.display_message,detail:state&&state.activity,
     output_ready:Boolean(result.output_ready),can_show_output_folder:Boolean(result.can_show_output_folder),
@@ -2231,9 +2389,9 @@ function reconnectJobs(){
         applyTaskState(jid,state);connectCard(jid)}
       else if(state.status==='done'){addJobCard(jid,filename);activeJobs[jid].config={...(details.config||{})};markRestoredCard(jid,'done');renderCardDone(jid,view);showTranscriptionShortfall(view,true,jid);if(nameWarning||view.export_layout_notice){addActiveJobIds([jid]);delete activeJobs[jid]}else removeActiveJobId(jid)}
       else if(state.status==='partial'){if(isPartialIgnored(jid,view)&&!view.export_layout_notice){removeActiveJobId(jid);return}addJobCard(jid,filename);markRestoredCard(jid,'partial');handlePartialState(jid,view,mayShow||$('vbSub')?.videoChoice?.jobId===jid)}
-      else if(state.status==='error'){addJobCard(jid,filename);markRestoredCard(jid,'error');renderCardError(jid,view);showTranscriptionShortfall(view,true,jid);if(!state.actions.resume_action&&view.failure_kind!=='no_key')removeActiveJobId(jid)}
+      else if(state.status==='error'){addJobCard(jid,filename);markRestoredCard(jid,'error');renderCardError(jid,view);showTranscriptionShortfall(view,true,jid);if(!state.actions.resume_action&&!view.recovery_actions?.length&&view.failure_kind!=='no_key')removeActiveJobId(jid)}
       else if(state.status==='model_missing'){showRecoveryModelMissingModal({config:details.config||{}},filename);removeActiveJobId(jid)}
-      else if(state.status==='interrupted'){if(!['accept','save','download'].includes((state.actions||{}).resume_action)&&!isOriginalModelReady(details.config||{})){showRecoveryModelMissingModal({config:details.config||{}},filename);removeActiveJobId(jid);return}addJobCard(jid,filename);markRestoredCard(jid,'interrupted');renderInterruptedCard(jid,(state.actions||{}).resume_action,taskStateView(state));delete activeJobs[jid]}
+      else if(state.status==='interrupted'){if(!view.recovery_actions?.length&&!['accept','save','download'].includes((state.actions||{}).resume_action)&&!isOriginalModelReady(details.config||{})){showRecoveryModelMissingModal({config:details.config||{}},filename);removeActiveJobId(jid);return}addJobCard(jid,filename);markRestoredCard(jid,'interrupted');renderInterruptedCard(jid,(state.actions||{}).resume_action,taskStateView(state));delete activeJobs[jid]}
       else{removeActiveJobId(jid)}
     }).catch(()=>{setTimeout(()=>reconnectOne(jid),2000)});
   };
@@ -2281,6 +2439,8 @@ function showModelOccupiedModal(message){
   ]);
 }
 function openPrepareModal(){
+  if(modelDownloads.prepare_action==='repair'){openRepairModal();return}
+  if(_prepareBannerActive){showToast('正在准备组件，请等本轮完成。');return}
   const video=latestEnvStatus?.ffmpeg;
   if(video?.installed===false){
     setInfoModal('视频处理组件缺失',video.bundled===false?'请到首页顶部查看安装方法。':'请重新安装听墨。',[
@@ -2298,13 +2458,13 @@ function openRuntimeBlockedModal(){
     {label:'知道了',primary:true}
   ]);
 }
-function openRepairModal(target,onReady){
-  setInfoModal('模型出了问题','有模型缺失或损坏，需要先修复。只会重新下载出问题的部分，修复完成后重试即可。',[
-    {label:'修复并开始',primary:true,onClick:()=>repairFlow(target,onReady)},
+function openRepairModal(){
+  setInfoModal('组件需要修复','听墨会核对必需组件，保留已完成的部分。修复后即可重新开始任务。',[
+    {label:'修复',primary:true,onClick:()=>repairFlow()},
     {label:'取消'}
   ]);
 }
-async function viewDataDirectories(showOutput=false){
+async function viewDataDirectories(){
   let request;
   try{
     await _configSavePromise;
@@ -2314,235 +2474,227 @@ async function viewDataDirectories(showOutput=false){
     const data=await response.json();
     if(request!==outputDirectoryRequest)return;
     showActualOutputDirectory(data);
-    const lines=[
-      '模型与组件  '+data.models,
-      '任务文件  '+data.jobs
-    ];
-    if(showOutput)lines.push('成品  '+data.output);
+    const lines=['模型与组件  '+data.models,'任务文件  '+data.jobs];
     if(data.cuda)lines.push('显卡组件  '+data.cuda);
     if(data.previous?.length)lines.push('仍可使用以前保存的模型和任务  '+data.previous.join('、'));
     if(data.warning)lines.push(data.warning);
     if(data.error)lines.push(data.error);
     const actions=[];
-    if(canChangeDataRoot)actions.push({label:'更改模型和任务文件的位置',onClick:()=>chooseDataDirectory(data.root,showOutput)});
-    if(showOutput)actions.push({label:'更改成品位置',onClick:()=>chooseDataDirectory(data.output,true,true)});
+    if(canChangeDataRoot)actions.push({label:'更改模型和任务文件的位置',onClick:()=>chooseDataDirectory(data.root)});
     actions.push({label:'关闭'});
-    setInfoModal(showOutput?'保存位置':'模型和任务文件的位置',lines.join('\n'),actions);
+    setInfoModal('模型和任务文件的位置',lines.join('\n'),actions);
   }catch(e){
     if(request!==undefined&&request!==outputDirectoryRequest)return;
     canChangeDataRoot=false;updatePrepareSavePath();
     showToast('暂时无法查看保存位置，请稍后重试');
   }
 }
-async function chooseDataDirectory(current,showOutput,outputOnly=false){
-  if(!outputOnly&&!canChangeDataRoot)return;
+async function chooseDataDirectory(current){
+  if(!canChangeDataRoot)return;
   const change=async root=>{
-    if(!outputOnly&&!canChangeDataRoot)return;
-    if(settingsLocked){showToast('请等当前任务结束后再更改位置');return}
+    if(!canChangeDataRoot||settingsLocked)return;
     try{
-      if(outputOnly){
-        const response=await fetch('/api/data-directory/output',{
-          method:'POST',headers:{'Content-Type':'application/json','X-Video-Subber-Action':'change-data-directory'},
-          body:JSON.stringify({path:root})
-        });
-        const result=await response.json();
-        if(!response.ok||typeof result.savePath!=='string'){showToast(result.error||'无法更改成品位置');viewDataDirectories(showOutput);return}
-        if(settingsLocked){showToast('请等当前任务结束后再更改位置');return}
-        const previous=State.settings.savePath;
-        State.settings.savePath=result.savePath;
-        if(!await saveConfig()){
-          State.settings.savePath=previous;saveConfig();
-          showToast('无法保存成品位置，请稍后重试');
-        }else{
-          outputDirectoryRequest++;
-          actualOutputDirectory=result.savePath;
-          _savePathChangedForResume=true;
-          localStorage.setItem('resumeSavePathChoice',result.savePath);
-        }
-        updateSavePathDisplay();
-        viewDataDirectories(showOutput);
-        return;
-      }
       const response=await fetch('/api/data-directory',{
         method:'PUT',headers:{'Content-Type':'application/json','X-Video-Subber-Action':'change-data-directory'},
         body:JSON.stringify({root})
       });
       const result=await response.json();
-      if(!response.ok){showToast(result.error||'无法更改模型和任务文件的位置');viewDataDirectories(showOutput);return}
-      outputDirectoryRequest++;
-      showActualOutputDirectory(result);
-      await reloadEnv();
-      fetchModelStatus();
-      viewDataDirectories(showOutput);
-    }catch(e){showToast('无法更改保存位置，请稍后重试')}
+      if(!response.ok){showToast(result.error||'无法更改模型和任务文件的位置');return}
+      outputDirectoryRequest++;showActualOutputDirectory(result);
+      await reloadEnv();await fetchModelStatus();viewDataDirectories();
+    }catch(e){showToast('无法更改模型和任务文件的位置，请稍后重试')}
   };
-  const input=document.createElement('input');
-  input.type='text';input.value=current;input.setAttribute('aria-label',outputOnly?'成品位置':'模型和任务文件的位置');
-  input.style.width='100%';
-  const actions=[{label:'保存',primary:true,onClick:()=>change(input.value.trim())}];
-  if(desktopInvoke)actions.push({label:'选择文件夹',onClick:async()=>{
-    try{
-      const root=await desktopInvoke('desktop_pick_video',{folder:true});
-      if(root){await change(root);return}
-    }catch(e){showToast('无法打开文件夹选择窗口')}
-    viewDataDirectories(showOutput);
-  }});
-  actions.push({label:'取消',onClick:()=>viewDataDirectories(showOutput)});
-  setInfoModal(outputOnly?'更改成品位置':'更改模型和任务文件的位置',
-    outputOnly?'选择一个文件夹，听墨会在里面建「听墨成品」。此前由听墨创建的成品文件夹可以继续使用。清空路径可恢复默认位置。':'输入完整文件夹路径。以前保存的任务和模型仍可使用。',
-    actions);
-  $('infoModalBody').appendChild(input);
-  input.focus();
+  if(desktopInvoke){
+    try{const dir=await desktopInvoke('desktop_pick_video',{folder:true});if(dir)await change(dir)}
+    catch(e){showToast('无法打开文件夹选择窗口')}
+    return;
+  }
+  const input=document.createElement('input');input.type='text';input.value=current;
+  input.setAttribute('aria-label','模型和任务文件的位置');input.style.width='100%';
+  setInfoModal('更改模型和任务文件的位置','输入完整文件夹路径。以前保存的任务和模型仍可使用。',[
+    {label:'保存',primary:true,onClick:()=>change(input.value.trim())},{label:'取消'}
+  ]);
+  $('infoModalBody').appendChild(input);input.focus();
 }
-function showPrepareFailure(message,retry,cuda=false){
-  _prepareFailure={message,retry,cuda};
+function showPrepareFailure(message,retry){
+  _prepareFailure={message,retry};
   if(latestEnvStatus)renderEnv(latestEnvStatus);
 }
-async function startPrepareNow(cudaOnly=false){
+async function startPrepareNow(){
   if(_prepareBannerActive)return;
-  if(cudaOnly)localStorage.removeItem(CUDA_IGNORE_KEY);
-  const failureTitle=cudaOnly?'显卡组件安装失败':'字幕组件准备失败';
-  const retry=()=>startPrepareNow(cudaOnly);
+  const failureTitle='组件准备失败';
+  const retry=startPrepareNow;
   try{
     await _configSavePromise;
     const response=await fetch('/api/prepare',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({model:State.settings.model,cuda_only:cudaOnly})});
+      body:JSON.stringify({model:State.settings.model,cuda_only:false})});
     const result=await response.json();
     if(!response.ok||result.error){
-      showPrepareFailure(failureTitle+'：'+(result.error||'无法开始，请重试。'),retry,cudaOnly);
+      showPrepareFailure(failureTitle+'：'+(result.error||'无法开始，请重试。'),retry);
       return;
     }
     _prepareFailure=null;
     if(result.running){
       const installingCuda=result.queued?.includes('cuda_runtime');
-      if(installingCuda)renderPrepareBanner({running:true,cuda_only:true});
-      pollPrepareUntilDone(null,'prepare',installingCuda);
-    }else await reloadEnv();
-  }catch(e){showPrepareFailure(failureTitle+'：无法连接本机后台，请重试。',retry,cudaOnly)}
+      pollPrepareUntilDone('prepare',installingCuda);
+    }else{await reloadEnv();await fetchModelStatus()}
+  }catch(e){showPrepareFailure(failureTitle+'：无法连接本机后台，请重试。',retry)}
 }
-// B2: 一键修复入口。target 缺省时后端自己定位坏项；多个坏项时给候选让用户选。
-async function repairFlow(target,onReady){
+// 首装中断和后续损坏都让后台核对全部必需组件。
+async function repairFlow(){
   try{
     const body={model:State.settings.model};
-    if(target)body.target=target;
     const r=await fetch('/api/repair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const d=await r.json();
     if(!r.ok||d.error){
-      showPrepareFailure('修复失败：'+(d.error||'无法开始，请重试。'),()=>repairFlow(target,onReady));
+      showPrepareFailure('修复失败：'+(d.error||'无法开始，请重试。'),repairFlow);
       return;
     }
     _prepareFailure=null;
     if(d.status==='already_ready'){showToast('未发现缺失或损坏的模型');reloadEnv();return}
-    if(d.status==='ambiguous'){showRepairCandidates(d.candidates||[],onReady);return}
     showToast('正在一键修复…');
-    pollPrepareUntilDone(onReady,'repair');
-  }catch(e){showPrepareFailure('修复失败：无法连接本机后台，请重试。',()=>repairFlow(target,onReady))}
+    pollPrepareUntilDone('repair');
+  }catch(e){showPrepareFailure('修复失败：无法连接本机后台，请重试。',repairFlow)}
 }
-function showRepairCandidates(candidates,onReady){
-  const acts=candidates.map(c=>({
-    label:`${c.display_name}（约 ${(c.download_size_bytes/1024/1024/1024).toFixed(1)}GB）`,
-    onClick:()=>repairFlow(c.model_key,onReady)
-  }));
-  acts.push({label:'取消'});
-  setInfoModal('需要修复的组件不止一个','请选择要修复的组件，只会重新下载它。',acts);
-}
-// B2: 准备/修复进度横幅，当前项、x/4、百分比、网速、总进度、停止。
-// 修复进度在 p.repair 子对象里（后端 _repair_state），不在顶层，顶层字段只在
-// 一键准备（_prepare.running）时有值，修复时全空。两条路径分开读。
 function renderPrepareBanner(p){
-  const b=$('envBanner');
-  const rep=p&&p.repair&&p.repair.repairing?p.repair:null;
-  if(!p||(!p.running&&!rep)){_prepareBannerActive=false;return}
+  const repair=p.repair?.repairing===true;
+  if(!p.running&&!repair){_prepareBannerActive=false;return}
   _prepareBannerActive=true;
+  const b=$('envBanner');
   b.className='env-banner show warn';
-  if(rep){
-    const m=(p.models&&rep.target&&p.models[rep.target])||{};
-    const item=m.display_name||'出问题的模型';
-    const pct=rep.progress||0;
-    const speed=rep.speed_text?` · ${rep.speed_text}`:'';
-    b.innerHTML=`<div class="env-banner-row"><span class="grow"><strong>正在修复模型</strong> ${item} ${pct}%${speed}</span></div>`+
-      `<div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div>`;
-    return;
-  }
-  if(p.cuda_only||p.cuda_phase){
-    const measured=p.cuda_phase==='download'||p.cuda_phase==='extract';
-    const percent=Math.min(100,Math.max(0,Number(p.percent)||0));
-    const reused=p.cuda_reused_wheel&&p.cuda_phase!=='reuse';
-    b.innerHTML='<div class="env-banner-row"><div class="grow"><strong id="cudaPrepareMessage"></strong>'+
-      (measured?` ${percent}%`:'')+
-      (reused?'<div class="env-location">已找到之前下载好的安装包，跳过下载</div>':'')+
-      '</div><button class="btn-plain" onclick="stopPrepareNow()">停止</button></div>'+
-      (measured?`<div class="progress-bar"><div class="progress-fill" style="width:${percent}%"></div></div>`:
-        '<div class="progress-bar"><div class="progress-fill indeterminate"></div></div>');
-    $('cudaPrepareMessage').textContent=p.speed_text||'正在准备显卡组件';
-    return;
-  }
-  const item=p.current_item?`${p.current_item}（${p.item_index}/${p.total}）`:'';
-  const speed=p.speed_text?` · ${p.speed_text}`:'';
-  b.innerHTML=`<div class="env-banner-row"><span class="grow"><strong>正在准备字幕组件</strong> ${item} ${p.percent||0}%${speed} · 总进度 ${p.overall_percent||0}%</span>`+
-    '<button class="btn-plain" onclick="stopPrepareNow()">停止</button>'+
-    `</div><div class="progress-bar"><div class="progress-fill" style="width:${p.overall_percent||0}%"></div></div>`;
+  b.innerHTML='<div class="env-banner-row"><div class="grow"><strong id="prepareTitle"></strong>'+
+    '<div class="env-location" id="prepareItem"></div><div class="env-location" id="prepareTarget"></div>'+
+    '</div>'+(p.running?'<button type="button" class="btn-plain" id="prepareStop">停止</button>':'')+'</div>'+
+    '<div class="progress-bar"><div class="progress-fill" id="prepareFill"></div></div>';
+  const lamp=p.lamps?.[p.lamp_id]?.name||p.lamp_name||'所需组件';
+  const round=p.round_index>0&&p.round_total>0?'第 '+p.round_index+' 轮，共 '+p.round_total+' 轮　':'';
+  const titles={checking:'正在核对全部必需组件',verifying:'正在做最后核对',verifying_files:'正在核对'+lamp+'的文件',
+    repairing:'正在修复'+lamp,preparing:'正在准备'+lamp};
+  $('prepareTitle').textContent=round+(titles[p.phase]||(repair?'正在核对所需组件':'正在准备所需组件'));
+  const item=p.models?.[p.item_key]?.display_name||p.current_item||'';
+  $('prepareItem').textContent=[item,p.speed_text,p.cuda_reused_wheel?'已复用之前下载的显卡安装包':''].filter(Boolean).join(' · ');
+  $('prepareTarget').textContent=p.target_dir?(p.lamp_id==='gpu_acceleration'?'显卡组件位置　':'当前组件位置　')+p.target_dir:'';
+  const progress=p.round_percent;
+  const fill=$('prepareFill');
+  if(Number.isFinite(progress))fill.style.width=Math.min(100,Math.max(0,progress))+'%';
+  else fill.classList.add('indeterminate');
+  if(p.running)$('prepareStop').onclick=stopPrepareNow;
 }
 async function stopPrepareNow(){
-  try{await fetch('/api/prepare/stop',{method:'POST'})}catch(e){}
-  showToast('已停止准备，已下载部分已保留');
+  try{
+    const response=await fetch('/api/prepare/stop',{method:'POST'});
+    const result=await response.json();
+    if(!response.ok||result.error)throw new Error(result.error||'停止准备失败');
+    showToast('已请求停止准备，已下载部分会保留。');
+  }catch(error){showToast(error.message||'无法连接本机后台')}
 }
-function pollPrepareUntilDone(onReady,source,includesCuda=false){
+function pollPrepareUntilDone(source,includesCuda=false){
   _prepareBannerActive=true;
+  const generation=backendPollGeneration;
   const check=async()=>{
+    if(generation!==backendPollGeneration)return;
     try{
       const r=await fetch('/api/models/status',{cache:'no-store'});
       if(!r.ok)throw new Error('无法读取准备进度');
       const d=await r.json();
+      if(generation!==backendPollGeneration)return;
+      modelStatusRequest++;modelDownloads=d;
       const p=d.prepare||{};
-      renderPrepareBanner(p);
+      _prepareBannerActive=Boolean(p.running||p.repair?.repairing);
+      if(latestEnvStatus)renderEnv(latestEnvStatus);
+      else if(_prepareBannerActive)renderPrepareBanner(p);
       if(p.running||(p.repair&&p.repair.repairing)){setTimeout(check,1000);return}
-      modelDownloads=d;
-      _prepareFailure=prepareFailureFromStatus(p,source,onReady);
-      if(_prepareFailure&&latestEnvStatus)renderEnv(latestEnvStatus);
+      _prepareFailure=null;
       const cuda=p.models?.cuda_runtime;
-      if(source==='prepare'&&includesCuda&&cuda?.status==='restart_required'&&!_prepareFailure){
+      if(source==='prepare'&&includesCuda&&cuda?.status==='restart_required'&&!p.issues?.length){
         if(latestEnvStatus)renderEnv({...latestEnvStatus,cuda_component:{
           ...latestEnvStatus.cuda_component, available:true, ready:true, status:'restart_required', action:null, reason:null,
         }});
         if(desktopInvoke&&await restartCudaIfIdle())return;
       }
       await reloadEnv();fetchModelStatus();
-      if(onReady&&source==='repair'&&p.repair?.ready&&!_prepareFailure)onReady();
     }catch(e){setTimeout(check,1200)}
   };
-  setTimeout(check,500);
-}
-function prepareFailureFromStatus(p,source,onReady){
-  // 只读取这一轮操作的结果，避免把前一次修复的报错带到准备横幅。
-  if(source==='repair'){
-    const repair=p.repair;
-    return repair?.error?{message:'修复失败：'+repair.error,retry:()=>repairFlow(repair.target,onReady)}:null;
-  }
-  const failures=p.failures||[];
-  if(!failures.length)return null;
-  return {
-    message:failures.map(item=>item.message).join('；'),
-    retry:()=>startPrepareNow(p.cuda_only===true),
-    cuda:failures.some(item=>item.key==='cuda_runtime')
-  };
+  void check();
 }
 // 手风琴：点击某模块原地展开，其它自动收起（一次只开一个）
 function toggleAcc(name,forceOpen){
   const items=document.querySelectorAll('#accDrawer .acc-item');
   const target=document.querySelector('#accDrawer .acc-item[data-acc="'+name+'"]');
-  if(!target)return;
+  if(!target||(settingsLocked&&name!=='smart-translate'))return;
   const willOpen=forceOpen||!target.classList.contains('open');
   items.forEach(it=>it.classList.remove('open'));
   if(willOpen)target.classList.add('open');
 }
+let pendingKeyResume=null;
+async function continueAfterKey(){
+  const pending=pendingKeyResume;
+  if(!pending||!hasTranslationKey())return;
+  if(!await _configSavePromise){showToast('请先保存翻译密钥。');return}
+  if(pendingKeyResume!==pending)return;
+  closeSettingsDrawer();
+  await resumeInterruptedJob(pending.jid,pending.button,{action:'fill_key'});
+}
+$('continueWithKey').onclick=continueAfterKey;
+function renderRecoveryActions(jid,container,msg){
+  const actions=msg.recovery_actions;
+  if(!Array.isArray(actions))return false;
+  const names={txt:'原语言文稿',srt:'字幕文件',mux:'带可开关字幕的视频',burn:'带固定字幕的视频'};
+  const missing=(msg.missing_outputs||[]).map(key=>names[key]||key);
+  const explanation={
+    repair_record:'成品已经保存，只需补写任务记录。',
+    change_save_location:'完整定稿还在，可以换个位置继续保存。',
+    rebuild:'原片和听写文字还在，可以继续整理。',
+    retranscribe:'没有找到可恢复的文字。确认后会从头听写。',
+    locate_source:'听写文字还在。请重新选择原片，或把原片放回原位置后重试。',
+    inspect_files:'请核对已保存的文件和任务日志，再决定下一步。',
+    fill_key:'听写文字已保留。补充密钥可以继续翻译，也可以直接导出原文。'
+  };
+  const detail=document.createElement('div');
+  const advice=actions.map(action=>explanation[action]).filter(Boolean).join(' ');
+  detail.textContent=(msg.delivery_status==='partial'?'只保存了部分成品。'+(missing.length?'尚缺'+missing.join('、')+'。':''):'')+advice;
+  if(detail.textContent)container.appendChild(detail);
+  const labels={change_save_location:'换位置继续保存',rebuild:'继续整理文稿',repair_record:'补写任务记录',
+    complete_delivery:missing.length?'补齐'+missing.join('、'):'补齐缺少的成品',retranscribe:'重新听写',
+    fill_key:'去填密钥继续',export_original:'改导出原语言文稿'};
+  for(const action of actions){
+    if(!Object.hasOwn(labels,action))continue;
+    const button=document.createElement('button');
+    button.type='button';button.className='job-error-action';button.textContent=labels[action];
+    button.onclick=async()=>{
+      if(button.disabled)return;
+      if(action==='fill_key'){
+        pendingKeyResume={jid,button};
+        openSettingsDrawer('api');openKeyGuide();$('continueWithKey').hidden=!hasTranslationKey();
+        return;
+      }
+      const opts={action,mode:msg.output_mode,delivery:msg.delivery_status,repair:action==='repair_record',
+        exportOnly:['change_save_location','complete_delivery','repair_record','export_original'].includes(action)};
+      if(action==='retranscribe'){
+        setInfoModal('重新听写这段素材？','没有可恢复的文字。确认后将从头听写。',[
+          {label:'取消'},{label:'确认重新听写',primary:true,onClick:()=>resumeInterruptedJob(jid,button,opts)}
+        ]);return;
+      }
+      if(action==='change_save_location'){
+        button.disabled=true;
+        try{opts.savePath=await chooseOutputPath()}catch(error){showToast(error.message||'无法选择成品文件夹');return}
+        finally{button.disabled=false}
+        if(opts.savePath===null)return;
+      }
+      await resumeInterruptedJob(jid,button,opts);
+    };
+    container.appendChild(button);
+  }
+  return true;
+}
 function openSettingsDrawer(section){
+  if(settingsLocked)section='api';
   document.querySelector('.app').classList.add('drawer-open');
   $('settingsDrawer').classList.add('open');$('settingsScrim').classList.add('open');
   if(section==='model'){toggleAcc('voice',true)}
   if(section==='api'){toggleAcc('smart-translate',true)}
 }
-function closeSettingsDrawer(){document.querySelector('.app').classList.remove('drawer-open');$('settingsDrawer').classList.remove('open');$('settingsScrim').classList.remove('open')}
+function closeSettingsDrawer(){pendingKeyResume=null;$('continueWithKey').hidden=true;document.querySelector('.app').classList.remove('drawer-open');$('settingsDrawer').classList.remove('open');$('settingsScrim').classList.remove('open')}
 function mountSettingsDrawer(){
   // 语音识别模型控件挂进 voice 模块
   const modelMount=$('drawerModelMount');
@@ -2574,6 +2726,8 @@ function envRuntimeBlocked(){
 function envNeedsPrepare(){
   if(!latestEnvStatus)return false;
   const d=latestEnvStatus;
+  const p=modelDownloads.prepare;
+  if(p?.running||p?.repair?.repairing||p?.required_ready===false)return true;
   if(d.ffmpeg&&d.ffmpeg.installed===false)return true;
   const wh=d.whisper||{};
   if(wh.installed_pkg===false||wh.model_ready===false)return true;
@@ -2609,7 +2763,7 @@ function handleFoundJob(d,filename,showCurrent=true){
   }
   let card=document.getElementById('card-'+d.job_id);
   const outputError=['invalid_export_material','unconfirmed_output','partial_delivery_failed','project_record_save_failed','product_delivery_failed'].includes(d.failure_kind);
-  if(d.status==='model_missing'||(!outputError&&(d.status==='interrupted'||d.status==='error')&&!['accept','save','download'].includes(d.resume_action)&&!isOriginalModelReady(d.config||{}))){
+  if(d.status==='model_missing'||(!outputError&&!d.recovery_actions?.length&&(d.status==='interrupted'||d.status==='error')&&!['accept','save','download'].includes(d.resume_action)&&!isOriginalModelReady(d.config||{}))){
     if(!showCurrent)return;
     showRecoveryModelMissingModal(d,filename);
     checkAllDone();sbtn.disabled=false;refreshStartBtn();
@@ -2643,14 +2797,13 @@ function handleFoundJob(d,filename,showCurrent=true){
     if(!card)addJobCard(d.job_id,d.video_filename||filename,d.config);
     renderCardError(d.job_id,{...d,message:d.error||d.message});
     if(d.resume_action==='download'){markRestoredCard(d.job_id,'error');addActiveJobIds([d.job_id])}
-    else if(!d.output_ready&&!d.resume_action&&d.failure_kind!=='no_key')removeActiveJobId(d.job_id);
+    else if(!d.output_ready&&!d.resume_action&&!d.recovery_actions?.length&&d.failure_kind!=='no_key')removeActiveJobId(d.job_id);
     if(showCurrent){checkAllDone();refreshStartBtn()}return
   }
   if(!card){if(showCurrent){State.settings={...State.settings,...mergeableJobSettings(d.config)};syncUI();showToast('已检测到后台任务，正在恢复…')}addJobCard(d.job_id,d.video_filename||filename,d.config);connectCard(d.job_id)}
   else{
-    const fill=$('fill-'+d.job_id);const step=$('step-'+d.job_id);
+    const step=$('step-'+d.job_id);
     if(step){step.textContent='正在恢复处理…';step.style.color=''}
-    if(fill){fill.style.width='0%';fill.style.background=''}
     if(!activeJobs[d.job_id]){activeJobs[d.job_id]={ws:null,pollTimer:null,filename:card.querySelector('.job-card-name').textContent,config:{...d.config}}}
     connectCard(d.job_id,{stage:d.stage,skipTranslation:d.translation_skipped});
     if(showCurrent){card.scrollIntoView({behavior:'smooth'});showToast('已恢复任务，正在继续处理…')}
@@ -2668,7 +2821,8 @@ async function startJob(){
     return;
   }
   if(envRuntimeBlocked()){
-    openRuntimeBlockedModal();
+    if(modelDownloads.prepare_action==='repair')openRepairModal();
+    else openRuntimeBlockedModal();
     return;
   }
   if(envNeedsPrepare()){
@@ -2678,7 +2832,7 @@ async function startJob(){
   }
   if(!State.videoFile&&!State.localPath&&!State.sourceUrl){
     showToast('请先拖入视频，或粘贴视频链接');
-    flashDropzone();
+    flashDropzone();dz.click();
     return;
   }
 
@@ -2691,7 +2845,9 @@ async function startJob(){
   const choice=box.videoChoice={jobId:box.videoChoice?.jobId};
   const runSettings=JSON.parse(JSON.stringify(State.settings));
   delete runSettings.apiKeys;  // P512：Key 由后台从设置文件读
-  const gateCfg=await startGate(sbtn);
+  runSettings.source_language=selectedLanguage();
+  runSettings.outputMode=effectiveOutputMode();
+  const gateCfg=await startGate(sbtn,undefined,runSettings);
   if(desktopClosing)return;
   if(typeof cudaRestartChecking!=='undefined'&&(cudaRestartChecking||cudaEnabling)){
     if(box.videoChoice===choice){
@@ -2759,7 +2915,7 @@ async function startJob(){
   }
 
   // ── 文件上传模式（XMLHttpRequest for progress） ──
-  sbtn.disabled=true;sbtn.textContent='上传中… 0%';
+  sbtn.disabled=true;sbtn.textContent='正在上传文件…';
   if(!settingsLocked){lockUI();settingsLocked=true}
   const fd=new FormData();fd.append('file',file);fd.append('config',JSON.stringify(cfg));
   const xhr=new XMLHttpRequest();
@@ -2770,7 +2926,6 @@ async function startJob(){
     desktopWrites++;
     xhr.addEventListener('loadend',()=>{desktopWrites--},{once:true});
   }
-  xhr.upload.addEventListener('progress',e=>{if(e.lengthComputable&&box.videoChoice===choice){const pct=Math.round(e.loaded/e.total*100);sbtn.textContent=`上传中… ${pct}%`}});
   xhr.addEventListener('load',()=>{
     try{
       if(xhr.status>=400){
@@ -2793,31 +2948,25 @@ sbtn.addEventListener('click',()=>{
 
 function resetAllJobs(){Object.keys(activeJobs).forEach(jid=>cancelCard(jid));settingsLocked=false;unlockUI();refreshStartBtn()}
 function lockUI(disableStart=true){
-  // 运行中锁反转（默认全锁 + 豁免）：抽屉内所有可改设置都在 .acc-body 里，直接锁每个
-  // .acc-body 容器（disabled-ctl = pointer-events:none + 变灰）；豁免 .acc-head（运行中
-  // 可展开查看，不可改）和抽屉关闭。比手写 id 白名单更稳，新增控件只要在 acc-body 里
-  // 就自动被锁，不会漏。收口点③：mainTierToggle 在主界面不在 .acc-body，任务刚提交、
-  // 画面还没切到 scene-processing 时仍可见可点 → 抽屉外额外锁这一个小名单。
-  document.querySelectorAll('#accDrawer .acc-body').forEach(el=>el.classList.add('disabled-ctl'));
+  const drawer=$('settingsDrawer');
+  for(const section of drawer.querySelectorAll('.acc-item:not([data-acc="smart-translate"])')){
+    section.inert=true;section.classList.add('disabled-ctl');section.classList.remove('open');
+  }
+  if(drawer.classList.contains('open'))toggleAcc('smart-translate',true);
   document.querySelector('.app')?.classList.add('scene-locked');
-  ['mainTierToggle'].forEach(id=>{const el=document.getElementById(id);if(el)el.classList.add('disabled-ctl')});
+  for(const id of ['mainTierToggle','languageLine','outputBtn','edgeHoverToggle']){
+    const el=$(id);el.inert=true;el.classList.add('disabled-ctl');
+  }
+  closeHomeMenu();
   const drawerBanner=document.getElementById('drawerLockBanner');if(drawerBanner)drawerBanner.style.display='block';
   if(disableStart)sbtn.disabled=true;
-  const existing=document.getElementById('lockBanner');
-  if(!existing){
-    const banner=document.createElement('div');
-    banner.id='lockBanner';
-    banner.style.cssText='text-align:center;font-size:12px;color:var(--sub);margin-top:8px;padding:6px;background:var(--surface);border-radius:var(--r-sm)';
-    banner.textContent='任务进行中，设置暂不可修改';
-    sbtn.parentNode.insertBefore(banner,sbtn.nextSibling);
-  }
+
 }
 function unlockUI(){
   document.querySelector('.app')?.classList.remove('scene-locked');
-  document.querySelectorAll('.disabled-ctl').forEach(el=>el.classList.remove('disabled-ctl'));
+  document.querySelectorAll('.disabled-ctl').forEach(el=>{el.inert=false;el.classList.remove('disabled-ctl')});
   document.querySelectorAll('.locked-dz').forEach(el=>el.classList.remove('locked-dz'));
   const drawerBanner=document.getElementById('drawerLockBanner');if(drawerBanner)drawerBanner.style.display='none';
-  const banner=document.getElementById('lockBanner');if(banner)banner.remove();
 }
 // syncUI was a 19-line function doing four jobs. Split into three single-purpose
 // helpers, each wrapped in try/catch so one failure does not block the others.
@@ -2825,7 +2974,7 @@ function unlockUI(){
 // would still skip the rest without the try/catch. (V2.07)
 function renderSettingsToDOM(){
   document.querySelectorAll('#subToggle button').forEach(b=>{b.classList.toggle('active',b.dataset.v===State.settings.subtitles)});
-  const bs=document.getElementById('outputModeSelect');bs.value=State.settings.outputMode||'burn';bs.dispatchEvent(new Event('change'));
+  refreshStartBtn();
   document.querySelectorAll('#mainTierToggle button').forEach(b=>{b.classList.toggle('active',b.dataset.v===String(State.settings.transcriptionTier||'standard'))});
   syncMainModelSummary();
   document.getElementById('styleConfirmed').style.display='none';
@@ -2852,7 +3001,9 @@ function syncUI(){
 // ── Multi-job ──
 const activeJobs={};
 let settingsLocked=false;
-function formatJobProgressText({phase,substage,display_message,activity,output_mode}){
+function formatJobProgressText({phase,substage,current_action,display_message,activity,output_mode}){
+  const clean=value=>String(value||'').replace(/\s*\d+(?:[.,]\d+)?\s*[%％]/g,'').trim();
+  if(clean(current_action))return clean(current_action);
   const labels={
     download:'正在下载视频',extract:'正在分析视频',transcribe:'正在听写',
     translate:'正在翻译字幕',subtitle:output_mode==='txt'?'正在生成文稿':'正在生成字幕文件',
@@ -2875,7 +3026,7 @@ function formatJobProgressText({phase,substage,display_message,activity,output_m
     text=steps[substage];
   }
   text=text||display_message||labels[phase]||'处理中…';
-  return activity&&!(phase==='copy'&&activity.includes('100%'))?`${text}（${activity}）`:text;
+  return clean(activity)&&phase!=='copy'?clean(text)+'（'+clean(activity)+'）':clean(text);
 }
 function formatJobErrorText(message){
   const raw=message||'处理失败';
@@ -2890,84 +3041,78 @@ function formatJobErrorText(message){
 function hasUserAdvice(raw){
   return ['请检查','请清理','请先','请查看','请关闭','请稍等','请切换','请重新','请提供','请确认','请尝试'].some(k=>raw.includes(k));
 }
-const _MILESTONES=['准备视频','识别语音','检查字幕','翻译','生成文件'];
+const _MILESTONES=['准备视频','识别语音','检查字幕','按需翻译','生成文件'];
 function addJobCard(jid,filename,config=State.settings,online=false){
   if(activeJobs[jid])return;
+  const id=String(jid).replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;');
   const safeName=String(filename??'');
+  const labels=[..._MILESTONES];
+  if(config.outputMode==='txt')labels.splice(2,3,'整理文稿','无需翻译','保存文稿');
   const initialStep=online?'正在解析并连接视频，请稍候…':'排队中…';
   const card=document.createElement('div');card.className='job-card';card.id='card-'+jid;
   card.innerHTML=
     '<div class="job-card-body">'+
     '<div class="job-card-header"><span class="job-card-name"></span></div>'+
-    `<div class="progress-bar"><div class="progress-fill indeterminate" id="fill-${jid}"></div></div>`+
-    `<div class="milestones" id="ms-${jid}">`+
-      _MILESTONES.map(m=>`<div class="milestone"><div class="milestone-dot"></div><span>${m}</span></div>`).join('')+
+    `<div class="milestones" id="ms-${id}">`+
+      labels.map(m=>`<div class="milestone"><div class="milestone-dot"></div><span>${m}</span></div>`).join('')+
     `</div>`+
-    `<div class="job-card-status-row"><div class="job-card-step" id="step-${jid}">${initialStep}</div><div class="job-card-percent" id="pct-${jid}"></div><button class="job-card-stop" id="stop-${jid}" onclick="cancelCard('${jid}')">删除任务</button></div>`+
-    `<div class="job-card-quality" id="quality-${jid}"></div>`+
-    `<div class="job-card-result" id="result-${jid}"></div>`+
-    `<div class="job-card-error" id="err-${jid}"></div>`+
+    `<div class="job-card-status-row"><div class="job-card-step" id="step-${id}">${initialStep}</div><button class="job-card-stop" id="stop-${id}">删除任务</button></div>`+
+    `<div class="job-card-connection" role="status" id="connection-${id}" hidden>暂时失去联系，正在重新连接…</div>`+
+    `<div class="job-key-hint" id="key-${id}" hidden><span></span> <button type="button" class="home-link">立即填写</button></div>`+
+    `<div class="job-card-quality" id="quality-${id}"></div>`+
+    `<div class="job-card-result" id="result-${id}"></div>`+
+    `<div class="job-card-error" id="err-${id}"></div>`+
     '</div>';
+  const stop=card.querySelector?.('.job-card-stop');if(stop)stop.onclick=()=>cancelCard(jid);
   const nameEl=card.querySelector?.('.job-card-name');
   if(nameEl)nameEl.textContent=safeName;
   $('jobCards').appendChild(card);
   activeJobs[jid]={ws:null,pollTimer:null,filename:safeName,config:{...config}};
 }
-function normalizeJobPercent(percent){
-  if(!Number.isFinite(percent)||percent<0||percent>100)return null;
-  return Math.min(99,Math.round(percent));
-}
 function clearCardProgress(jid){
-  const job=activeJobs[jid];if(job)job.lastWorkflowProgress=undefined;
-  const fill=$('fill-'+jid),pct=$('pct-'+jid);
-  if(fill){fill.style.width='0%';fill.style.background='';fill.classList.remove('working','indeterminate')}
-  if(pct)pct.textContent='';
-}
-function applyWorkflowProgress(jid,workflowProgress,runId){
-  const job=activeJobs[jid];if(!job)return;
-  if(runId!=null&&runId!==job.lastRunId){job.lastRunId=runId;job.lastWorkflowProgress=undefined}
-  const pct=normalizeJobPercent(workflowProgress);
-  if(pct===null){clearCardProgress(jid);return}
-  if(job.lastWorkflowProgress!==undefined&&pct<job.lastWorkflowProgress)return;
-  job.lastWorkflowProgress=pct;
-  const fill=$('fill-'+jid),pctEl=$('pct-'+jid);
-  if(fill)fill.style.width=pct+'%';
-  if(pctEl)pctEl.textContent=pct+'%';
+  for(const prefix of ['connection-','key-']){
+    const el=$(prefix+jid);if(el)el.hidden=true;
+  }
 }
 function setJobProgress(jid,state){
-  const {status,phase,percent,run_id,substage}=state;
-  const pct=normalizeJobPercent(percent);
-  const fill=$('fill-'+jid),step=$('step-'+jid);
-  applyWorkflowProgress(jid,percent,run_id);
-  if(fill){
-    fill.style.background='';
-    fill.classList.toggle('indeterminate',pct===null||status==='queued'||(status==='running'&&phase==='download'&&pct===0));
-    fill.classList.toggle('working',phase==='transcribe'&&pct!==null&&pct>=10&&pct<35);
-  }
+  const step=$('step-'+jid);
   if(step){step.textContent=formatJobProgressText(state);step.style.color=''}
-  updateMilestones(jid,phase,substage,pct,state.translation_skipped);
-}
-// 进度条下的里程碑圆点：走到哪个亮哪个，完成的变绿
-function updateMilestones(jid,stage,substage,percent,skipTranslation=false,failed=false){
-  const box=$('ms-'+jid);if(!box)return;
-  let idx=({start:0,download:0,extract:0,transcribe:1,subtitle_check:2,translate:3,
-    subtitle:4,burn:4,validate:4,copy:4,save:4})[stage]??-1;
-  if(stage==='transcribe'&&(percent>=33||['organizing','analyzing_sound','completed','checking_speech_timing','checking_subtitles'].includes(substage)))idx=2;
-  box.querySelectorAll('.milestone').forEach((el,i)=>{
-    const skip=i===3&&idx===4&&skipTranslation;
-    if(i===3){
-      const label=el.querySelector?.('span');
-      if(label)label.textContent=skip?'无需翻译':'翻译';
-      el.classList.toggle('skip',skip);
+  updateMilestones(jid,state);
+  const key=$('key-'+jid);
+  if(key){
+    key.hidden=state.output_mode==='txt'||!state.recognized_language||
+      ['zh','yue'].includes(state.recognized_language)||hasTranslationKey();
+    if(!key.hidden){
+      key.querySelector('span').textContent='已识别为'+languageName(state.recognized_language)+'。未填密钥时会在翻译前等待。';
+      key.querySelector('button').onclick=()=>{openSettingsDrawer('api');openKeyGuide()};
     }
+  }
+}
+function updateMilestones(jid,state,failed=false){
+  const box=$('ms-'+jid);if(!box)return;
+  const stage=state.phase||state.stage,substage=state.substage;
+  const txt=(state.output_mode||activeJobs[jid]?.config?.outputMode)==='txt';
+  const labels=state.stage_labels?.length===5?state.stage_labels:[
+    '准备视频','识别语音',txt?'整理文稿':'检查字幕',
+    txt||state.translation_skipped?'无需翻译':stage==='translate'?'翻译字幕':'按需翻译',txt?'保存文稿':'生成文件'
+  ];
+  let idx=state.stage_index;
+  if(!Number.isInteger(idx)){
+    idx=({download:0,extract:0,transcribe:1,subtitle_check:2,translate:3,subtitle:4,burn:4,validate:4,copy:4,save:4})[stage]??0;
+    if(stage==='transcribe'&&['organizing','analyzing_sound','completed','checking_speech_timing','checking_subtitles'].includes(substage))idx=2;
+  }
+  box.querySelectorAll('.milestone').forEach((el,i)=>{
+    const label=el.querySelector('span');if(label)label.textContent=labels[i];
+    const skip=i===3&&labels[i]==='无需翻译';
+    el.classList.toggle('skip',skip);
+    el.classList.toggle('passed',skip&&i<idx);
     el.classList.toggle('failed',failed&&i===idx);
     el.classList.toggle('done',!skip&&i<idx);
-    el.classList.toggle('active',!failed&&i===idx);
+    el.classList.toggle('active',!failed&&!skip&&i===idx);
   });
 }
-function finishMilestones(jid){
-  const box=$('ms-'+jid);if(!box)return;
-  box.querySelectorAll('.milestone').forEach(el=>{el.classList.add('done');el.classList.remove('active')});
+function failMilestones(jid,state){
+  updateMilestones(jid,state,true);
 }
 function hideMilestones(jid){const box=$('ms-'+jid);if(box)box.style.display='none'}
 function renderErrorActions(errEl,msg){
@@ -3006,9 +3151,6 @@ function errorStageText(stage,failureKind,substage,mode){
   if(['output_mux_failed','output_mux_timeout','output_burn_failed','output_burn_timeout','output_identity_unknown','ffmpeg_not_installed'].includes(failureKind))return '生成带字幕的视频失败';
   return stageLabel+'失败';
 }
-function failMilestones(jid,stage,substage,skipTranslation){
-  updateMilestones(jid,stage,substage,null,skipTranslation,true);
-}
 // B2：成品已经交付到用户目录，应用内不再提供下载，只提供「在文件夹中显示」。
 // 显示与否只看后端的 can_show_output_folder，前端不推导、不保存任何路径。
 async function revealJobOutput(jid,button){
@@ -3026,12 +3168,26 @@ async function revealJobOutput(jid,button){
 }
 function renderOutputFolder(jid,msg){
   const result=$('result-'+jid);if(!result)return;
-  result.innerHTML='';result.children=[];
+  result.textContent='';
   if(!msg.can_show_output_folder){result.classList.remove('show');return}
   result.classList.add('show');
   const button=document.createElement('button');
   button.className='job-error-action';button.textContent='在文件夹中显示';
   button.onclick=()=>revealJobOutput(jid,button);
+  const path=document.createElement('div');
+  path.className='job-output-path';if(msg.output_directory||msg.run_id)result.appendChild(path);
+  if(msg.output_directory)path.textContent='实际保存位置　'+msg.output_directory;
+  else if(msg.run_id){
+    // WebSocket 不携带本机路径。只把同一轮、同一交付状态的详情写到原卡片上。
+    fetch('/api/jobs/'+jid,{headers:{'x-video-subber-action':'job-output-directory'},cache:'no-store'})
+      .then(readJobResponse).then(reply=>{
+        const data=reply.job;
+        if(path.isConnected&&data?.state?.run_id===msg.run_id&&data.state.status===msg.status&&
+           data.state.result?.can_show_output_folder&&data.details?.output_directory){
+          path.textContent='实际保存位置　'+data.details.output_directory;
+        }
+      }).catch(()=>{});
+  }
   result.appendChild(button);
 }
 function aiUnusedText(notes){
@@ -3091,25 +3247,27 @@ function renderCardError(jid,msg){
     const header={partial_delivery_failed:'已保存 1 / 2 份',project_record_save_failed:'已保存 · 记录待更新',
       invalid_export_material:'定稿待核对',unconfirmed_output:'成品尚未确认',
       product_delivery_failed:msg.output_mode==='txt'?'文稿待保存':'成品待保存'};
-    box.textContent=header[msg.failure_kind]||terminalVideoSubtitle(msg.message);
+    box.textContent=msg.delivery_status==='partial'?'只保存了部分成品':header[msg.failure_kind]||terminalVideoSubtitle(msg.message);
   }
   clearCardProgress(jid);
-  if(step){step.textContent=errorStageText(msg.stage,msg.failure_kind,msg.substage,msg.output_mode);step.style.color='var(--red)'}
+  if(step){step.textContent=msg.delivery_status==='partial'?'只保存了部分成品':errorStageText(msg.stage,msg.failure_kind,msg.substage,msg.output_mode);step.style.color='var(--red)'}
   if(card){
     card.classList.remove('job-card-done','job-card-partial','job-card-interrupted','job-card-download-failed');
     card.classList.add('job-card-error-terminal');
   }
   if(downloadFailed&&card)card.classList.add('job-card-download-failed');
-  failMilestones(jid,saveFailed?'copy':msg.stage,msg.substage,msg.translation_skipped);
-  const errorMessage=msg.message||'处理失败，请稍后重试。';
+  failMilestones(jid,{...msg,stage:saveFailed?'copy':msg.stage});
+  const errorMessage=(msg.message||'').replace(/\s*\d+(?:[.,]\d+)?\s*[%％]/g,'').trim()||'处理失败，请稍后重试。';
   if(err){err.textContent=msg.failure_kind?errorMessage:formatJobErrorText(errorMessage);err.classList.add('show');renderErrorActions(err,msg);if(typeof document!=='undefined'&&err.appendChild){
-    if(msg.failure_kind==='no_key'){
+    const directed=Array.isArray(msg.recovery_actions);
+    if(directed)renderRecoveryActions(jid,err,msg);
+    if(!directed&&msg.failure_kind==='no_key'){
       const keyButton=document.createElement('button');keyButton.className='job-error-action';
       keyButton.textContent='去填写 API Key';
       keyButton.onclick=()=>{openSettingsDrawer('api');openKeyGuide()};err.appendChild(keyButton)
     }
     // A8：上一轮动作没启动起来时给一条应用内的出路，复用 /resume 继续同一动作。
-    if(downloadFailed){
+    if(!directed&&downloadFailed){
       if(msg.download_error_reason){
         const reason=document.createElement('div');
         reason.textContent=msg.download_error_reason;
@@ -3123,14 +3281,14 @@ function renderCardError(jid,msg){
         try{await resumeInterruptedJob(jid,retry)}finally{if(stop)stop.disabled=false}
       };
       err.appendChild(retry)
-    }else if(retrySave||(!saveFailed&&['retry','accept'].includes(msg.resume_action))){
+    }else if(!directed&&(retrySave||(!saveFailed&&['retry','accept'].includes(msg.resume_action)))){
       const resume=document.createElement('button');resume.className='job-error-action';
       const repair=msg.failure_kind==='project_record_save_failed';
       resume.textContent=msg.resume_action==='retry'?'重试未翻译的句子':repair?'补写任务记录':'继续保存成品';
       resume.onclick=()=>resumeInterruptedJob(jid,resume,{exportOnly:msg.resume_action!=='retry',
         recheck:msg.resume_action==='retry',repair,delivery:msg.delivery_status,mode:msg.output_mode,
         skipTranslation:msg.translation_skipped});err.appendChild(resume)
-    }else if(!saveFailed&&msg.resume_action!=='save'){
+    }else if(!directed&&!saveFailed&&msg.resume_action!=='save'){
       // D-1 补修 C2（用户 2026-10-02 定）：重拖出错任务只显示原卡片，所以一般出错也要给一个能点的出口；
       // 与中断卡「一键继续」同一条路（先门口检测，接着用已有的中间结果）。
       const restart=document.createElement('button');restart.className='job-error-action';
@@ -3164,10 +3322,16 @@ function renderInterruptedCard(jid,resumeAction,msg={}){
   const box=$('vbSub');
   if(step&&box?.videoChoice?.jobId===jid)box.textContent=step.textContent;
   clearCardProgress(jid);
-  updateMilestones(jid,msg.stage,msg.substage,null,msg.translation_skipped);
+  updateMilestones(jid,msg);
   if(err){
     const exportOnly=['accept','save'].includes(resumeAction);
-    err.innerHTML='';err.classList.add('show');
+    err.textContent='';err.classList.add('show');
+    if(Array.isArray(msg.recovery_actions)){
+      renderRecoveryActions(jid,err,msg);
+      const log=document.createElement('button');log.className='job-error-action';log.textContent='打开日志文件';
+      log.onclick=()=>openJobLog(jid,log);err.appendChild(log);
+      renderOutputFolder(jid,msg);return;
+    }
     const button=document.createElement('button');button.className='job-error-action';
     button.textContent=resumeAction==='download'?'继续下载':exportOnly?'继续保存成品':'从上次保存的进度继续';
     // 链接输入框失焦会切换页面场景，避免在按下按钮与点中按钮之间移走卡片。
@@ -3221,9 +3385,10 @@ async function resumeInterruptedJob(jid,button,opts={}){
   }
   // D-1 补修 A2：继续前也做门口检测（P512：Key 由后台从设置文件读）；
   // 保存恢复直接用已生成的字幕或视频。后端按任务记录判断是否只保存。
-  let body={};
-  if(opts.exportOnly&&typeof _savePathChangedForResume!=='undefined'&&_savePathChangedForResume&&State.settings.savePath===localStorage.getItem('resumeSavePathChoice'))body.savePath=State.settings.savePath;
-  if(!opts.exportOnly){
+  let body=opts.action?{action:opts.action}:{};
+  if(opts.action==='change_save_location')body.savePath=opts.savePath;
+  if(!opts.action&&opts.exportOnly&&typeof _savePathChangedForResume!=='undefined'&&_savePathChangedForResume&&State.settings.savePath===localStorage.getItem('resumeSavePathChoice'))body.savePath=State.settings.savePath;
+  if(!opts.exportOnly&&!opts.action&&opts.mode!=='txt'&&!opts.skipTranslation){
     const gateCfg=await startGate(button);
     if(!gateCfg){if(button)button.disabled=false;return false}
     if(gateCfg.aiTranslateOnly)body.aiTranslateOnly=true;
@@ -3263,7 +3428,7 @@ async function resumeInterruptedJob(jid,button,opts={}){
     const download=card?.classList.contains('job-card-download-failed');
     const preparing=opts.repair?'正在核对成品，补写任务记录':opts.delivery==='partial'?'正在核对已保存的视频':
       opts.mode==='txt'?'正在准备保存已有文稿':'正在准备保存成品';
-    if(step){step.textContent=opts.exportOnly?preparing:download?'正在准备重新下载…':'正在继续处理…';step.style.color=''}
+    if(step){step.textContent=opts.action==='rebuild'?'正在整理已有听写文字':opts.action==='retranscribe'?'正在重新听写':opts.action==='fill_key'?'正在继续翻译':opts.action==='export_original'?'正在保存原语言文稿':opts.exportOnly?preparing:download?'正在准备重新下载…':'正在继续处理…';step.style.color=''}
     if(err){err.textContent='';err.classList.remove('show')}
     saveActiveJobs();
     const current=box.videoChoice===choice;
@@ -3274,7 +3439,7 @@ async function resumeInterruptedJob(jid,button,opts={}){
       lockUI();settingsLocked=true;
       setScene('processing');
     }
-    connectCard(jid,{stage:opts.exportOnly?'copy':download?'download':'start',skipTranslation:opts.skipTranslation});return true;
+    connectCard(jid,{stage:opts.action==='rebuild'?'subtitle_check':opts.action==='fill_key'?'translate':opts.exportOnly?'copy':download?'download':'start',skipTranslation:opts.action==='export_original'||opts.skipTranslation});return true;
   }catch(error){
     if(button)button.disabled=false;
     showToast(error.message||'任务暂时无法继续');
@@ -3324,7 +3489,7 @@ async function requestPartialAction(jid,action,button){
   setPending(true);
   let started=false;
   try{
-    if(action==='retry'){
+    if(action==='retry'&&actionState?.output_mode!=='txt'&&!actionState?.translation_skipped){
       const gateCfg=await startGate(button,()=>setPending(false));
       if(!gateCfg)return false;
       setPending(true);
@@ -3357,14 +3522,12 @@ async function requestPartialAction(jid,action,button){
 function renderRetryProgress(jid,msg){
   const job=activeJobs[jid];if(job){delete job.restoredStatus;job.partialActionPending=true;job.retryState={...(job.retryState||{}),...msg}}
   const initial=Number(msg.retry_initial_failed_count)||0,processed=Number(msg.retry_processed_count)||0,newSuccess=Number(msg.retry_new_success_count)||0,valid=initial>=0&&processed>=0&&newSuccess>=0&&newSuccess<=processed&&processed<=initial,stillFailed=processed-newSuccess,remaining=initial-processed;
-  const step=$('step-'+jid),fill=$('fill-'+jid),pct=$('pct-'+jid),err=$('err-'+jid),stop=$('stop-'+jid);
+  const step=$('step-'+jid),err=$('err-'+jid),stop=$('stop-'+jid);
   // G8/A14：数字只能有一个作者。message 里已经带了完整的五个数字（后端算的），
   // 这时候再拼一行自己的，两组数字迟早当着用户面对不上。没有 message 时
   // （刚点下「重试」那一瞬间）才回退到本地拼的那行。
-  const live=typeof msg.message==='string'&&msg.message.trim()?msg.message.trim():'';
+  const live=String(msg.message||'').replace(/\s*\d+(?:[.,]\d+)?\s*[%％]/g,'').trim();
   if(step){step.textContent=live||(valid?'正在重试未翻译的句子':'暂时无法显示翻译进度');step.style.color=''}
-  if(fill){fill.style.width='0%';fill.style.background='';fill.classList.add('indeterminate')}
-  if(pct)pct.textContent='';
   if(stop)stop.textContent='删除任务';
   if(err){
     err.innerHTML='';
@@ -3388,7 +3551,7 @@ function renderPartialCard(jid,msg){
   const box=$('vbSub');
   if(step&&box?.videoChoice?.jobId===jid)box.textContent=step.textContent;
   clearCardProgress(jid);
-  updateMilestones(jid,'translate');
+  updateMilestones(jid,{...msg,stage:'translate'});
   if(stop)stop.textContent='关闭卡片';
   if(card){card.classList.remove('job-card-done','job-card-error-terminal','job-card-interrupted');card.classList.add('job-card-partial')}
   if(err){
@@ -3485,8 +3648,6 @@ function applyTaskState(jid,state){
   }
   const status=state.status;
   if(status==='running'||status==='queued'||status==='unknown'){
-    // 显卡失败后处理器会从头听写，不能沿用上一次的音频位置。
-    if(state.whisper_attempt>1&&state.whisper_attempt!==previous?.whisper_attempt)job.lastWorkflowProgress=undefined;
     setJobProgress(jid,state);
     return true;
   }
@@ -3519,7 +3680,7 @@ function applyTaskState(jid,state){
     const view=taskStateView(state,job.pendingDetails||{});job.pendingDetails=null;
     renderCardError(jid,view);showTranscriptionShortfall(view,false,jid);
     if(job.ws)try{job.ws.close()}catch(e){};clearTimeout(job.pollTimer);delete activeJobs[jid];
-    if(!state.result.output_ready&&!state.actions.resume_action&&view.failure_kind!=='no_key')removeActiveJobId(jid);
+    if(!state.result.output_ready&&!state.actions.resume_action&&!view.recovery_actions?.length&&view.failure_kind!=='no_key')removeActiveJobId(jid);
     checkAllDone(terminalJobReason(view.message));return true;
   }
   if(status==='interrupted'){
@@ -3548,13 +3709,12 @@ function connectCard(jid,restart){
     job.pendingDetails=null;
     delete job.partialState;
     clearCardProgress(jid);
-    $('fill-'+jid)?.classList.add('indeterminate');
     for(const prefix of ['err-','quality-','result-']){
       const target=$(prefix+jid);
       if(target){target.textContent='';target.classList.remove('show','job-retry-status')}
     }
     if(restart.accept&&$('step-'+jid))$('step-'+jid).textContent='正在准备保存成品';
-    updateMilestones(jid,restart.stage,null,null,restart.skipTranslation);
+    updateMilestones(jid,{stage:restart.stage,translation_skipped:restart.skipTranslation});
     const warning=$('shortfallWarn');
     if(warning?.dataset?.jid===jid)warning.classList.remove('active','yellow','red');
   }
@@ -3571,10 +3731,17 @@ function connectCard(jid,restart){
     const wsBase=typeof desktopInvoke!=='undefined'&&desktopInvoke?'ws://127.0.0.1:'+desktopPort:proto+'//'+location.host;
     job.ws=new WebSocket(`${wsBase}/ws/${jid}`);
     job.ws.onopen=()=>{if(current()){job.wsHealthy=true;job.lastMsgAt=Date.now()}};
-    job.ws.onmessage=e=>{if(current())try{job.wsHealthy=true;job.lastMsgAt=Date.now();handleCardMsg(jid,JSON.parse(e.data))}catch(ex){}};
+    job.ws.onmessage=e=>{if(current())try{job.wsHealthy=true;job.lastMsgAt=Date.now();contact(true);handleCardMsg(jid,JSON.parse(e.data))}catch(ex){}};
     job.ws.onclose=()=>{if(!current())return;job.ws=null;job.wsHealthy=false;clearTimeout(job.pollTimer);if(!job.terminal)poll()};
     job.ws.onerror=()=>{if(current())job.wsHealthy=false};
   }catch(e){job.ws=null}
+  const contact=ok=>{
+    if(!current())return;
+    if(ok)job.lastContact=Date.now();
+    const warning=$('connection-'+jid);
+    if(warning)warning.hidden=ok||Date.now()-job.lastContact<10000;
+  };
+  job.lastContact=Date.now();
   const schedule=first=>{
     if(!current())return;
     const silentMs=Date.now()-(job.lastMsgAt||0);
@@ -3584,13 +3751,13 @@ function connectCard(jid,restart){
     job.pollTimer=setTimeout(delay===null?()=>schedule(false):poll,delay===null?2000:delay);
   };
   const poll=()=>{if(!current())return;
-    if(job.wsHealthy&&Date.now()-(job.lastMsgAt||0)>=10000)job.lastMsgAt=Date.now();
-    fetch('/api/jobs/'+jid).then(readJobResponse).then(result=>{
+    fetchWithTimeout('/api/jobs/'+jid,{cache:'no-store'},5000).then(readJobResponse).then(result=>{
       if(!current())return;
       if(result.kind==='missing'){showMissingJobCard(jid,job.filename);return}
-      if(result.kind==='temporary'){schedule(false);return}
+      if(result.kind==='temporary'){contact(false);job.wsHealthy=false;schedule(false);return}
       const payload=result.job,state=payload&&payload.state;
-      if(!state){schedule(false);return}
+      if(!state){contact(false);job.wsHealthy=false;schedule(false);return}
+      contact(true);job.lastMsgAt=Date.now();
       if(job.terminal)return;
       if(shouldApplyState(job.lastState,state)){
         job.pendingDetails=shouldStopPolling(state.status)?payload.details||{}:null;
@@ -3598,19 +3765,17 @@ function connectCard(jid,restart){
         if(shouldStopPolling(state.status)){clearTimeout(job.pollTimer);return}
       }
       schedule(false);
-    }).catch(()=>schedule(false))};
+    }).catch(()=>{if(current()){contact(false);job.wsHealthy=false;schedule(false)}})};
   schedule(true);
 }
 function handleCardMsg(jid,msg){
   if(msg&&msg.type==='state'&&msg.state)applyTaskState(jid,msg.state)
 }
 function renderCardDone(jid,msg){
-  const fill=document.getElementById('fill-'+jid);const step=document.getElementById('step-'+jid);
-  const pct=document.getElementById('pct-'+jid);const card=document.getElementById('card-'+jid);const result=document.getElementById('result-'+jid);
+  const step=document.getElementById('step-'+jid);
+  const card=document.getElementById('card-'+jid);
   const priorStatus=document.getElementById('err-'+jid);if(priorStatus){priorStatus.innerHTML='';priorStatus.classList.remove('show','job-retry-status')}
-  const confirmed=msg.status==='done'&&msg.progress===100&&msg.output_ready===true&&msg.delivery_status==='delivered'&&!msg.failed_count;
-  if(fill){fill.style.width=confirmed?'100%':'0%';fill.style.background='';fill.classList.remove('working','indeterminate')}
-  if(pct)pct.textContent=confirmed?'100%':'';
+  const confirmed=msg.status==='done'&&msg.output_ready===true&&msg.delivery_status==='delivered'&&!msg.failed_count;
   // B2：成品已交付到用户目录；能不能给「在文件夹中显示」只看后端的
   // can_show_output_folder，它只在本轮 delivery.delivered 存在时为真。
   const canShow=Boolean(msg.can_show_output_folder);
@@ -3627,16 +3792,7 @@ function renderCardDone(jid,msg){
   // 而关闭卡片时要靠它判断该不该删后端记录——不摘掉，成功卡会被当成失败卡删掉记录。
   if(card){card.classList.remove('job-card-error-terminal','job-card-partial','job-card-interrupted');card.classList.add('job-card-done');if(nameWarning)card.classList.add('job-card-name-warning');else card.classList.remove('job-card-name-warning')}
   const stop=document.getElementById('stop-'+jid);if(stop)stop.textContent='关闭卡片';
-  if(result){
-    result.innerHTML='';result.children=[];
-    if(canShow){
-      result.classList.add('show');
-      const button=document.createElement('button');
-      button.className='job-error-action';button.textContent='在文件夹中显示';
-      button.onclick=()=>revealJobOutput(jid,button);
-      result.appendChild(button);
-    }else{result.classList.remove('show')}
-  }
+  renderOutputFolder(jid,{...msg,can_show_output_folder:confirmed&&canShow});
   if(msg.failed_segments&&msg.failed_segments.length){const err=document.getElementById('err-'+jid);if(err){err.textContent=msg.failed_segments.length+' 条翻译失败（共 '+(msg.segment_count||'?')+' 条）';err.classList.add('show')}}
   return nameWarning;
 }
@@ -3984,7 +4140,6 @@ async function pollStartup(){
     }
     if(!startupLicenseRequest){
       startupLicenseRequest=Promise.resolve(checkLicenseStatus(generation));
-      void fetchModelStatus();
       void restoreActiveJobsAtStartup(generation);
     }
     if(status.startup!=='complete'){
@@ -3998,6 +4153,7 @@ async function pollStartup(){
     // 环境模拟仍用于源码模式。正常启动直接复用已完成的自检结果。
     if(getSimulateParam())await reloadEnv();
     else if(!cudaEnabling)renderEnv(status.environment);
+    if(!cudaEnabling)void fetchModelStatus();
     await startupLicenseRequest;
     if(!current())return;
     if(configNeedsSave&&!await saveConfig())throw new Error('启动期间修改的设置尚未保存');
@@ -4035,6 +4191,7 @@ async function pollStartup(){
 }
 
 function resetBackendPolling(phase){
+  _prepareBannerActive=false;
   clearTimeout(backendPollTimer);
   clearTimeout(cudaActivationTimer);
   backendPollGeneration++;

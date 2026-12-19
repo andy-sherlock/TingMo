@@ -400,7 +400,6 @@ const elements={
   'card-job':{classList:{add:c=>classes.add(c),remove:(...cs)=>cs.forEach(c=>classes.delete(c))}},
   'stop-job':deleteButton,
   'step-job':{style:{}},
-  'pct-job':{textContent:'99%'},
   'err-job':{classList:{add:()=>{}},appendChild:b=>buttons.push(b)},
 };
 const $=id=>elements[id]||null;
@@ -413,7 +412,7 @@ const removeActiveJobId=id=>removed.push(id);
 const resumeInterruptedJob=async(id,button)=>{clicked={id,label:button.textContent,deleteDisabled:deleteButton.disabled}};
 applyTaskState('job',state);
 buttons.find(b=>b.textContent==='重试下载音频').onclick().then(()=>console.log(JSON.stringify({
-  removed,label:elements['step-job'].textContent,percent:elements['pct-job'].textContent,
+  removed,label:elements['step-job'].textContent,percent:elements['pct-job']?.textContent||'',
   reason:buttons[0].textContent,
   clicked,deleteDisabled:deleteButton.disabled,downloadFailed:classes.has('job-card-download-failed'),
 })));

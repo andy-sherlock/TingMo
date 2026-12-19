@@ -518,7 +518,7 @@ console.log(JSON.stringify(formatJobProgressText({phase:'burn',output_mode:'burn
             "output_ready:true,can_show_output_folder:true}"
         ))
         self.assertEqual(saved["step"], "已完成，成品已保存到目标文件夹")
-        self.assertEqual(saved["percent"], "100%")
+        self.assertEqual(saved["percent"], "")
 
     def test_model_status_copy_uses_text_content_not_inner_html(self):
         """C2 review: 模型状态文案应用 textContent 写入，避免未来动态字段变复杂时引入 HTML 通道。"""
@@ -1067,16 +1067,13 @@ class TestC3ReviewFixBatch(unittest.TestCase):
 
     # ── B2: prepare/repair 接线 ──
     def test_b2_prepare_progress_and_stop_wired(self):
-        """一键准备必须有可视进度（当前项/总进度/网速）和停止入口。"""
-        for token in ["current_item", "overall_percent", "renderPrepareBanner",
-                      "'/api/prepare/stop'"]:
-            self.assertIn(token, self.html, f"prepare 进度接线缺少 {token}")
+        for token in ("round_index", "round_total", "round_percent", "target_dir", "'/api/prepare/stop'"):
+            self.assertIn(token, self.html)
 
-    def test_b2_repair_reachable_and_handles_ambiguous(self):
-        """一键修复必须有 UI 入口，并处理 ambiguous 候选列表。"""
-        for token in ["repairFlow", "'/api/repair'", "ambiguous", "candidates",
-                      "label:'一键修复'"]:
-            self.assertIn(token, self.html, f"repair 接线缺少 {token}")
+    def test_b2_repair_checks_all_components_in_one_request(self):
+        for token in ("repairFlow", "'/api/repair'", "prepare_action", "issues", "verifying_files"):
+            self.assertIn(token, self.html)
+        self.assertNotIn("body.target=", self.html)
 
     def test_b2_job_error_offers_prepare_or_repair_action(self):
         """任务状态给出准备或修复动作时，错误卡的按钮要接上。"""
@@ -1161,27 +1158,21 @@ class TestCodexReviewFix2(unittest.TestCase):
         self.assertIsNotNone(m, f"找不到函数 {name}")
         return m.group(1)
 
-    def test_repair_progress_reads_repair_subobject(self):
-        """B2 阻塞1: 修复横幅必须读 p.repair 的进度/网速/当前项，不是顶层空字段。"""
+    def test_repair_progress_reads_the_active_component(self):
         body = self._fn_body("renderPrepareBanner")
-        self.assertIn(".repair", body)
-        self.assertIn("progress", body, "repair 分支未读进度")
-        self.assertIn("models[", body, "repair 分支未用 target 定位当前项人话名")
+        for token in ("repair?.repairing", "round_percent", "models?.[p.item_key]", "target_dir"):
+            self.assertIn(token, body)
 
     def test_repair_failure_surfaced(self):
-        """B2 阻塞1: repair 失败（p.repair.error）不能静默消失。"""
-        poll = self._fn_body("pollPrepareUntilDone")
-        self.assertIn("prepareFailureFromStatus(p,source,onReady)", poll)
-        self.assertIn("repair?.error", self._fn_body("prepareFailureFromStatus"),
-                      "修复失败未向用户提示")
+        body = self._fn_body("renderEnvBanner")
+        for token in ("p.issues", "issue.message", "issue.suggestion", "issue.target_dir"):
+            self.assertIn(token, body)
 
     def test_lockui_locks_drawer_and_main_tier(self):
-        """任务运行中锁住抽屉设置和主界面的转录模式。"""
         body = self._fn_body("lockUI")
-        self.assertIn(".acc-body", body,
-                      "lockUI 必须锁 .acc-body 容器（覆盖抽屉内的转录模式）")
-        self.assertIn("'mainTierToggle'", body,
-                      "lockUI 必须额外锁抽屉外的 mainTierToggle")
+        self.assertIn('.acc-item:not([data-acc="smart-translate"])', body)
+        self.assertIn("section.inert=true", body)
+        self.assertIn("mainTierToggle", body)
 
 
 class TestN3DeleteErrorNarrowing(unittest.TestCase):

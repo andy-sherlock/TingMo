@@ -737,17 +737,17 @@ def test_frontend_does_not_hide_upgrade_after_gpu_probe_failure():
     from test.test_v310b_prepare_banner import _run_page
 
     result = _run_page("""
+modelDownloads={prepare_action:'repair',prepare:{phase:'failed'}};
 renderEnv({...base,cuda_component:{available:true,status:'probe_failed',action:'upgrade',reason:'探针超时'}});
-const failed=screen();
+const failed=screen();modelDownloads={prepare_action:null,prepare:{phase:'ready'}};
 renderEnv({...base,cuda_component:{available:true,status:'enabled',action:null}});
 console.log(JSON.stringify({failed,enabled:screen()}));
 """)
-    assert "超时" in result["failed"]["title"]
-    assert "识别增强暂用处理器" in result["failed"]["html"]
-    assert result["failed"]["button"] == "一键升级"
-    assert "detail" not in result["failed"]
+    assert "超时" in result["failed"]["reason"]
+    assert result["failed"]["button"] == "修复"
+    assert "acceptPrepareState" not in result["failed"]["html"]
     assert "探针超时" in result["failed"]["cuda"]
-    assert result["enabled"]["cuda"] == "识别增强的显卡加速已启用"
+    assert not result["enabled"]["visible"]
     assert "env-dot ok" in result["enabled"]["dots"].split('id="envStatecuda"')[1]
     assert "显卡组件</span>" in result["enabled"]["dots"]
 
@@ -757,9 +757,11 @@ def test_frontend_shows_gpu_probe_timeout_when_voice_model_is_missing():
 
     state = _run_page("""
 const cuda={available:true,status:'probe_failed',action:'upgrade',reason:'检查显卡用时过长'};
+modelDownloads={prepare_action:'repair',prepare:{issues:[{lamp_name:'语音识别',message:'模型缺失'}]}};
 renderEnv({...base,whisper:absent,cuda_component:cuda});
 console.log(JSON.stringify(screen()));
 """)
-    assert state["title"] == "还缺少生成字幕所需的组件。检查显卡用时过长"
+    assert "语音识别" in state["reason"] and "检查显卡用时过长" in state["reason"]
+    assert state["button"] == "修复" and "acceptPrepareState" not in state["html"]
     assert "detail" not in state
     assert state["cuda"].count("检查显卡用时过长") == 1

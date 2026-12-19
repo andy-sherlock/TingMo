@@ -214,11 +214,13 @@ function element(){
     classList:{add(...args){args.forEach(x=>classes.add(x))},
       remove(...args){args.forEach(x=>classes.delete(x))}, contains:x=>classes.has(x),
       toggle(x,v){v?classes.add(x):classes.delete(x)}},
+    set textContent(v){this.text=v;if(this.children)this.children.length=0},get textContent(){return this.text||''},
     appendChild(x){this.children.push(x)},querySelectorAll(){return []},querySelector(){return null}};
 }
 const elements={},$=id=>elements[id]??=element(),window={};
 const document={createElement:element,getElementById:id=>elements[id]||null};
 const localStorage={getItem:()=>null,setItem(){},removeItem(){}};
+const modelDownloads={prepare:{}};
 const State={settings:{model:'sample'}},location={protocol:'http:',host:'isolated'};
 const marks=Array.from({length:5},()=>{const m=element(),label=element();m.querySelector=()=>label;return m});
 $('ms-T').querySelectorAll=sel=>sel==='.milestone'?marks:[];
@@ -235,7 +237,7 @@ let fetch;
         script += "const getSimulateParam=()=>'',latestEnvStatusStub={};let latestEnvStatus=null;\n"
         script += "$('envPill').innerHTML=" + json.dumps(initial) + ";\n"
         script += _block("let _backendReachable=", "function renderEnvBanner")
-        script += "function renderEnvBanner(){}\n"
+        script += "function renderEnvBanner(){}\nconst settingsLocked=false, refreshStartupButton=()=>{};\n"
         script += _block("const SERVICE_START_LIMIT=", "function refreshStartupButton")
         script += _block("function resetBackendPolling(", "async function retryBackend")
         script += "const setBackendReconnecting=()=>{},setStartupPhase=()=>{};"
@@ -258,11 +260,11 @@ push(2,null,'preparing_recognition');
 assert.equal(pct.textContent,'');
 assert.equal(activeJobs.T.lastWorkflowProgress,undefined);
 assert.equal(step.textContent,'正在准备听写');
-assert.ok(fill.classList.contains('indeterminate'));
+assert.equal(fill.style.width,undefined);
 push(3,null,'recognizing_speech');
 assert.equal(step.textContent,'正在听写');
 push(4,19,'recognizing_speech',{display_message:'正在听写 · 已处理 3 分钟音频'});
-assert.equal(pct.textContent,'19%');
+assert.equal(pct.textContent,'');
 assert.match(step.textContent,/3 分钟/);
 assert.equal(push(1,100,'recognizing_speech'),false);
 push(5,null,'organizing');
@@ -274,12 +276,12 @@ assert.equal(activeIndex('active'),2);
 push(7,100,null,{phase:'validate',translation_skipped:true});
 assert.equal(activeIndex('active'),4);
 assert.equal(marks[3].querySelector('span').textContent,'无需翻译');
-assert.equal(pct.textContent,'99%');
+assert.equal(pct.textContent,'');
 push(8,98,null,{phase:'copy',run_id:'two'});
-assert.equal(pct.textContent,'98%');
-assert.notEqual(marks[3].querySelector('span').textContent,'无需翻译');
+assert.equal(pct.textContent,'');
+assert.equal(marks[3].querySelector('span').textContent,'无需翻译');
 push(9,null,null,{phase:'copy',run_id:'two'});
-assert.equal(fill.style.width,'0%');
+assert.equal(fill.style.width,undefined);
 assert.equal(pct.textContent,'');
 """)
 
@@ -292,7 +294,7 @@ for(const [stage,substage,idx] of [['download','',0],['transcribe','',1],
   renderCardError('T',{stage,substage,message:'失败',failure_kind:'sample'});
   assert.equal(activeIndex('failed'),idx);
   assert.equal(pct.textContent,'');
-  assert.equal(fill.style.width,'0%');
+  assert.equal(fill.style.width,undefined);
 }
 for(const [kind,delivery,button] of [
   ['invalid_export_material','none',null],['unconfirmed_output','none',null],
@@ -306,7 +308,7 @@ for(const [kind,delivery,button] of [
   assert.deepEqual(err.children.map(b=>b.textContent),button?[button,'打开日志文件']:['打开日志文件']);
   assert.equal($('result-T').classList.contains('show'),delivery!=='none');
 }
-activeJobs.T.lastWorkflowProgress=99;
+activeJobs.T.lastState={revision:3,status:'error'};
 fetch=async()=>({ok:true,json:async()=>({ok:true,status:'running'})});
 await $('err-T').children[0].onclick();
 assert.match(step.textContent,/核对成品|补写/);
@@ -314,7 +316,7 @@ assert.equal($('result-T').classList.contains('show'),false);
 assert.equal($('err-T').classList.contains('show'),false);
 assert.equal(activeIndex('failed'),-1);
 assert.equal(activeIndex('active'),4);
-assert.ok(fill.classList.contains('indeterminate'));
+assert.equal(fill.style.width,undefined);
 assert.equal(activeJobs.T.lastWorkflowProgress,undefined);
 assert.equal(pct.textContent,'');
 """)
@@ -324,8 +326,10 @@ def test_done_requires_backend_confirmation_and_partial_keeps_folder_without_sec
     _node(r"""
 const done={status:'done',output_ready:true,progress:100,delivery_status:'delivered',can_show_output_folder:true};
 renderCardDone('T',done);
-assert.equal(pct.textContent,'100%');
-for(const override of [{progress:null},{delivery_status:'partial'},{output_ready:false},{failed_count:1}]){
+assert.equal(pct.textContent,'');
+renderCardDone('T',{...done,progress:null});
+assert.match(step.textContent,/已完成/);
+for(const override of [{delivery_status:'partial'},{output_ready:false},{failed_count:1}]){
   renderCardDone('T',{...done,...override});
   assert.equal(pct.textContent,'');
   assert.notEqual(fill.style.width,'100%');
@@ -366,7 +370,7 @@ assert.equal(count('err'),1);assert.equal(count('checking'),0);
 
 def test_exact_check_lights_and_no_watchdog_deletion_hint():
     assert HTML.index("navigator.userAgent") < HTML.index('id="envPill"')
-    assert "--check:#34495e" in HTML.lower() and "--check:#c0d6e8" in HTML.lower()
+    assert "--check:#0071e3" in HTML.lower() and "--check:#56a9ff" in HTML.lower()
     assert re.search(r"\.env-dot\{[^}]*width:7px;height:7px", HTML)
     assert "background:var(--check);box-shadow:none;animation:pulseDot 1.1s ease-in-out infinite" in HTML
     assert "@keyframes pulseDot{0%,100%{opacity:.66}50%{opacity:1}}" in HTML
@@ -618,14 +622,14 @@ updatePrepareSavePath();
 assert.equal(link.hidden,true);
 for(const fixed of [true,undefined,false]){
   data={...defaultReply,fixed_root:fixed};
-  await viewDataDirectories(true);
+  await viewDataDirectories();
   const current=dialogs.at(-1),buttons=current.actions.map(b=>b.label);
-  assert.ok(buttons.includes('更改成品位置'));
-  assert.ok(current.body.includes(data.output)&&current.body.includes(data.jobs));
+  assert.ok(!buttons.includes('更改成品位置'));
+  assert.ok(!current.body.includes(data.output)&&current.body.includes(data.jobs));
   assert.equal(buttons.includes('更改模型和任务文件的位置'),fixed===false);
   assert.equal(link.hidden,fixed!==false);
   assert.equal(typeof link.onclick==='function',fixed===false);
-  if(fixed===true)assert.ok($('prepareSavePath').textContent.includes(data.models));
+  assert.equal($('savePathDisplay').textContent,data.output);
 }
 const stale=dialogs.at(-1).actions[0];
 data=null;

@@ -537,7 +537,7 @@ def test_output_display_uses_the_directory_reported_by_the_backend():
     )[0]
     script = r"""
 const assert=require('node:assert/strict');
-const controls={};
+const controls={},modelDownloads={prepare:{model_dir:'D:/实际模型目录'}};
 const $=id=>controls[id]??={textContent:'',addEventListener(){}};
 const display=$('savePathDisplay');
 const State={settings:{savePath:''}};
@@ -555,7 +555,7 @@ const fetchWithTimeout=path=>{assert.equal(path,'/api/data-directory');return ne
   requests[0]({ok:true,json:async()=>({fixed_root:false,root:'C:\\TingMo-data',output:'C:\\TingMo-data\\成品'})});
   await old;
   assert.equal(display.textContent,'D:\\选择的文件夹\\听墨成品');
-  assert.equal($('prepareSavePath').textContent,'模型与组件将下载到：D:\\听墨\\Data\\models');
+  assert.equal($('prepareSavePath').textContent,'模型目录　D:/实际模型目录');
   assert.equal($('prepareDataLocation').hidden,true);
   assert.equal($('prepareDataLocation').onclick,null);
 })().catch(e=>{console.error(e);process.exitCode=1});
