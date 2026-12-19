@@ -279,10 +279,13 @@ def test_two_windows_accounts_cannot_clean_shared_install_drive(tmp_path, monkey
     shared = common / "Data"
     (common / "App").mkdir(parents=True)
     monkeypatch.setenv("VSUB_INSTALL_DIR", str(common / "App"))
-    monkeypatch.setattr(runtime_paths, "sys", SimpleNamespace(platform="win32"))
-    shared_model = _managed(shared / "models/sensevoice/weights")
-    shared_job = _managed(shared / "jobs/123456789a/meta.json", b'{"status":"done"}')
-    output_artifacts.ensure_output_folder(shared / "成品")
+    # 先在私有安装目录中登记文件，再模拟该目录对两个账户开放。
+    with monkeypatch.context() as setup:
+        setup.setattr(runtime_paths, "installed_data_dir", lambda: shared)
+        setup.setattr(runtime_paths, "windows_path_is_private", lambda path: path.is_relative_to(shared))
+        shared_model = _managed(shared / "models/sensevoice/weights")
+        shared_job = _managed(shared / "jobs/123456789a/meta.json", b'{"status":"done"}')
+        output_artifacts.ensure_output_folder(shared / "成品")
     all_access = {"account-a", "account-b"}
     owners = {}
 
@@ -296,6 +299,7 @@ def test_two_windows_accounts_cannot_clean_shared_install_drive(tmp_path, monkey
                 return owner, {owner, "S-1-5-18", "S-1-5-32-544"}
         return None
 
+    monkeypatch.setattr(runtime_paths, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(runtime_paths, "_windows_path_access", fake_access)
     for account in sorted(all_access):
         monkeypatch.setattr(runtime_paths, "_windows_account_sid", lambda: account)
