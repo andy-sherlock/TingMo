@@ -84,12 +84,12 @@ def test_rejected_parent_and_other_locations(installed, monkeypatch):
     "output_artifacts", "prepare_manager", "project_archive", "main", "worker",
 ])
 def test_private_creators_have_no_unchecked_mkdir(module):
-    # 补查加载模型、跑完整工作线程才能走到的分支。Downloads 是用户自己的下载目录。
+    # 补查加载模型、跑完整工作线程才能走到的分支。在线下载同样走私有目录检查。
     tree = ast.parse((V3 / "backend" / (module + ".py")).read_text(encoding="utf-8"))
     unchecked = [ast.unparse(node.func.value) for node in ast.walk(tree)
                  if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                  and node.func.attr == "mkdir"]
-    assert unchecked == (["Path(dl_dir)"] if module == "main" else [])
+    assert unchecked == []
 
 
 def installer():
@@ -168,7 +168,7 @@ def test_jobs_logs_exports_and_cuda_use_checked_directories(tmp_path, monkeypatc
         global_logs.start_global_logging(data / "logs")
     finally:
         global_logs.stop_global_logging()
-    logs = data / "logs" / job.name
+    logs = global_logs.job_log_directory(data / "logs", job.name)
     monkeypatch.setattr(worker, "LOG_DIR", data / "logs")
     try:
         worker._setup_file_log(job.name)

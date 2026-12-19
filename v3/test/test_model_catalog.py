@@ -128,6 +128,6 @@ def test_account_model_families_without_public_records(tmp_path, monkeypatch):
         "unknown-text",
     ]
     assert [r["id"] for r in main._curate_model_ids("gpt", ids)] == ["unknown-text"]
-    assert [r["id"] for r in main._curate_model_ids("custom", ["tts-for-notes"])] == [
-        "tts-for-notes"
-    ]
+    other = []
+    assert not main._curate_model_ids("custom", ["tts-for-notes"], other_models=other)
+    assert [r["id"] for r in other] == ["tts-for-notes"]

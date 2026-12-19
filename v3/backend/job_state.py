@@ -237,7 +237,7 @@ def _display(job, status, phase):
     if job.get("retry_status") in {"running", "post_processing"}:
         return message or "正在重试未翻译的句子", activity
     if phase == "transcribe":
-        # 音频块和字幕段数不能互换。只有主模型确实听过的时长可以进入提示。
+        # 只沿用当前主模型的听写提示，不用最终字幕条数反推听写进度。
         substage = job.get("substage") or job.get("transcription_phase")
         if substage == "preparing_recognition":
             return "正在准备听写", None
@@ -448,6 +448,9 @@ def build_public_task_state(job: dict) -> dict:
            or is_chinese_language(job.get("recognized_language") or task_config.get("source_language")) else {}),
         **({"output_mode": output_mode} if output_mode in ("srt", "txt", "mux", "burn") else {}),
         **({"whisper_attempt": attempt} if phase == "transcribe" and attempt else {}),
+        **({"completed_segments": _int(job.get("completed_segments")),
+            "total_segments": _int(job.get("total_segments"))}
+           if status == "running" and phase == "transcribe" and substage == "recognizing_speech" else {}),
         **({"transcription_progress_revision": transcription_revision}
            if phase == "transcribe" and transcription_revision is not None else {}),
         "progress": _progress(job), "display_message": message, "activity": activity,

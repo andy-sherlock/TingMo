@@ -78,8 +78,8 @@ def test_global_logs_at_server_entry_record_changes_and_download_outcomes(tmp_pa
         access.removeHandler(console_handler)
 
     logs = runtime_paths.settings_root() / "logs"
-    user = (logs / "user.log").read_text(encoding="utf-8")
-    debug = (logs / "debug.log").read_text(encoding="utf-8")
+    user = next(logs.glob("*_user.log")).read_text(encoding="utf-8")
+    debug = next(logs.glob("*_debug.log")).read_text(encoding="utf-8")
     assert str(folder) in user
     assert "已更改成品保存位置" in user and chosen["savePath"] in user
     assert user.count("已切换语音识别模型") == 1
@@ -119,8 +119,8 @@ def test_global_debug_log_gets_full_exception_stack_from_a_download_child(tmp_pa
         queue.close()
         queue.join_thread()
 
-    debug = (tmp_path / "debug.log").read_text(encoding="utf-8")
-    user = (tmp_path / "user.log").read_text(encoding="utf-8")
+    debug = next(tmp_path.glob("*_debug.log")).read_text(encoding="utf-8")
+    user = next(tmp_path.glob("*_user.log")).read_text(encoding="utf-8")
     assert "显卡下载详细调用栈" in debug
     assert "Traceback (most recent call last)" in debug
     assert "RuntimeError: SDK 下载失败：测试异常" in debug

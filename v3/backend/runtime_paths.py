@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 from uuid import uuid4
+from zlib import crc32
 
 
 def is_frozen() -> bool:
@@ -567,10 +568,29 @@ def managed_receipt(path: Path, digest: str | None = None) -> dict:
                 size=0, mtime_ns=info.st_mtime_ns, sha256=hashlib.sha256(b"").hexdigest())
 
 
+def cuda_member_receipt(path: Path, checksum=None) -> dict:
+    """安装时直接取已校验压缩包的 CRC。仅在中断留档、修复或清理前重新读文件。"""
+    info = direct_path_stat(path)
+    if not info.st_ino or info.st_nlink != 1 or not stat.S_ISREG(info.st_mode):
+        raise ValueError("显卡组件不是独立的普通文件")
+    if checksum is None:
+        checksum = 0
+        with path.open("rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                checksum = crc32(chunk, checksum)
+    return dict(path=str(path), created=True, device=info.st_dev, file_id=info.st_ino,
+                size=info.st_size, mtime_ns=info.st_mtime_ns, crc32=checksum)
+
+
 def verified_data_receipt(path, record: dict) -> bool:
     try:
         path = Path(path)
-        if managed_receipt(path) != record:
+        if "crc32" in record:
+            root = installed_data_dir()
+            if (root is None or not path.is_relative_to(root / "cuda-runtime")
+                    or "site-packages" not in path.parts or cuda_member_receipt(path) != record):
+                return False
+        elif managed_receipt(path) != record:
             return False
         # 大模型读取可能耗时，摘要完成后还须确认同一份文件仍在原处且未共享。
         info = direct_path_stat(path)

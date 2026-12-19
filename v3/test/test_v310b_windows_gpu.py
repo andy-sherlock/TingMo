@@ -185,7 +185,7 @@ def extension(tmp_path):
     return path, packages, tag
 
 
-@pytest.mark.parametrize("problem", ["wrong tag", "native crash", "parent import error", None])
+@pytest.mark.parametrize("problem", ["wrong tag", "native crash", "worker import error", None])
 def test_extension_mounts_only_after_preflight(extension, tmp_path, monkeypatch, problem):
     folder, packages, tag = extension
     monkeypatch.setattr(sys, "platform", "win32")
@@ -205,7 +205,7 @@ def test_extension_mounts_only_after_preflight(extension, tmp_path, monkeypatch,
     def mount(path, compat_tag, *, probe):
         calls.append((path, compat_tag))
         assert not probe
-        if problem == "parent import error":
+        if problem == "worker import error":
             raise OSError("could not load DLL")
 
     monkeypatch.setattr(desktop_entry.subprocess, "run", preflight)
@@ -214,11 +214,11 @@ def test_extension_mounts_only_after_preflight(extension, tmp_path, monkeypatch,
         (folder / "manifest.json").write_text(json.dumps({
             "schema_version": 1, "ready": True, "compat_tag": "py311-torch2.12-cu126",
         }))
-    assert desktop_entry._mount_windows_cuda_runtime() == (problem is None)
+    assert desktop_entry._mount_windows_cuda_runtime(early=True) == (problem is None)
     state = desktop_entry._cuda_startup_result
     assert state.get("status") == {
         "wrong tag": "incompatible", "native crash": "probe_failed",
-        "parent import error": "load_failed", None: "enabled",
+        "worker import error": "load_failed", None: "enabled",
     }[problem]
 
     if problem == "wrong tag":
@@ -297,7 +297,7 @@ def test_gpu_probe_timeout_starts_server_with_cpu_torch(
     assert calls == [("probe", ["--probe-cuda-runtime"], 60), ("server", argv)]
     assert "探针等待超过 60 秒" in caplog.text
     assert "内置 CPU 版 PyTorch" in caplog.text
-    log = (settings_root() / "logs" / "debug.log").read_text(encoding="utf-8")
+    log = next((settings_root() / "logs").glob("*_debug.log")).read_text(encoding="utf-8")
     assert f"显卡预检超时（60 秒）\n{expected}" in log
     for logger, message in server_logs:
         assert f"[INFO] {logger.name}: {message}" in log

@@ -61,7 +61,7 @@ def _node(source: str) -> dict:
 
 _FAKE_DOM = """
 function el(){const e={textContent:'',innerHTML:'',style:{},_cls:new Set(),children:[],
-  classList:{add(...x){x.forEach(c=>e._cls.add(c))},remove(...x){x.forEach(c=>e._cls.delete(c))}},
+  classList:{add(...x){x.forEach(c=>e._cls.add(c))},remove(...x){x.forEach(c=>e._cls.delete(c))},contains:c=>e._cls.has(c)},
   appendChild(c){e.children.push(c)},querySelectorAll:()=>[]};return e}
 const nodes={};
 globalThis.$=(id)=>(nodes[id]=nodes[id]||el());

@@ -51,7 +51,7 @@ test('五盏自检灯使用 7 像素深浅色圆点，同步呼吸 1.1 秒', () 
   assert.match(compact(css), /@media\(prefers-color-scheme:dark\)\{:root\{[^}]*--check:#56a9ff;/i);
   assert.equal(compact(cssRule('.env-dot.checking')),
     'background:var(--check);box-shadow:none;animation:pulseDot1.1sease-in-outinfinite');
-  assert.ok(compact(css).includes('@keyframespulseDot{0%,100%{opacity:.66}50%{opacity:1}}'));
+  assert.ok(compact(css).includes('@keyframespulseDot{0%,100%{opacity:.25}50%{opacity:1}}'));
   assert.ok(compact(css).includes('@media(prefers-reduced-motion:reduce){.env-dot.checking{animation:none}}'));
 });
 
@@ -72,7 +72,9 @@ function runStartup(body) {
     const $=id=>nodes[id]??={hidden:true,textContent:'',close(){},addEventListener(){}};
     const sbtn={toggleAttribute(){},setAttribute(){}};
     let desktopPort=0, desktopToken='', desktopLogPath='';
-    const desktopInvoke=async()=>[8766,'test-token','',''];
+    const frames=[],commands=[];
+    const requestAnimationFrame=fn=>frames.push(fn);
+    const desktopInvoke=async cmd=>{commands.push(cmd);return [8766,'test-token','','']};
     const envNeedsPrepare=()=>false, envRuntimeBlocked=()=>false, getSimulateParam=()=>'';
     const renderEnv=()=>{}, updateBackendLists=()=>{}, loadActualOutputDirectory=()=>{};
     const checkLicenseStatus=()=>{}, fetchModelStatus=()=>{}, restoreActiveJobsAtStartup=()=>{};
@@ -128,6 +130,22 @@ function runStartup(body) {
     (async()=>{${body}})();
   `, {AbortController, setImmediate});
 }
+
+test('I-12 后台仍未连接时，首页画过两帧就通知外壳，后续轮询不重复通知', () => runStartup(`
+  healthy=false;
+  startPage();
+  const marks=()=>commands.filter(c=>c==='desktop_mark_first_frame_ready').length;
+  assert.equal(marks(),0);
+  assert.equal(frames.length,1);
+  frames.shift()();
+  assert.equal(marks(),0);
+  frames.shift()();
+  assert.equal(marks(),1);
+  assert.equal(startupPhase,'starting');
+  await new Promise(resolve=>setImmediate(resolve));
+  await advance(5000);
+  assert.equal(marks(),1);
+`));
 
 test('第 4 项 冷启动 65 秒保护期覆盖最长 60 秒的显卡预检', () => runStartup(`
   healthy=false;
@@ -324,7 +342,7 @@ test('进度按步骤和真实输出方式显示，原提示怎么写都不影�
     const stage = {phase:'transcribe',display_message:inconsistentText};
     assert.equal(formatJobProgressText({...stage,substage:'recognizing_speech'}),'正在听写');
     const position='正在听写 · 已处理 3 分钟音频';
-    assert.equal(formatJobProgressText({...stage,substage:'recognizing_speech',display_message:position}),position);
+    assert.equal(formatJobProgressText({...stage,substage:'recognizing_speech',display_message:position}),'正在听写');
     assert.equal(formatJobProgressText({...stage,substage:'checking_speech_timing'}),'正在校准人声时间');
     assert.equal(formatJobProgressText({...stage,substage:'checking_subtitles'}),'正在检查字幕文字');
     assert.equal(formatJobProgressText(stage),inconsistentText);
@@ -333,6 +351,21 @@ test('进度按步骤和真实输出方式显示，原提示怎么写都不影�
     assert.match(formatJobProgressText({...video,output_mode:'mux'}),/生成带字幕的视频.*播放器里开关/);
     assert.match(formatJobProgressText({...video,substage:'video_ready',output_mode:'mux'}),/带字幕的视频已生成/);
     assert.equal(formatJobProgressText({...video,percent:100}),'正在生成带字幕的视频');
+  `);
+});
+
+test('I-15 已知和未知段数、首段、切换到整理阶段都只显示当前动作', () => {
+  page(['formatJobProgressText'], `
+    const speech={phase:'transcribe',substage:'recognizing_speech',percent:100};
+    const old='正在听写 · 已处理 3 分钟 2 秒音频';
+    const show=fields=>formatJobProgressText({...speech,...fields});
+    assert.equal(show({display_message:'正在听写 · 已完成 2 / 5 段',current_action:'正在听写'}),'正在听写 · 已完成 2 / 5 段');
+    assert.equal(show({display_message:old,current_action:'正在听写 · 第 1 / 5 段 20%'}),'正在听写 · 第 1 / 5 段');
+    assert.equal(show({current_action:old,completed_segments:3,total_segments:8}),'正在听写 · 已完成 3 / 8 段');
+    assert.equal(show({completed_segments:3,total_segments:null,activity:old}),'正在听写 · 已完成 3 段');
+    assert.equal(show({completed_segments:0,total_segments:5}),'正在听写 · 第 1 / 5 段');
+    assert.equal(show({completed_segments:null,total_segments:null,current_action:old}),'正在听写');
+    assert.equal(show({substage:'organizing',completed_segments:3,total_segments:8}),'正在整理字幕');
   `);
 });
 

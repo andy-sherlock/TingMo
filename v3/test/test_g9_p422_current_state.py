@@ -457,7 +457,7 @@ const err={{innerHTML:'本轮待处理 1 · 仍失败 1',classList:{{
   add:(...xs)=>xs.forEach(x=>classes.add(x)),remove:(...xs)=>xs.forEach(x=>classes.delete(x))
 }}}};
 const els={{'fill-j':{{style:{{}},classList:{{remove:()=>{{}}}}}},'step-j':{{style:{{color:'var(--red)'}}}},
-  'pct-j':{{textContent:''}},'card-j':{{classList:{{add:()=>{{}},remove:()=>{{}}}}}},'result-j':null,'err-j':err}};
+  'pct-j':{{textContent:''}},'card-j':{{classList:{{add:()=>{{}},remove:()=>{{}},toggle:()=>{{}}}}}},'result-j':null,'err-j':err}};
 const document={{getElementById:id=>els[id]||null}};
 function hideMilestones(){{}}
 function renderOutputFolder(){{}}

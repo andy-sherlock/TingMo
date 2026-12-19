@@ -23,6 +23,8 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from backend.license_verify import DEFAULT_PUBLIC_KEY_B64 as EMBEDDED_PUBLIC_KEY_B64
+
 try:
     import tomllib
 except ModuleNotFoundError:  # Python 3.10
@@ -603,6 +605,24 @@ def smoke_script(monkeypatch):
     return check_bundled_backend
 
 
+def test_bundled_license_runtime_is_offline_and_does_not_print_device(monkeypatch, capsys):
+    from backend import desktop_entry, license_client, license_verify, main
+
+    monkeypatch.setattr(main, "run", lambda argv: pytest.fail("验包检查不能启动普通服务"))
+    monkeypatch.setattr(license_client, "activate_license", lambda *_: pytest.fail("不能联网激活"))
+    monkeypatch.setattr(license_verify, "DEFAULT_PUBLIC_KEY_B64", EMBEDDED_PUBLIC_KEY_B64)
+    monkeypatch.setattr(license_client, "get_device_hash", lambda: "ab" * 32)
+    assert desktop_entry.main(["--check-license-runtime"]) == 0
+    assert not capsys.readouterr().out
+    monkeypatch.setattr(license_verify, "DEFAULT_PUBLIC_KEY_B64", "bad-key")
+    assert desktop_entry.main(["--check-license-runtime"]) != 0
+    monkeypatch.setattr(license_verify, "DEFAULT_PUBLIC_KEY_B64", EMBEDDED_PUBLIC_KEY_B64)
+    monkeypatch.setattr(license_client, "get_device_hash", lambda: "  ")
+    assert desktop_entry.main(["--check-license-runtime"]) != 0
+    monkeypatch.setattr(license_client, "get_device_hash", Mock(side_effect=license_client.DeviceIdError))
+    assert desktop_entry.main(["--check-license-runtime"]) != 0
+
+
 def test_windows_smoke_has_an_isolated_username_for_pytorch(smoke_script, tmp_path, monkeypatch):
     host_env = {"SystemRoot": str(tmp_path / "Windows"), "USERNAME": "build-runner"}
     monkeypatch.setattr(smoke_script, "os", SimpleNamespace(name="nt", pathsep=";", environ=host_env))
@@ -644,6 +664,9 @@ def test_factory_uses_packaged_tools_and_checks_sound_map(smoke_script, tmp_path
 
     def run(command, **kwargs):
         executable = Path(command[0])
+        if command == [backend, "--check-license-runtime"]:
+            calls.append("license")
+            return subprocess.CompletedProcess(command, 0)
         if executable == backend:
             assert command == [backend, "--worker"]
             calls.append("no_args")
@@ -725,7 +748,7 @@ def test_factory_uses_packaged_tools_and_checks_sound_map(smoke_script, tmp_path
     killpg = Mock()
     monkeypatch.setattr(smoke_script.os, "killpg", killpg, raising=False)
 
-    expected_calls = ["no_args", "sample", "sound_map"]
+    expected_calls = ["license", "no_args", "sample", "sound_map"]
     if outcome == "ok":
         smoke_script.main()
         smoke_script.check_server.assert_called_once()
@@ -899,7 +922,7 @@ def test_mlx_smoke_uses_host_device_and_explicit_requirement(
     monkeypatch.setattr(sys, "argv", argv)
     monkeypatch.setattr(smoke_script.socket, "socket", lambda: nullcontext(Mock()))
     worker = subprocess.CompletedProcess([], 1, b"", b"Usage: python -m backend.worker <config.json>")
-    monkeypatch.setattr(subprocess, "run", Mock(return_value=worker))
+    monkeypatch.setattr(subprocess, "run", Mock(side_effect=[subprocess.CompletedProcess([], 0), worker]))
     server = Mock()
     server.poll.return_value = 0
     monkeypatch.setattr(subprocess, "Popen", Mock(return_value=nullcontext(server)))
@@ -930,6 +953,8 @@ def test_mlx_smoke_rejects_old_nested_only_layout_even_without_gpu(smoke_script,
 ])
 def test_smoke_checks_reported_qwen_backend_without_weights(
         smoke_script, monkeypatch, tmp_path, capsys, backend, require_mlx, ok):
+    from backend.main import license_status
+
     font_path = Path("frontend/fonts/SarasaUiSC-Regular.ttf")
     font = (V3 / font_path).read_bytes()
     bundled_font = tmp_path / "backend-dist/_internal" / font_path
@@ -943,7 +968,7 @@ def test_smoke_checks_reported_qwen_backend_without_weights(
     status.update(ffmpeg={"installed": True, "has_libass": True, "path": str(ffmpeg)}, ytdlp={"ready": True})
     responses = {
         "/api/health": b'{"ok":true}', "/api/env": json.dumps(status).encode(),
-        "/api/license/status": b'{"enforced":true,"reason":"not_found"}',
+        "/api/license/status": json.dumps(license_status()).encode(),
         "/": "听墨".encode(), "/fonts/SarasaUiSC-Regular.ttf": font,
     }
     monkeypatch.setattr(smoke_script, "get", lambda port, path, timeout=120: responses[path])
@@ -951,6 +976,11 @@ def test_smoke_checks_reported_qwen_backend_without_weights(
     server.poll.return_value = None
     if ok:
         smoke_script.check_server(server, 18966, tmp_path, require_mlx=require_mlx)
+        for field, value in (("license_gate_enabled", True), ("enforced", True),
+                             ("activated", False), ("reason", "not_found")):
+            responses["/api/license/status"] = json.dumps({**license_status(), field: value}).encode()
+            with pytest.raises(RuntimeError, match="激活"):
+                smoke_script.check_server(server, 18966, tmp_path, require_mlx=require_mlx)
     else:
         with pytest.raises(RuntimeError, match="MLX"):
             smoke_script.check_server(server, 18966, tmp_path, require_mlx=require_mlx)

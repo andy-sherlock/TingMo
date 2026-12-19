@@ -438,7 +438,7 @@ def test_start_gate_keeps_failures_and_the_translate_only_choice(kind):
         assert data == {"r": None, "panels": 1}
 
 
-def test_no_key_public_event_and_restored_error_card_can_open_guide_and_resume():
+def test_no_key_public_event_and_restored_error_card_can_open_form_and_resume():
     job = {"id": "J", "status": "error", "stage": "translate", "failure_kind": "no_key",
            "transcription_phase": "completed", "error": NO_KEY_MESSAGE}
     state = main._public_job_response("J", job)["state"]
@@ -448,14 +448,14 @@ def test_no_key_public_event_and_restored_error_card_can_open_guide_and_resume()
     data = _run_node(_error_card_js(view, """
 const opened=[];let pendingKeyResume=null;
 const hasTranslationKey=()=>false;
-function openSettingsDrawer(tab){opened.push(tab)}function openKeyGuide(){opened.push('guide')}
+function openSettingsDrawer(tab){opened.push(tab)}function focusKeyForm(){opened.push('focus')}
 const buttons=allButtons(els['err-J']);
 buttons.find(b=>b.textContent==='去填密钥继续').onclick();
 const resume=buttons.find(b=>b.textContent==='改导出原语言文稿');
 Promise.resolve(resume.onclick()).then(()=>console.log(JSON.stringify({
   opened,pending:pendingKeyResume.jid,urls:fetched.map(f=>f.url),body:fetched[0].body})));
 """))
-    assert data == {"opened": ["api", "guide"], "pending": "J", "urls": ["/api/jobs/J/resume"],
+    assert data == {"opened": ["api", "focus"], "pending": "J", "urls": ["/api/jobs/J/resume"],
                     "body": {"action": "export_original"}}
 
 

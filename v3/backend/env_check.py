@@ -7,7 +7,8 @@ import socket
 import subprocess, shutil, os, sys
 from pathlib import Path, PureWindowsPath
 
-from .core.hardware_detector import probe_whisper_runtime
+from . import runtime_paths
+from .core.hardware_detector import bundled_whisper_cuda_files_ready, probe_whisper_runtime
 from .runtime_paths import bundled_bin_dirs, subprocess_no_window_kwargs
 
 
@@ -125,7 +126,7 @@ def check_whisper() -> dict:
     find_spec 探测、不 import）+ model_ready（本地有模型）。installed =
     installed_pkg AND model_ready AND runtime_ready，保留给旧调用点（前端 blocking 门控、模型滑块）。
     前端据 installed_pkg/model_ready 区分"包缺失不可修复"与"模型缺失可修复"。
-    runtime_ready 代表当前启动环境真能运行该后端；macOS MLX 会轻量触发 Metal。
+    安装版只核对依赖是否齐全，实际加载留给任务进程。macOS MLX 会轻量触发 Metal。
     Returns: {installed, installed_pkg, model_ready, runtime_ready, runtime_error,
               models: [str], backend}
     """
@@ -140,7 +141,16 @@ def check_whisper() -> dict:
     runtime_ready = False
     runtime_error = None
     cuda_status = {}
-    if installed_pkg and sys.platform == "win32":
+    if installed_pkg and sys.platform == "win32" and runtime_paths.is_frozen():
+        # 安装版在任务进程内实际加载运行库。首页只核对包、模型清单和随包动态库。
+        from .model_registry import cuda_startup_result
+        runtime_ready = _package_present("ctranslate2")
+        dlls_ready = bundled_whisper_cuda_files_ready()
+        # 没有外置 torch 时，不能据此断言独立的 Whisper 显卡后端不可用。
+        verified = True if cuda_startup_result["status"] == "enabled" else None
+        cuda_status = {"cuda_available": dlls_ready and verified,
+                       "cuda_libraries_ready": dlls_ready, "cuda_error": None}
+    elif installed_pkg and sys.platform == "win32":
         runtime_ready, runtime_error, dlls_ready, cuda_error, cuda_available = probe_whisper_runtime()
         cuda_status = {"cuda_available": cuda_available,
                        "cuda_libraries_ready": dlls_ready, "cuda_error": cuda_error}
@@ -193,63 +203,35 @@ def _registry_model_ready(model_key: str) -> bool:
         return False
 
 
-def check_sensevoice() -> dict:
-    """Check SenseVoice: funasr importable AND model weights present locally.
-
-    C3.5 (㉕): 包可导入 ≠ ready。ready = installed_pkg AND model_ready，
-    消灭"import 成功=就绪"的假绿灯。
-    """
+def _package_present(name: str) -> bool:
+    """只查包入口，不能在首页导入模型注册表或初始化 PyTorch。"""
     try:
-        import funasr  # noqa: F401
-        installed_pkg = True
-    except ImportError:
-        installed_pkg = False
-    model_ready = _registry_model_ready("sensevoice")
-    return {"ready": installed_pkg and model_ready,
-            "installed_pkg": installed_pkg, "model_ready": model_ready}
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError, RuntimeError):
+        return False
+
+
+def _model_status(key: str, installed: bool) -> dict:
+    ready = _registry_model_ready(key)
+    return {"ready": installed and ready, "installed_pkg": installed, "model_ready": ready}
+
+
+def check_sensevoice() -> dict:
+    return _model_status("sensevoice", _package_present("funasr"))
 
 
 def check_qwen_asr() -> dict:
-    """Check Qwen3-ASR: backend package importable AND weights present locally.
-
-    Imports can raise beyond ImportError (e.g. mlx raises RuntimeError when no
-    Metal device is present), so treat any failure as "this backend unusable"
-    and fall through rather than letting it escape and sink the health check.
-    """
-    installed_pkg = False
-    backend = None
-    try:
-        from mlx_qwen3_asr import transcribe  # noqa: F401
-        installed_pkg, backend = True, "mlx"
-    except Exception:
-        pass  # mlx unusable (not installed, or no Metal) → try pytorch
-    if not installed_pkg:
-        try:
-            from qwen_asr import Qwen3ASRModel  # noqa: F401
-            installed_pkg, backend = True, "pytorch"
-        except Exception:
-            pass
-    model_ready = _registry_model_ready("qwen_asr")
-    result = {"ready": installed_pkg and model_ready,
-              "installed_pkg": installed_pkg, "model_ready": model_ready}
-    if backend:
-        result["backend"] = backend
+    if _package_present("mlx_qwen3_asr"):
+        return {**_model_status("qwen_asr", True), "backend": "mlx"}
+    installed = _package_present("qwen_asr") and _package_present("torch")
+    result = _model_status("qwen_asr", installed)
+    if installed:
+        result["backend"] = "pytorch"
     return result
 
 
 def check_qwen_aligner() -> dict:
-    """Check Qwen3-ForcedAligner: qwen-asr importable AND weights present.
-
-    Frontend/API status key remains qwen_aligner; registry model key is qwen_fa.
-    """
-    try:
-        from backend.core.qwen_aligner import (
-            _has_qwen_asr_package, is_qwen_aligner_available)
-        return {"ready": is_qwen_aligner_available(),
-                "installed_pkg": _has_qwen_asr_package,
-                "model_ready": _registry_model_ready("qwen_fa")}
-    except ImportError:
-        return {"ready": False, "installed_pkg": False, "model_ready": False}
+    return _model_status("qwen_fa", _package_present("qwen_asr") and _package_present("torch"))
 
 
 def check_ytdlp() -> dict:
@@ -257,6 +239,8 @@ def check_ytdlp() -> dict:
 
     P174: a missing yt-dlp used to surface as a misleading OOM error.
     """
+    if runtime_paths.is_frozen():
+        return {"ready": _package_present("yt_dlp")}
     try:
         from backend.core.video_downloader import is_ytdlp_available
         return {"ready": is_ytdlp_available()}

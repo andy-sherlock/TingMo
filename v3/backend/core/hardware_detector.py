@@ -204,11 +204,21 @@ def recommend_tier(ram_gb: int | float | None) -> str:
     return "precise"
 
 
-def detect_hardware() -> dict:
+def bundled_whisper_cuda_files_ready() -> bool:
+    folder = bundle_root() / WHISPER_CUDA_DIR
+    return all((folder / name).is_file() for name in WHISPER_CUDA_DLLS)
+
+
+def detect_hardware(*, desktop_cuda: bool | None = None) -> dict:
     platform_str = _detect_platform()
     apple_silicon = platform_str == "mac_apple_silicon"
-    torch_cuda = not apple_silicon and torch_cuda_available()
-    whisper_cuda = not apple_silicon and probe_whisper_runtime().cuda_available
+    if desktop_cuda is None:
+        torch_cuda = not apple_silicon and torch_cuda_available()
+        whisper_cuda = not apple_silicon and probe_whisper_runtime().cuda_available
+    else:
+        # 桌面后台复用已验证的组件。Whisper 有独立的运行库，无外置 torch 也能用显卡。
+        torch_cuda = desktop_cuda
+        whisper_cuda = bundled_whisper_cuda_files_ready() and (torch_cuda or bool(windows_cuda_device_identity()))
     nvidia = (whisper_cuda or torch_cuda
               or (platform_str == "windows" and _detect_nvidia_display()))
     gpu_type = "mlx" if apple_silicon else "cuda" if whisper_cuda or torch_cuda else None

@@ -560,7 +560,10 @@ def check_server(server, port, resources, *, require_mlx=False):
             and Path(ffmpeg.get("path") or "") == resources / "bin" / executable,
         **{name: installed is True for name, installed in packages.items()},
         "yt-dlp": status["ytdlp"].get("ready") is True,
-        "设备号和激活检查": license_status.get("enforced") is True and license_status.get("reason") == "not_found",
+        "激活门控": (license_status.get("license_gate_enabled") is False
+                     and license_status.get("enforced") is False
+                     and license_status.get("activated") is True
+                     and license_status.get("reason") == "not_enforced"),
         "听墨首页": "听墨" in page,
         "完整的随包字体": len(font) > 23_000_000 and font == font_file.read_bytes(),
     }
@@ -609,6 +612,10 @@ def main():
             # 在启动任何包内进程之前模拟普通用户拥有新资料，避免早期预检
             # 留下管理员组拥有的目录，干扰后面的完整文稿测试。
             _use_current_user_as_windows_smoke_owner()
+        probe = subprocess.run([backend, "--check-license-runtime"], cwd=home, env=env,
+                               capture_output=True, timeout=30)
+        if probe.returncode != 0:
+            raise RuntimeError("包内设备号或离线激活验证检查失败")
         worker = subprocess.run([backend, "--worker"], cwd=home, env=env, capture_output=True, timeout=120)
         if worker.returncode != 1 or b"backend.worker <config.json>" not in worker.stderr:
             raise RuntimeError(f"worker 入口异常 ({worker.returncode}): {worker.stderr.decode(errors='replace')}")

@@ -1446,10 +1446,9 @@ def _run_qwen_asr_chunked(audio_path: str, total_duration: float,
     # （曾经为「失败块不推进 done_idx」写过一套前缀判断 + 保存截断，
     #  在失败即中止之后它没有任何输入能触发，已删除。）
     try:
-        _report_progress(progress_callback, phase="recognizing_speech")
-        if resume_idx > 0:
-            _report_progress(progress_callback, completed_segments=resume_idx,
-                             processed_duration=float(time_chunks[resume_idx - 1][1]))
+        _report_progress(progress_callback, phase="recognizing_speech",
+                         completed_segments=resume_idx, total_segments=len(time_chunks),
+                         **({"processed_duration": float(time_chunks[resume_idx - 1][1])} if resume_idx else {}))
         for idx in range(resume_idx, len(time_chunks)):
             t_start, t_end = time_chunks[idx]
             result = _transcribe_chunk(
@@ -1465,7 +1464,7 @@ def _run_qwen_asr_chunked(audio_path: str, total_duration: float,
             qwen_chunks.append(result)
             _save_qwen_chunk_ckpt(ckpt_path, time_chunks, qwen_chunks, idx + 1)
             _report_progress(progress_callback, completed_segments=idx + 1,
-                             processed_duration=float(t_end))
+                             total_segments=len(time_chunks), processed_duration=float(t_end))
         _report_progress(progress_callback, phase="organizing")
     finally:
         with measure("qwen.release"):
@@ -1610,9 +1609,10 @@ def run_qwen_asr(audio_path: str, segments: list = None, language=None,
     _log.info("Qwen3-ASR 模型加载耗时 %.1fs", time.time() - t0)
 
     try:
-        _report_progress(progress_callback, phase="recognizing_speech")
+        _report_progress(progress_callback, phase="recognizing_speech", completed_segments=0, total_segments=1)
         out = _qwen_transcribe(model, shared_audio or audio_path, language, **({"precise": True} if precise else {}))
         if out is not None:
+            _report_progress(progress_callback, completed_segments=1, total_segments=1)
             _report_progress(progress_callback, phase="organizing")
     finally:
         with measure("qwen.release"):

@@ -521,7 +521,6 @@ mod windows_instance {
     const ERROR_ALREADY_EXISTS: i32 = 183;
     const ERROR_INVALID_WINDOW_HANDLE: i32 = 1400;
     const ACK: usize = 0x544d;
-    const SW_MAXIMIZE: i32 = 3;
     type Subclass = unsafe extern "system" fn(RawHandle, u32, usize, isize, usize, usize) -> isize;
 
     #[link(name = "kernel32")]
@@ -545,8 +544,6 @@ mod windows_instance {
             timeout: u32,
             result: *mut usize,
         ) -> isize;
-        fn ShowWindow(window: RawHandle, command: i32) -> i32;
-        fn SetForegroundWindow(window: RawHandle) -> i32;
     }
     #[link(name = "comctl32")]
     extern "system" {
@@ -672,7 +669,7 @@ mod windows_instance {
                 .store(true, Ordering::Release);
         }
         if msg as usize == id && matches!(u8::try_from(w), Ok(0 | INTENT_UPDATE)) {
-            // ShowWindow 可能重入窗口回调，先克隆引用，不跨调用借用原指针。
+            // 恢复窗口可能重入窗口回调，先克隆引用，不跨调用借用原指针。
             let window = (*(data as *const tauri::WebviewWindow)).clone();
             if window
                 .state::<DesktopLifecycle>()
@@ -681,8 +678,7 @@ mod windows_instance {
             {
                 return 0;
             }
-            ShowWindow(hwnd, SW_MAXIMIZE);
-            let focused = SetForegroundWindow(hwnd) != 0;
+            let focused = foreground(&window);
             if w != 0 {
                 notify_desktop(&window, w as u8);
             }
@@ -715,6 +711,24 @@ mod windows_instance {
             return Err(error);
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn windows_wakeup_uses_the_restore_path_for_both_open_and_update() {
+        let source = include_str!("main.rs");
+        let callback = source
+            .split_once("unsafe extern \"system\" fn on_message(")
+            .unwrap()
+            .1
+            .split_once("pub(super) fn listen(")
+            .unwrap()
+            .0;
+        assert!(!callback.contains("SW_MAXIMIZE"));
+        let restore = callback.find("foreground(&window)").unwrap();
+        let update = callback.find("if w != 0").unwrap();
+        assert!(restore < update);
+        assert!(callback[update..].contains("notify_desktop(&window, w as u8)"));
     }
 
     #[cfg(test)]
@@ -811,11 +825,16 @@ fn windows_system32() -> PathBuf {
         .join("System32")
 }
 
-#[cfg(not(windows))]
-fn foreground(window: &tauri::WebviewWindow) {
-    let _ = window.unminimize();
+fn foreground(window: &tauri::WebviewWindow) -> bool {
+    // 启动时连续双击也要等首帧。更新意图仍由唤回消息照常入队。
+    if !window.state::<FirstFrame>().0.load(Ordering::Acquire) {
+        return false;
+    }
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.unminimize();
+    }
     let _ = window.show();
-    let _ = window.set_focus();
+    window.set_focus().is_ok()
 }
 
 fn desktop_token() -> io::Result<String> {
@@ -980,13 +999,16 @@ fn model_writes(status: &serde_json::Value) -> Option<bool> {
         serde_json::Value::Null => false,
         value => value.get("repairing")?.as_bool()?,
     };
+    // 顶层也包含磁盘空间和准备详情。只认下载状态，缺少任一状态位仍按未知处理。
     let mut models = items
         .iter()
-        .filter(|(name, _)| name.as_str() != "prepare")
+        .filter(|(name, _)| *name != "prepare")
+        .filter_map(|(_, item)| item.as_object())
+        .filter(|model| model.contains_key("downloading") || model.contains_key("stopping"))
         .peekable();
     models.peek()?;
     let mut downloading = false;
-    for (_, model) in models {
+    for model in models {
         let running = model.get("downloading")?.as_bool()?;
         let stopping = model.get("stopping")?.as_bool()?;
         downloading |= running || stopping;
@@ -1727,6 +1749,53 @@ fn launch_backend(state: BackendState, resources: Option<PathBuf>, timing: Start
     });
 }
 
+const PAGE_BACKGROUND: tauri::window::Color = tauri::window::Color(245, 245, 247, 255);
+
+#[derive(Default)]
+struct FirstFrame(AtomicBool);
+
+impl FirstFrame {
+    // 首帧消息和兜底只亮窗一次，避免迟到的消息把用户刚最小化的窗口再次弹出。
+    fn reveal<E>(&self, show: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+        if !self.0.swap(true, Ordering::AcqRel) {
+            if let Err(err) = show() {
+                self.0.store(false, Ordering::Release);
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn show_first_frame(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    window.state::<FirstFrame>().reveal(|| {
+        window.show()?;
+        if let Some(timing) = window.try_state::<StartupTiming>() {
+            timing.mark("main_window_visible");
+        }
+        Ok(())
+    })
+}
+
+fn arm_first_frame(window: &tauri::WebviewWindow, timeout: Duration) {
+    if matches!(window.theme(), Ok(tauri::Theme::Dark)) {
+        let _ = window.set_background_color(Some(tauri::window::Color(28, 28, 30, 255)));
+    }
+    let handle = window.app_handle().clone();
+    let label = window.label().to_owned();
+    thread::spawn(move || {
+        thread::sleep(timeout);
+        if let Some(window) = handle.get_webview_window(&label) {
+            let _ = show_first_frame(&window);
+        }
+    });
+}
+
+#[tauri::command]
+fn desktop_mark_first_frame_ready(window: tauri::WebviewWindow) -> Result<(), String> {
+    show_first_frame(&window).map_err(|err| err.to_string())
+}
+
 fn desktop_webview<'a>(
     app: &'a tauri::App,
     label: &str,
@@ -1798,8 +1867,7 @@ fn main() {
         let args: Vec<_> = std::env::args_os().skip(1).collect();
         match args.first().and_then(|arg| arg.to_str()) {
             Some("--tingmo-setup") => {
-                let ok = install_layout::run(&args[1..]).is_ok();
-                std::process::exit(if ok { 0 } else { 1 });
+                std::process::exit(install_layout::run(&args[1..]).unwrap_or(1));
             }
             Some("--tingmo-apply-update") => {
                 update::run_helper(&args[1..]);
@@ -1927,7 +1995,9 @@ fn main() {
             ..DesktopLifecycle::default()
         })
         .manage(update::Updates::default())
+        .manage(FirstFrame::default())
         .invoke_handler(tauri::generate_handler![
+            desktop_mark_first_frame_ready,
             desktop_startup_mark,
             desktop_material_selected,
             desktop_backend_status,
@@ -1955,6 +2025,8 @@ fn main() {
                 #[cfg(windows)]
                 let builder = builder.window_classname(key);
                 let window = builder
+                    .visible(false)
+                    .background_color(PAGE_BACKGROUND)
                     .initialization_script(timing.initialization_script())
                     .title("听墨 · TingMo")
                     .inner_size(1100.0, 620.0)
@@ -1986,11 +2058,7 @@ fn main() {
                     return Ok(());
                 }
             };
-            match window.is_visible() {
-                Ok(true) => timing.mark("main_window_visible"),
-                Ok(false) => timing.mark("main_window_hidden"),
-                Err(err) => state.log.event(&format!("无法核对主窗口可见状态：{err}")),
-            }
+            arm_first_frame(&window, Duration::from_millis(2500));
             #[cfg(not(windows))]
             let handle = app.handle().clone();
             #[cfg(not(windows))]
@@ -2408,6 +2476,127 @@ mod tests {
     }
 
     #[test]
+    fn first_frame_and_fallback_only_show_once_and_allow_retry_on_failure() {
+        let frame = FirstFrame::default();
+        assert_eq!(frame.reveal(|| Err("show failed")), Err("show failed"));
+        let mut shown = 0;
+        for _ in 0..3 {
+            frame
+                .reveal(|| {
+                    shown += 1;
+                    Ok::<_, ()>(())
+                })
+                .unwrap();
+        }
+        assert_eq!(shown, 1);
+    }
+
+    #[test]
+    fn restart_reads_the_full_model_status_with_disk_space_or_null() {
+        use serde_json::json;
+        // /api/models/status 的空闲响应。三个 Whisper 型号都在顶层，准备详情另在 prepare 内。
+        let mut status: serde_json::Value = serde_json::from_str(r#"{
+            "large-v3-turbo": {"name":"large-v3-turbo","size":"~1.6GB","downloaded":false,"managed":false,
+                "downloading":false,"progress":0,"error":null,"speed_bytes_per_sec":0,
+                "speed_text":"","stopping":false},
+            "large-v2": {"name":"large-v2","size":"~2.9GB","downloaded":false,"managed":false,
+                "downloading":false,"progress":0,"error":null,"speed_bytes_per_sec":0,
+                "speed_text":"","stopping":false},
+            "large-v3": {"name":"large-v3","size":"~2.9GB","downloaded":false,"managed":false,
+                "downloading":false,"progress":0,"error":null,"speed_bytes_per_sec":0,
+                "speed_text":"","stopping":false},
+            "prepare": {
+                "operation":null,"phase":"idle","rounds":[],"events":[],"issues":[],
+                "queued_items":[],"completed_items":[],"video_ready":null,
+                "model_dir":"G:\\TingMo\\Data\\models","cuda_dir":"G:\\TingMo\\Data\\cuda-runtime",
+                "required_ready":null,"can_accept_current_state":false,"using_cpu":false,
+                "lamp_id":null,"lamp_name":null,"item_key":null,"target_dir":null,
+                "round_index":0,"round_total":0,"reason_code":null,"whisper_model_id":"large-v2",
+                "running":false,"cuda_queued":false,"cuda_only":false,"cuda_phase":null,
+                "cuda_reused_wheel":false,"current_item":"","item_index":0,"total":0,
+                "percent":0,"round_percent":null,"speed_text":"","overall_percent":0,
+                "unfixable":[],"failures":[],"repair":null,
+                "lamps":{
+                    "speech_recognition":{"name":"语音识别","state":"missing"},
+                    "recognition_enhancement":{"name":"识别增强","state":"missing"},
+                    "sound_classification":{"name":"声音分类","state":"missing"},
+                    "video_processing":{"name":"视频处理","state":"unknown"},
+                    "gpu_acceleration":{"name":"显卡组件","state":"not_applicable"}
+                },
+                "models":{
+                    "whisper":{"display_name":"语音识别模型","size_bytes":3113851289,"ready":false,
+                        "downloading":false,"progress":0,"speed_text":"","error":null},
+                    "qwen_asr":{"display_name":"识别增强组件","size_bytes":4702989189,"ready":false,
+                        "downloading":false,"progress":0,"speed_text":"","error":null},
+                    "qwen_fa":{"display_name":"校准字幕时间的组件","size_bytes":1836098519,"ready":false,
+                        "downloading":false,"progress":0,"speed_text":"","error":null},
+                    "sensevoice":{"display_name":"声音分类组件","size_bytes":944892805,"ready":false,
+                        "downloading":false,"progress":0,"speed_text":"","error":null}
+                }
+            },
+            "prepare_action":null,"required_bytes":10597831802,"disk_free_bytes":12345678900
+        }"#).unwrap();
+        for (required, free) in [
+            (json!(10597831802_u64), json!(12345678900_u64)),
+            (json!(10597831802_u64), json!(null)),
+            (json!(null), json!(null)),
+        ] {
+            status["required_bytes"] = required;
+            status["disk_free_bytes"] = free;
+            for running in [false, true] {
+                status["large-v3"]["downloading"] = json!(running);
+                assert_eq!(
+                    desktop_work_pending(|path| match path {
+                        "/api/models/status" => Some(status.clone()),
+                        "/api/active-jobs" => Some(json!({"busy": false})),
+                        _ => panic!("unexpected endpoint"),
+                    }),
+                    Some(running)
+                );
+            }
+        }
+        status["prepare_action"] = json!("restart");
+        status["space"] = json!({"available": false});
+        status["large-v3"]["downloading"] = json!(false);
+        assert_eq!(model_writes(&status), Some(false));
+        status["large-v3"]["downloading"] = json!("unknown");
+        assert_eq!(model_writes(&status), None);
+        for name in ["large-v3-turbo", "large-v2", "large-v3"] {
+            status.as_object_mut().unwrap().remove(name);
+        }
+        assert_eq!(model_writes(&status), None);
+        status["prepare"]["downloading"] = json!(false);
+        status["prepare"]["stopping"] = json!(false);
+        assert_eq!(model_writes(&status), None);
+    }
+
+    #[test]
+    fn prepare_action_is_not_a_downloading_model_when_restarting() {
+        use serde_json::json;
+        for action in [json!(null), json!("restart")] {
+            let mut status = json!({
+                "large-v2": {"downloading": false, "stopping": false},
+                "prepare": {"running": false, "repair": null},
+                "prepare_action": action,
+            });
+            for busy in [false, true] {
+                assert_eq!(
+                    desktop_work_pending(|path| match path {
+                        "/api/models/status" => Some(status.clone()),
+                        "/api/active-jobs" => Some(json!({"busy": busy})),
+                        _ => panic!("unexpected endpoint"),
+                    }),
+                    Some(busy)
+                );
+            }
+            status["large-v2"]["downloading"] = json!(true);
+            assert_eq!(model_writes(&status), Some(true));
+            status.as_object_mut().unwrap().remove("large-v2");
+            assert_eq!(model_writes(&status), None);
+        }
+    }
+
+    #[test]
     fn model_status_must_be_complete_before_exit_can_assume_no_writes() {
         use serde_json::json;
         let mut status = json!({
@@ -2518,7 +2707,10 @@ mod tests {
 
     #[test]
     fn managed_startup_log_stream_and_rotation_only_record_appended_bytes() {
-        let dir = std::env::temp_dir().join(desktop_token().unwrap());
+        let temp = std::env::temp_dir();
+        #[cfg(unix)]
+        let temp = temp.canonicalize().unwrap();
+        let dir = temp.join(desktop_token().unwrap());
         fs::create_dir_all(dir.join("Data/logs")).unwrap();
         let log = StartupLog {
             path: dir.join("Data/logs/backend-startup.log"),

@@ -4,7 +4,6 @@ from __future__ import annotations
 from contextlib import contextmanager
 import errno
 import glob
-import hashlib
 import json
 import logging
 import os
@@ -183,7 +182,7 @@ def _snapshot_download(repo: str, target: Path, allow_patterns=None,
                        stop_event=None):
     """ModelScope snapshot_download 的统一入口（测试在此打桩）。"""
     os.environ["INTRA_CLOUD_ACCELERATION"] = "false"
-    from modelscope.hub.snapshot_download import snapshot_download
+    snapshot_download = model_manager.modelscope_snapshot_download
 
     kwargs = {}
     if state is not None:
@@ -547,6 +546,31 @@ def _cuda_entry_parts(name):
     return parts
 
 
+def _cuda_extraction_progress(state, members):
+    """小文件消耗创建时间，大文件消耗写入时间。跨进程最多每 100ms 或每 1% 更新一次。"""
+    total = sum(item.file_size for item in members)
+    count = len(members)
+    size = done = partial = last = 0
+    reported = time.monotonic()
+
+    def advance(written=0, *, finished=False):
+        nonlocal size, done, partial, last, reported
+        size += written
+        done += int(finished)
+        partial = 0 if finished else partial + written
+        # 当前文件也按已写比例折算，只有一个大文件时不会在收尾跳过四分之一。
+        fraction = (done + (partial / members[done].file_size if partial else 0)) / count
+        if total:
+            fraction = 0.25 * fraction + 0.75 * size / total
+        percent = 100 if done == count else min(99.9, int(fraction * 1000) / 10)
+        now = time.monotonic()
+        if percent > last and (percent == 100 or percent - last >= 1 or now - reported >= 0.1):
+            state["progress"] = last = percent
+            reported = now
+
+    return advance
+
+
 def _extract_cuda_wheel(wheel: Path, packages: Path, stop_event, state=None, *, files=None) -> list:
     if state is None:
         state = {}
@@ -556,38 +580,39 @@ def _extract_cuda_wheel(wheel: Path, packages: Path, stop_event, state=None, *, 
     track = runtime_paths.installed_data_dir() is not None
     with ZipFile(wheel) as archive:
         members = list(_cuda_wheel_members(archive))
-        total = sum(member.file_size for member in members)
-        if shutil.disk_usage(packages).free < total:
+        if shutil.disk_usage(packages).free < sum(m.file_size for m in members):
             raise OSError(errno.ENOSPC, "磁盘空间不足，无法解压显卡安装包。")
-        extracted, percent = 0, 0
+        advance = _cuda_extraction_progress(state, [m for m in members if not m.is_dir()])
+        prepared = set()
         for member in members:
             _check_cuda_stop(stop_event)
             path = packages / member.filename
+            parent = path if member.is_dir() else path.parent
             if track:
-                _cuda_path_stat(path.parent, directory=True)
+                _cuda_path_stat(parent, directory=True)
+            if parent not in prepared:
+                runtime_paths.ensure_private_directory(parent)
+                prepared.add(parent)
             if member.is_dir():
-                runtime_paths.ensure_private_directory(path)
                 continue
-            runtime_paths.ensure_private_directory(path.parent)
-            digest = hashlib.sha256() if track else None
             created = None
+            complete = False
             try:
                 with archive.open(member) as source, path.open("xb") as output:
                     if track:
                         created = os.fstat(output.fileno())
                     while chunk := source.read(1024 * 1024):
                         _check_cuda_stop(stop_event)
-                        extracted += output.write(chunk)
-                        if digest is not None:
-                            digest.update(chunk)
-                        progress = extracted * 100 // total
-                        if progress != percent:
-                            percent = progress
-                            state["progress"] = progress
+                        advance(output.write(chunk))
+                complete = True
             finally:
-                # 中止时亦只登记自己独占创建的字节，下一次可以安全移除未完成的安装。
-                if created is not None and os.path.samestat(created, runtime_paths.direct_path_stat(path)):
-                    files.append(runtime_paths.managed_receipt(path, digest.hexdigest()))
+                # ZipFile 读到结尾已经校验 CRC，不再逐个计算 SHA-256。中断只登记已写出的部分。
+                if created is not None:
+                    receipt = runtime_paths.cuda_member_receipt(path, member.CRC if complete else None)
+                    if (created.st_dev, created.st_ino) != (receipt["device"], receipt["file_id"]):
+                        raise model_manifest.ProtectedFileError(path)
+                    files.append(receipt)
+            advance(finished=True)
     return files
 
 
@@ -893,7 +918,7 @@ def _save_cuda_manifest(folder, manifest):
 
 
 def _install_cuda_runtime(state: dict, stop_event) -> None:
-    from backend.desktop_entry import _validated_extension, probe_cuda_runtime
+    from backend.desktop_entry import _validated_extension, probe_cuda_runtime, remember_verified_cuda
 
     root = model_registry.cuda_runtime_roots()[0]
     tag = model_registry.CUDA_TAG
@@ -946,6 +971,7 @@ def _install_cuda_runtime(state: dict, stop_event) -> None:
     state.update(cuda_phase="publish", speed_text="正在保存显卡组件安装记录")
     _cuda_path_stat(manifest_path)
     _save_cuda_manifest(target, {**manifest, "ready": True})
+    remember_verified_cuda(target, tag)
     try:
         if runtime_paths.installed_data_dir() is not None:
             model_manifest.checked_file(wheel)
@@ -1473,9 +1499,14 @@ def _inspect_cuda(cuda, folder):
         if len(records) != len(manifest.get("files", [])):
             raise model_manifest.ProtectedFileError(folder)
     packages = folder / "site-packages"
-    inventory = {"files": [dict(path=Path(path).relative_to(packages).as_posix(),
-                                size=r["size"], sha256=r["sha256"]) for path, r in records.items()]}
-    bad = model_manifest.file_issues(packages, inventory)
+    bad = {}
+    for name, record in records.items():
+        relative = Path(name).relative_to(packages).as_posix()
+        path = model_manifest.safe_member(packages, relative)
+        if _cuda_path_stat(path) is None:
+            bad[relative] = "missing"
+        elif not runtime_paths.verified_data_receipt(path, record):
+            bad[relative] = "corrupted"
     plan = dict(manifest=manifest, records=records, bad=bad)
     if not bad and not manifest["ready"] and not manifest.get("extraction_complete"):
         # 旧包没有“解压完毕”字段。先用手头的可信安装包查漏；没有包时验证本地结构、试跑，
@@ -1515,7 +1546,7 @@ def _repair_cuda_members(folder, plan, state):
                 raise model_manifest.ProtectedFileError(path)
             model_manifest.check_identity(path, records[str(path)])
     wheel = _verified_cuda_wheel(folder.parent, model_registry.CUDA_TAG, state, None)
-    state.update(cuda_phase="extract", speed_text="正在补齐显卡组件文件")
+    state.update(cuda_phase="extract", progress=0, speed_text="正在补齐显卡组件文件")
     with ZipFile(wheel) as archive:
         members = {m.filename: m for m in _cuda_wheel_members(archive) if not m.is_dir()}
         if wanted and not wanted.issubset(members):
@@ -1526,7 +1557,8 @@ def _repair_cuda_members(folder, plan, state):
         try:
             with runtime_paths.private_temporary_directory(wheel.parent, prefix=".repair-") as stage:
                 src = stage / "member"
-                for index, name in enumerate(names):
+                advance = _cuda_extraction_progress(state, [members[name] for name in names])
+                for name in names:
                     member = members[name]
                     dst = model_manifest.safe_member(packages, name)
                     current = records.get(str(dst))
@@ -1534,6 +1566,7 @@ def _repair_cuda_members(folder, plan, state):
                     # 首装中断时，完整解出且与安装凭据一致的成员无需再落盘。
                     if (exists and current and name not in plan["bad"]
                             and current["size"] == member.file_size):
+                        advance(member.file_size, finished=True)
                         continue
                     if exists:
                         if installed and not current:
@@ -1545,15 +1578,21 @@ def _repair_cuda_members(folder, plan, state):
                     if shutil.disk_usage(wheel.parent).free < member.file_size:
                         raise OSError(errno.ENOSPC, "显卡组件修复空间不足")
                     with archive.open(member) as stream, src.open("wb") as output:
-                        shutil.copyfileobj(stream, output, length=1024 * 1024)
-                    proof = runtime_paths.managed_receipt(src)
-                    if wanted and current and proof["sha256"] != current["sha256"]:
+                        while chunk := stream.read(1024 * 1024):
+                            advance(output.write(chunk))
+                    # 旧安装清单仍按它保存的 SHA-256 做交叉核验。
+                    legacy = not installed or (current and "sha256" in current)
+                    proof = (runtime_paths.managed_receipt(src) if legacy
+                             else runtime_paths.cuda_member_receipt(src, member.CRC))
+                    key = "sha256" if legacy else "crc32"
+                    if wanted and current and proof[key] != current[key]:
                         raise model_manifest.IntegrityError("安装包与显卡组件清单不一致。")
                     if exists and not installed and proof["sha256"] == current["sha256"]:
+                        advance(finished=True)
                         continue
                     runtime_paths.ensure_private_directory(dst.parent)
                     records[str(dst)] = model_manifest.publish_member(src, dst, proof, current if exists else None)
-                    state["progress"] = (index + 1) * 100 // len(names)
+                    advance(finished=True)
             manifest["extraction_complete"] = True
         finally:
             if installed:
@@ -1562,7 +1601,7 @@ def _repair_cuda_members(folder, plan, state):
 
 
 def _repair_cuda(plan, folder, state):
-    from backend.desktop_entry import _validated_extension, probe_cuda_runtime
+    from backend.desktop_entry import _validated_extension, probe_cuda_runtime, remember_verified_cuda
 
     if plan["mode"] == "cuda_install":
         _install_cuda_runtime(state, None)
@@ -1574,6 +1613,7 @@ def _repair_cuda(plan, folder, state):
         probe_cuda_runtime(folder)
         if not manifest["ready"]:
             _save_cuda_manifest(folder, {**manifest, "ready": True})
+        remember_verified_cuda(folder, model_registry.CUDA_TAG)
     model_registry.cuda_installation_verified = True
 
 

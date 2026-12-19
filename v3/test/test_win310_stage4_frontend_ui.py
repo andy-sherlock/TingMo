@@ -20,7 +20,7 @@ def test_checking_light_matches_approved_demo():
     assert "--check:#0071e3;" in HTML and "--check:#56a9ff;" in HTML
     assert ".env-dot{width:7px;height:7px;" in HTML
     assert "box-shadow:none;animation:pulseDot 1.1s ease-in-out infinite" in HTML
-    assert "@keyframes pulseDot{0%,100%{opacity:.66}50%{opacity:1}}" in HTML
+    assert "@keyframes pulseDot{0%,100%{opacity:.25}50%{opacity:1}}" in HTML
 
 
 def test_home_controls_and_output_drawer():
@@ -248,8 +248,9 @@ const save=(name,obj)=>{
       if(r.headers()['x-video-subber-action']==='job-output-directory')lookups.push(r.url());
     });
     if(scenario!=='home')await page.addInitScript(({port,home})=>{
-      window.pickerCalls=[];window.nextFolder=null;
+      window.pickerCalls=[];window.nextFolder=null;window.firstFrames=0;
       window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+        if(cmd==='desktop_mark_first_frame_ready'){window.firstFrames++;return}
         if(cmd==='desktop_update_status')return {phase:'disabled'};
         if(cmd==='desktop_backend_status')return [port,'stage-four-offline','',''];
         if(cmd==='desktop_pick_video'){
@@ -284,13 +285,17 @@ const save=(name,obj)=>{
       await (await chooser).setFiles({name:'访谈.mp4',mimeType:'video/mp4',buffer:Buffer.from('test')});
       assert.equal(await t('#languageName'),'英语');
       await click('#langBtn');
-      assert.deepEqual(await el('#homeOptions button').allTextContents(),['英语','中文','日语','俄语','韩语']);
+      assert.ok(await el('#langSearch').evaluate(e=>e===document.activeElement));
+      assert.deepEqual((await el('#homeOptions button').allTextContents()).slice(0,5),['英语','中文','日语','俄语','韩语']);
       const rows=await el('#homeOptions button').evaluateAll(bs=>bs.map(b=>b.getBoundingClientRect().left));
       assert.equal(new Set(rows).size,1);
-      await click('#langMore');
       const langs=await (await context.request.get(endpoint('source-languages'))).json();
       await wait(async()=>(await el('#homeOptions button').count())===100);
+      assert.equal(await el('#homeOptions [role="separator"]').count(),1);
       assert.deepEqual(await el('#homeOptions button').evaluateAll(bs=>bs.map(b=>b.dataset.value)),langs.supported);
+      for(const [query,code] of [['tu','tr'],['teq','tr'],['fa','fr'],['yi','it'],['French','fr'],['yue','yue']]){
+        await el('#langSearch').fill(query);assert.ok(await el('#homeOptions [data-value="'+code+'"]').isVisible());
+      }
       await el('#langSearch').fill('法语');await click('#homeOptions [data-value="fr"]');
       await wait(async()=>(await config()).source_language==='fr');
       await click('#autoBtn');assert.equal(await t('#languageName'),'自动识别');assert.ok(await el('#autoSelected').isVisible());
@@ -325,11 +330,14 @@ const save=(name,obj)=>{
         const running=phase==='preparing',repairing=phase==='repairing';
         const lamps=Object.fromEntries(ids.map((id,i)=>[id,{name:titles[i],state:i===selected?phase:'ready'}]));
         return {prepare_action:phase==='idle'?'prepare':['failed','stopped'].includes(phase)?'repair':null,
-          prepare:{phase,running,repair:{repairing},model_dir:models,cuda_dir:cuda,lamps,models:{},
+          prepare:{phase,running,repair:{repairing},model_dir:models,cuda_dir:cuda,lamps,
+          models:{whisper:{size_bytes:8400000000,ready:false,display_name:'语音识别'}},
           lamp_id:ids[selected],lamp_name:titles[selected],issues:[],...extra}};
       };
       save('models-status',inventory('idle'));
       await page.goto(base,{waitUntil:'domcontentloaded'});await el('.env-dot.checking').first().waitFor();
+      await page.waitForFunction(()=>firstFrames===1);
+      assert.equal(await el('#licenseEntryBtn').isVisible(),false);
       for(const [theme,colour] of [['light','rgb(0, 113, 227)'],['dark','rgb(86, 169, 255)']]){
         await page.emulateMedia({colorScheme:theme});
         await wait(async()=>await el('.env-dot.checking').first().evaluate((e,c)=>getComputedStyle(e).backgroundColor===c,colour));
@@ -340,30 +348,40 @@ const save=(name,obj)=>{
         assert.equal(actual.length,5);
         for(const row of actual){
           assert.deepEqual(row.slice(0,5),['7px','7px','1.1s','none',colour]);
-          assert.equal(row[5],actual[0][5]);assert.deepEqual(row[6],[.66,1,.66]);
+          assert.equal(row[5],actual[0][5]);assert.deepEqual(row[6],[.25,1,.25]);
         }
       }
       hold();await page.waitForFunction(()=>startupPhase==='ready');await el('#envBannerAction').waitFor();
       assert.match(await t('#envBanner'),/一键准备/);
-      assert.ok((await t('#prepareSavePath')).includes(models)&&(await t('#prepareSavePath')).includes(cuda));
+      assert.match(await t('#prepareSavePath'),/^需要约 8\.4 GB 空间 · 当前盘剩余 \d+\.\d GB/);
+      assert.equal(await el('#envBannerLogs').count(),0);
       const target=path.join(models,'离线<稿>','听写');
       const working=inventory('preparing',0,{round_index:1,round_total:4,item_key:'whisper',target_dir:target});
       save('prepare',working);await click('#envBannerAction');
-      await wait(async()=>await t('#prepareTarget')==='当前组件位置　'+target);
+      await el('#prepareStop').waitFor();
       assert.match(await t('#prepareTitle'),/第 1 轮，共 4 轮.*语音识别/);
-      assert.equal(await el('#prepareTarget *').count(),0);
+      assert.ok(!(await t('#envBanner')).includes(target));
+      assert.equal(await el('#envBannerLogs').count(),0);
       const required=inventory('stopped',1,{issues:[{lamp_name:'识别增强',message:'文件核对失败',suggestion:'请修复'}],can_accept_current_state:false});
       save('stop',required);await click('#prepareStop');
       await wait(async()=>(await t('#envBanner')).includes('文件核对失败'));
       assert.equal(await el('#acceptPrepareState').count(),0);
       const gpuTarget=path.join(cuda,'实际版本');
-      save('repair',inventory('repairing',4,{round_index:2,round_total:2,item_key:'cuda_runtime',target_dir:gpuTarget}));
-      await click('#envBannerAction');await wait(async()=>(await t('#prepareTarget')).endsWith(gpuTarget));
+      const extracting=percent=>inventory('repairing',4,{round_index:2,round_total:2,item_key:'cuda_runtime',
+        target_dir:gpuTarget,cuda_phase:'extract',percent});
+      save('repair',extracting(32.1));
+      await click('#envBannerAction');await el('#prepareFill.extracting').waitFor();
       assert.match(await t('#prepareTitle'),/第 2 轮，共 2 轮.*修复显卡组件/);
+      const fill=await el('#prepareFill').elementHandle();
+      save('models-status',extracting(37.8));
+      await wait(()=>fill.evaluate(e=>e.isConnected&&e.style.width==='37.8%'));
+      assert.deepEqual(await fill.evaluate(e=>[getComputedStyle(e).transitionProperty,
+        getComputedStyle(e,'::after').animationName]),['width','extract-shine']);
       const gpuFailure=inventory('failed',4,{issues:[{lamp_name:'显卡组件',message:'显卡运行检查失败'}],
         required_ready:true,can_accept_current_state:true});
       save('models-status',gpuFailure);await el('#acceptPrepareState').waitFor();
       assert.match(await t('#envBanner'),/显卡运行检查失败/);
+      assert.ok(await el('#envBannerLogs').isVisible());
       save('accept',inventory('accepted',4,{using_cpu:true,can_accept_current_state:false}));
       await click('#acceptPrepareState');await wait(()=>el('#envStatecuda .env-dot.warn').isVisible());
       assert.equal(await el('#envBanner').isVisible(),false);
@@ -376,6 +394,10 @@ const save=(name,obj)=>{
       assert.ok(await el('#subToggle').isVisible()&&await el('#stylePreview').isVisible());
       assert.equal(await el('#modelDots .model-dot-circle').count(),3);
       const before=await t('#savePathDisplay');
+      const alignment=await el('.save-path-actions button').evaluateAll(bs=>bs.map(b=>{
+        const s=getComputedStyle(b);return [b.getBoundingClientRect().top,s.fontSize,s.lineHeight,s.padding];
+      }));
+      assert.equal(alignment.length,2);assert.deepEqual(alignment[0],alignment[1]);
       await click('#savePathBtn');await wait(async()=>(await page.evaluate(()=>pickerCalls.length))===1);
       assert.equal(await t('#savePathDisplay'),before);assert.equal((await config()).savePath,'');
       const picked=path.join(home,'用户选择');
@@ -385,6 +407,80 @@ const save=(name,obj)=>{
       assert.deepEqual(await page.evaluate(()=>pickerCalls),[{folder:true,modal:false},{folder:true,modal:false}]);
       await click('#savePathDefault');await wait(async()=>(await config()).savePath==='');
       await wait(async()=>await t('#savePathDisplay')===before);
+    }
+
+    if(scenario==='cards'){
+      await ready();
+      await page.evaluate(()=>{
+        for(const [id,status] of [['one','done'],['two','done'],['failed','error'],['waiting','queued'],['live','running']]){
+          addJobCard(id,'长文件名<原文>'.repeat(28)+'.mp4',{outputMode:'srt'});
+          const done=status==='done',failed=status==='error';
+          applyTaskState(id,{revision:1,status,phase:failed?'copy':'transcribe',output_mode:'srt',
+            current_action:'正在听写 · 已完成 2 / 5 段 40%',display_message:failed?'目标盘空间不足。':'',
+            actions:{recovery_actions:failed?['change_save_location','complete_delivery']:[]},
+            result:{output_ready:done,can_show_output_folder:done||failed,output_in_products_folder:done,
+              failure_kind:failed?'partial_delivery_failed':null,missing_outputs:failed?['srt']:[],
+              delivery_status:done?'delivered':failed?'partial':'none',
+              quality:{translation_summary:id==='two'?{name_mismatch:true}:null}}});
+        }
+      });
+      for(const [width,height] of [[1100,620],[800,560]]){
+        await page.setViewportSize({width,height});
+        const cards=await el('.job-card').evaluateAll(nodes=>nodes.map(card=>{
+          const rect=card.getBoundingClientRect(),name=card.querySelector('.job-card-name');
+          return {id:card.id,w:rect.width,h:rect.height,y:rect.top,ellipsis:name.scrollWidth>name.clientWidth&&
+            getComputedStyle(name).textOverflow==='ellipsis'};
+        }).sort((a,b)=>a.y-b.y));
+        assert.deepEqual(cards.map(c=>c.id),['card-live','card-waiting','card-one','card-two','card-failed']);
+        assert.equal(new Set(cards.map(c=>c.w+':'+c.h)).size,1);
+        assert.ok(cards.every(c=>c.ellipsis));
+        for(const id of ['one','two']){
+          const positions=await el('#card-'+id).evaluate(card=>{
+            const rect=s=>card.querySelector(s).getBoundingClientRect();
+            const close=rect('.job-card-stop'),reveal=rect('.job-card-result button');
+            return close.left>rect('.job-card-name').left&&close.bottom<reveal.top&&
+              reveal.left>rect('.job-card-step').left&&rect('.job-card-check').width>0;
+          });
+          assert.ok(positions);assert.equal(await t('#stop-'+id),'×');
+        }
+        assert.equal(await el('#err-failed button').count(),3);
+        await noProgressNumber();
+      }
+      await click('#stop-two');await click('#stop-one');
+      assert.equal(await el('.job-card-done').count(),0);
+      assert.equal(await el('#card-live').count(),1);
+      assert.equal(posts.length,0);
+    }
+
+    if(scenario==='keys'){
+      await page.setViewportSize({width:800,height:560});
+      await page.route('**/api/llm-models',r=>r.fulfill({json:{models:[{id:'main',name:'常用型号'}],
+        other_models:[{id:'other',name:'<img>备用型号'}]}}));
+      await page.route('**/api/llm-test',r=>r.fulfill({json:{ok:true}}));
+      await ready();await click('#settingsBtn');await click('[data-acc="smart-translate"] .acc-head');
+      await el('#apiPlatform').selectOption('custom');
+      const help=el('#keyHelpBtn'),bubble=el('#keyGuide');
+      assert.ok(!await bubble.isVisible());
+      await help.hover();assert.ok(await bubble.isVisible());
+      await help.click();await page.mouse.move(760,400);assert.ok(await bubble.isVisible());
+      await page.keyboard.press('Escape');assert.ok(!await bubble.isVisible());
+      await help.focus();await page.keyboard.press('Enter');assert.ok(await bubble.isVisible());
+      await click('#apiKeyInput');assert.ok(!await bubble.isVisible());
+      assert.equal(await el('#apiPlatform').inputValue(),'custom');
+      await el('#apiEndpoint').fill('https://offline.invalid/v1');
+      await el('#apiKeyInput').fill('fake-test-only');await el('#apiKeyInput').press('Tab');
+      await el('#apiModel').waitFor();
+      assert.equal(await el('#apiModel').inputValue(),'main');
+      assert.equal(await el('#apiModel optgroup').getAttribute('label'),'其他模型…');
+      assert.equal(await el('#apiModel optgroup option').textContent(),'<img>备用型号');
+      assert.equal(await el('#apiModel img').count(),0);
+      await el('#apiModel').selectOption('other');await click('#apiAddBtn');
+      await wait(async()=>(await config()).apiKeys.some(k=>k.model==='other'));
+      for(const selector of ['#apiPlatform','#apiKeyInput','#apiAddBtn','#apiKeyList li']){
+        assert.ok(await el(selector).first().evaluate(e=>e.getBoundingClientRect().bottom<=innerHeight),selector);
+      }
+      await click('#apiKeyList li');await el('#apiModel').waitFor();
+      assert.equal(await el('#apiModel').inputValue(),'other');
     }
 """
 
@@ -442,6 +538,8 @@ _BROWSER += r"""
         assert.equal(submitted.apiKeys,undefined);
         assert.equal(posts.filter(p=>/llm-(test|gate|models)/.test(p.url)).length,0);
         await publish({current_action:'正在听写首段'});
+        await publish({substage:'recognizing_speech',current_action:'正在听写 · 已完成 2 / 5 段',
+          completed_segments:2,total_segments:5});
         assert.deepEqual(await el('.milestone span').allTextContents(),regular);
         assert.equal(await el('.milestone.active span').innerText(),'识别语音');
         const links=await el('.milestone:not(:last-child)').evaluateAll(ms=>ms.map(m=>{
@@ -476,19 +574,25 @@ _BROWSER += r"""
         if(scenario==='txt')await page.clock.runFor(3500);
         else ws.send(JSON.stringify({type:'state',state:snapshot}));
         await wait(()=>el('#card-'+job+'.job-card-done').isVisible());
-        await wait(async()=>(await t('#result-'+job)).includes(path.join(home,'本轮成品')));
+        await el('#dz').waitFor();await el('#urlInput').waitFor();
+        assert.equal(await t('#stop-'+job),'×');
+        assert.equal(await el('#videoBox').isVisible(),false);
+        await wait(async()=>await el('#result-'+job+' button').getAttribute('title')===path.join(home,'本轮成品'));
+        assert.equal(await t('#result-'+job),'在文件夹中显示');
         await noProgressNumber();
         // 重开已交付的任务。目录必须来自当前轮磁盘记录，经过本机请求头。
         await page.evaluate(()=>localStorage.setItem('activeJobs','["finished"]'));
         await page.route('**/api/active-jobs',r=>r.fulfill({json:{jobs:[]}}));
         await ready();await el('#card-finished').waitFor();
-        await wait(async()=>!!(await el('#result-finished').textContent()).includes('实际保存位置'));
+        await wait(async()=>!!(await el('#result-finished button').getAttribute('title')));
         const response=await context.request.get(endpoint('jobs/finished'),{headers:{'x-video-subber-action':'job-output-directory','x-tingmo-desktop':'stage-four-offline'}});
         const data=await response.json();assert.ok(data.state.result.output_ready);
         assert.ok(fs.statSync(data.details.output_directory).isDirectory());
-        assert.ok((await t('#result-finished')).includes(data.details.output_directory));
+        assert.equal(await el('#result-finished button').getAttribute('title'),data.details.output_directory);
+        assert.ok(!(await t('#result-finished')).includes(data.details.output_directory));
         assert.ok(lookups.some(url=>url.endsWith('/finished')));
         assert.equal((await (await context.request.get(endpoint('jobs/finished'))).json()).details.output_directory,undefined);
+        await click('#stop-finished');assert.equal(await el('#card-finished').count(),0);
         await noProgressNumber();
       }else{
         // 只恢复本例待测的卡片，前一例仍在模拟运行的任务不参与下例。
@@ -553,7 +657,8 @@ _BROWSER += r"""
 """
 
 
-@pytest.mark.parametrize("scenario", ["home", "prepare", "location", "txt", "foreign", "chinese", "waiting", "recovery"])
+@pytest.mark.parametrize("scenario", ["home", "prepare", "location", "cards", "keys",
+                                      "txt", "foreign", "chinese", "waiting", "recovery"])
 def test_chromium(browser_backend, scenario):
     home, port = browser_backend
     chrome = os.environ.get("CHROMIUM_EXECUTABLE") or shutil.which("chromium")

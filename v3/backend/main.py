@@ -16,7 +16,8 @@ from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers
 
 from .env_check import check_all, health_summary_line, missing_checks
-from .global_logs import ManagedLogHandler, append_job_line, log_target, start_global_logging, stop_global_logging, user_log
+from .global_logs import (ManagedLogHandler, append_job_line, job_log_directory, log_target,
+                          start_global_logging, stop_global_logging, user_log)
 from .ws_manager import ws_manager
 from . import job_state, license_client, model_cache, runtime_paths
 from .worker_manager import worker_manager
@@ -660,7 +661,6 @@ async def startup():
     global _startup_status
     start_global_logging(settings_root() / "logs")
     _startup_status = ("checking", None)
-    threading.Thread(target=model_cache.refresh_catalog, daemon=True).start()
 
     # ── 1. Scan all historical jobs once → build GLOBAL_HASH_INDEX + JOB_ID_TO_HASH ──
     _scan_jobs_into_index()
@@ -690,7 +690,13 @@ async def startup():
     # ── 5. Cache auto-cleanup: delete intermediate files older than 30 days ──
     # Final outputs (output.srt, burned *.mp4) are never auto-deleted.
     threading.Thread(target=_cleanup_old_cache, daemon=True).start()
-    threading.Thread(target=_run_startup_checks, daemon=True).start()
+
+    def check_then_refresh():
+        _run_startup_checks()
+        # 先发布本地检查结果，公开型号资料的网络请求不参与首页就绪判定。
+        model_cache.refresh_catalog()
+
+    threading.Thread(target=check_then_refresh, daemon=True).start()
 
 
 def _is_unfinished_download(meta: dict) -> bool:
@@ -887,19 +893,27 @@ def health(include_environment: bool = False):
     return result
 
 
+# V3.10 暂停激活。V4 恢复时只需打开这里，设备绑定和离线验证保留在 license_client。
+LICENSE_GATE_ENABLED = False
+
+
 @app.get("/api/license/status")
 def license_status():
-    return license_client.get_license_status()
+    if not LICENSE_GATE_ENABLED:
+        return {"license_gate_enabled": False, "enforced": False, "activated": True, "reason": "not_enforced"}
+    return {**license_client.get_license_status(), "license_gate_enabled": True}
 
 
 @app.post("/api/license/activate")
 def license_activate(payload: dict):
+    if not LICENSE_GATE_ENABLED:
+        return {"ok": True, **license_status()}
     status, data = license_client.activate_license(payload.get("activation_code"), _detect_version())
     return JSONResponse(data, status_code=status)
 
 
 def _require_license():
-    status = license_client.get_license_status()
+    status = license_status()
     if status["enforced"] and not status["activated"]:
         return JSONResponse({"error": "license_required", "detail": "请先输入内测激活码完成激活。"},
                             status_code=403)
@@ -908,7 +922,11 @@ def _require_license():
 @app.get("/api/hardware")
 def hardware():
     from .core.hardware_detector import detect_hardware, TIERS
-    hw = detect_hardware()
+    if sys.platform == "win32" and is_frozen():
+        from .model_registry import cuda_startup_result
+        hw = detect_hardware(desktop_cuda=cuda_startup_result["status"] == "enabled")
+    else:
+        hw = detect_hardware()
     hw["tiers"] = TIERS
     return hw
 
@@ -975,6 +993,12 @@ def model_status():
     from .prepare_manager import get_prepare_action, get_prepare_status
     result = get_model_status()
     prepare = result["prepare"] = get_prepare_status()
+    result["required_bytes"] = sum(model["size_bytes"] for model in prepare.get("models", {}).values()
+                                   if not model.get("ready", False))
+    try:
+        result["disk_free_bytes"] = shutil.disk_usage(data_root()).free
+    except OSError:
+        result["disk_free_bytes"] = None
     selected = current_whisper_model()
     _, environment = _startup_status
     if environment and prepare.get("models") and not prepare.get("running") and not (prepare.get("repair") or {}).get("repairing"):
@@ -1117,13 +1141,30 @@ def get_backends():
     return {"llm": LLM_BACKEND_LIST}
 
 
-def _curate_model_ids(platform, ids):
+# 匹配完整型号片段和紧跟版本号的家族名，避免将 swan、wanxiang 等对话型号一起移走。
+_OTHER_MODEL = re.compile(
+    r"(?<![a-z0-9])(?:image|dall[-_]?e|flux|midjourney|stable[-_]diffusion|imagen|cogview|kolors|recraft|"
+    r"video|sora|veo|kling|runway|wanx?|seedance|luma|pika|vidu|hailuo|"
+    r"tts|whisper|audio|speech|asr|music|transcribe|voice|stt|embed|(?:text)?embeddings?|rerank(?:er)?|moderation|bge)"
+    r"(?![a-z])", re.IGNORECASE,
+)
+
+
+def _curate_model_ids(platform, ids, *, other_models=None):
     out = []
     seen = set()
     for mid in ids:
         if not isinstance(mid, str) or not mid or mid in seen:
             continue
         seen.add(mid)
+        if platform == "custom":
+            row = {"id": mid, "name": mid, "input_capacity": None}
+            if _OTHER_MODEL.search(mid):
+                if other_models is not None:
+                    other_models.append(row)
+            else:
+                out.append(row)
+            continue
         info = model_cache.model_record(platform, mid)
         if not info and platform == "gpt" and mid.startswith((
             "text-embedding-", "whisper-", "tts-", "dall-e-", "gpt-image-", "sora-",
@@ -1276,7 +1317,10 @@ def list_llm_models(payload: dict):
     selected = str(payload.get("model") or "").strip()
     status = "retired" if selected and model_cache.is_retired(platform, selected) else None
     def result(ids=(), error=None):
-        return {"models": _curate_model_ids(platform, ids), "error": error, "selected_status": status}
+        other = []
+        models = _curate_model_ids(platform, ids, other_models=other)
+        return {"models": models, "error": error, "selected_status": status,
+                **({"other_models": other} if platform == "custom" else {})}
 
     if not key:
         return result(error="no_key")
@@ -1409,7 +1453,7 @@ _META_TRANSIENT_FIELDS = frozenset({
     "_logged_status_error", "current_action",
     "current_state", "activity", "display_message", "message", "detail",
     "action_error",
-    "engine_status", "transcription_phase", "substage", "completed_segments",
+    "engine_status", "transcription_phase", "substage", "completed_segments", "total_segments",
     "audio_total_duration", "audio_processed_duration", "duration_reliable",
     "audio_remaining_duration", "elapsed_seconds", "transcription_started_at",
     "transcription_status", "progress", "whisper_attempt", "transcription_progress_revision", "process_alive",
@@ -2517,7 +2561,7 @@ def _round_fields(*, config: dict, run_id: str, run_kind: str, revision: int,
         "delivery_record_only": False,
         "engine_status": None, "transcription_phase": None, "substage": None, "activity": None,
         "progress": None, "process_alive": None, "whisper_attempt": None, "transcription_progress_revision": None,
-        "completed_segments": None, "audio_processed_duration": None, "audio_total_duration": None,
+        "completed_segments": None, "total_segments": None, "audio_processed_duration": None, "audio_total_duration": None,
         "audio_remaining_duration": None, "duration_reliable": None, "action_error": None,
         **_empty_run_state(), **(extra or {}),
     }
@@ -3108,7 +3152,10 @@ def open_job_log(job_id: str, request: Request):
         return JSONResponse({"error": "未找到该任务"}, status_code=404)
 
     log_root = LOG_DIR.resolve()
-    log_dir = LOG_DIR / job_id
+    try:
+        log_dir = job_log_directory(LOG_DIR, job_id)
+    except OSError:
+        return JSONResponse({"error": "无法确认当前任务日志的位置"}, status_code=404)
     if log_dir.is_symlink():
         return JSONResponse({"error": "当前任务还没有可打开的日志"}, status_code=404)
     resolved_log_dir = log_dir.resolve()
@@ -3653,9 +3700,12 @@ def download_video_endpoint(payload: dict | None = None):
     from .core.video_downloader import download_video, is_ytdlp_available
     if not is_ytdlp_available():
         return JSONResponse({"error": "yt-dlp 未安装，无法下载视频"}, status_code=500)
-    dl_dir = str(Path.home() / "Downloads" / "TingMo")
-    Path(dl_dir).mkdir(parents=True, exist_ok=True)
-    result = download_video(url, dl_dir)
+    dl_dir = data_root() / "downloads"
+    try:
+        runtime_paths.ensure_private_directory(dl_dir, confined=True)
+    except (OSError, ValueError):
+        return JSONResponse({"error": "无法使用下载目录，请检查资料目录和权限。"}, status_code=500)
+    result = download_video(url, str(dl_dir))
     if not result:
         return JSONResponse({"error": "下载失败，请检查链接是否有效"}, status_code=500)
     video_path, _audio_path = result
@@ -3717,7 +3767,7 @@ def _log_status_error(job_id, run_id, exc, *, step="保存最终任务状态", p
     line = (detail + "\n" if legacy else "") + debug
     _log.error("[worker:%s] %s", job_id, line)
     try:
-        folder = LOG_DIR / job_id
+        folder = job_log_directory(LOG_DIR, job_id)
         runtime_paths.ensure_private_directory(folder)
         path = folder / "debug.log"
         # 同进程运行时，根日志可能已直接写入该任务的调试文件。
@@ -3860,7 +3910,7 @@ def _sync_current_job_message(job_id: str, j: dict, message: dict) -> None:
         fields = _running_fields_from_message(message)
         if message_type == "transcription_progress" and any(
             fields.get(key) != j.get(key)
-            for key in ("completed_segments", "audio_processed_duration", "whisper_attempt")
+            for key in ("completed_segments", "total_segments", "audio_processed_duration", "whisper_attempt")
         ):
             fields["transcription_progress_revision"] = revision
         next_status = "running" if j.get("status") in ("queued", "running") else j.get("status")
@@ -3981,9 +4031,9 @@ def _ensure_error_user_log(job_id: str) -> None:
     from .key_manager import scrub_logs
     source = JOBS.get(job_id) or {}
     run_id = source.get("run_id")
-    log_dir = LOG_DIR / job_id
-    path = log_dir / "user.log"
     try:
+        log_dir = job_log_directory(LOG_DIR, job_id)
+        path = log_dir / "user.log"
         if log_dir.is_symlink():
             return
         runtime_paths.ensure_private_directory(log_dir)

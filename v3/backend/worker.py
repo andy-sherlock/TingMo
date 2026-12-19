@@ -11,7 +11,7 @@ import math
 import threading
 from backend import runtime_paths
 from backend import hf_mirror  # noqa: F401  # 设置 HF 镜像，必须在任何 huggingface 导入前
-from backend.global_logs import ManagedLogHandler
+from backend.global_logs import ManagedLogHandler, job_log_directory
 from pathlib import Path
 from types import SimpleNamespace
 from backend.runtime_paths import direct_path_stat, legacy_data_root, pyproject_path, read_app_version, record_managed_file, subprocess_no_window_kwargs
@@ -255,7 +255,7 @@ def _setup_file_log(job_id: str):
         root_log.removeHandler(_file_handler_debug)
         _file_handler_debug.close()
 
-    log_dir = LOG_DIR / job_id
+    log_dir = job_log_directory(LOG_DIR, job_id)
     runtime_paths.ensure_private_directory(log_dir, confined=True)
 
     run_id = _current_run_id()
@@ -3107,6 +3107,7 @@ def _step_transcribe(stage, audio_path, transcript_path, model,
             processed_duration: float | None = None,
             status: str = "running",
             phase: str = "recognizing_speech",
+            total_segments: int | None = None,
         ):
             nonlocal last_sample
             processed = remaining = percent = None
@@ -3121,16 +3122,23 @@ def _step_transcribe(stage, audio_path, transcript_path, model,
                 "analyzing_sound": organizing,
                 "completed": organizing,
             }.get(phase, "正在听写")
-            # 只有真实的中间位置有进度。整段结束才返回的结果不追画百分比。
-            if (primary_engine and phase == "recognizing_speech"
-                    and processed is not None and 0 < processed < total_duration):
-                percent = 5 + round(27 * processed / total_duration)
-                minutes, seconds = divmod(int(processed), 60)
-                position = (f"{minutes} 分钟" if minutes else "") + (f"{seconds} 秒" if seconds else "")
-                if position:
-                    message += f" · 已处理 {position}音频"
-            # 每次上报都会写任务记录。只在阶段、轮次、百分比变化或又听完十段时更新。
-            sample = (primary_engine, whisper_attempt, recognized_language, phase, percent, completed_segments // 10)
+            if phase == "recognizing_speech":
+                if total_segments:
+                    if completed_segments:
+                        message += f" · 已完成 {completed_segments} / {total_segments} 段"
+                    else:
+                        message += f" · 第 1 / {total_segments} 段"
+                    if 0 < completed_segments < total_segments:
+                        percent = 5 + round(27 * completed_segments / total_segments)
+                else:
+                    if completed_segments:
+                        message += f" · 已完成 {completed_segments} 段"
+                    # 流式听写还没有分母。旧版百分比仍可使用实际时间，绝不估算段数。
+                    if primary_engine and processed is not None and 0 < processed < total_duration:
+                        percent = 5 + round(27 * processed / total_duration)
+            # 逐段发布已知计划。流式模型连续快速返回时，保留首十段和原有的百分比、十段节流。
+            count = completed_segments if total_segments or completed_segments <= 10 else completed_segments // 10 * 10
+            sample = (primary_engine, whisper_attempt, recognized_language, phase, percent, count, total_segments)
             if sample == last_sample:
                 return
             last_sample = sample
@@ -3139,11 +3147,11 @@ def _step_transcribe(stage, audio_path, transcript_path, model,
                 current_action={
                     "detecting_language": "正在识别原声语言",
                     "preparing_recognition": "正在加载听写模型",
-                    "recognizing_speech": "正在听写首段" if not completed_segments else message,
+                    "recognizing_speech": message if completed_segments or total_segments else "正在听写首段",
                     "analyzing_sound": "正在分辨人声和其他声音",
                 }.get(phase, message),
                 transcription_phase=phase, transcription_started_at=transcription_started_at,
-                completed_segments=int(completed_segments),
+                completed_segments=int(completed_segments), total_segments=total_segments,
                 elapsed_seconds=max(0, round(time.monotonic() - started_monotonic)),
                 duration_reliable=duration_reliable,
                 audio_total_duration=total_duration if duration_reliable else None,
@@ -3185,7 +3193,8 @@ def _step_transcribe(stage, audio_path, transcript_path, model,
                     if type(attempt) is not int or attempt < (whisper_attempt or 1):
                         return
                     whisper_attempt = attempt
-                _emit_transcription_progress(completed, progress.get("processed_duration"), phase=phase)
+                _emit_transcription_progress(completed, progress.get("processed_duration"), phase=phase,
+                                             total_segments=progress.get("total_segments"))
         try:
             envelope = transcribe_v2(
                 audio_path, model_size=model,
@@ -3211,7 +3220,7 @@ def _step_transcribe(stage, audio_path, transcript_path, model,
             from backend.transcriber_v2 import _precise_failure
             raise _precise_failure("千问和 Whisper", "未提供两份来源可核对的完整识别稿")
         _emit_transcription_progress(
-            len(envelope),
+            0,  # 成稿条数与听写分段是两个口径，整理阶段不显示段数。
             total_duration if duration_reliable else None,
             status="completed",
             phase="completed",

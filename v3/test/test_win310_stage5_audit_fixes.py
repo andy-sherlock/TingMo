@@ -159,12 +159,12 @@ def test_locked_language_is_public_before_the_first_recognition_model_loads(tmp_
         hint = _run_node(_function_source("setJobProgress") + """
 const span={},button={},key={hidden:true,querySelector:s=>s==='button'?button:span};
 const $=id=>id==='key-test'?key:null, hasTranslationKey=()=>false, languageName=()=>'德语';
-const updateMilestones=()=>{},opened=[],openSettingsDrawer=s=>opened.push(s),openKeyGuide=()=>opened.push('guide');
+const updateMilestones=()=>{},opened=[],openSettingsDrawer=s=>opened.push(s),focusKeyForm=()=>opened.push('focus');
 setJobProgress('test',""" + json.dumps(state) + """);
 if(!key.hidden)button.onclick();
 console.log(JSON.stringify({visible:!key.hidden,opened}));
 """)
-        assert hint == {"visible": True, "opened": ["api", "guide"]}
+        assert hint == {"visible": True, "opened": ["api", "focus"]}
         raise ModelLoadBoundary
 
     monkeypatch.setattr(transcriber_v2, "_run_standard_language_router", at_model_load)

@@ -237,8 +237,8 @@ cuda_installation_verified = False
 def cuda_component_status() -> dict:
     """报告当前进程的启用状态；安装成功后提示重启。"""
     startup = cuda_startup_result
-    available = windows_nvidia_available()
     enabled = startup["status"] == "enabled"
+    available = enabled or windows_nvidia_available()
     pending = False
     action = None
     if available and not enabled:

@@ -537,8 +537,8 @@ def test_output_display_uses_the_directory_reported_by_the_backend():
     )[0]
     script = r"""
 const assert=require('node:assert/strict');
-const controls={},modelDownloads={prepare:{model_dir:'D:/实际模型目录'}};
-const $=id=>controls[id]??={textContent:'',addEventListener(){}};
+const controls={},modelDownloads={required_bytes:3200000000,prepare:{model_dir:'D:/实际模型目录'}};
+const $=id=>controls[id]??={textContent:'',addEventListener(){},classList:{toggle(){}}};
 const display=$('savePathDisplay');
 const State={settings:{savePath:''}};
 const localStorage={getItem:()=>null};
@@ -555,7 +555,7 @@ const fetchWithTimeout=path=>{assert.equal(path,'/api/data-directory');return ne
   requests[0]({ok:true,json:async()=>({fixed_root:false,root:'C:\\TingMo-data',output:'C:\\TingMo-data\\成品'})});
   await old;
   assert.equal(display.textContent,'D:\\选择的文件夹\\听墨成品');
-  assert.equal($('prepareSavePath').textContent,'模型目录　D:/实际模型目录');
+  assert.equal($('prepareSavePath').textContent,'需要约 3.2 GB 空间');
   assert.equal($('prepareDataLocation').hidden,true);
   assert.equal($('prepareDataLocation').onclick,null);
 })().catch(e=>{console.error(e);process.exitCode=1});

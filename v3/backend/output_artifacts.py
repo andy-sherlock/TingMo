@@ -24,7 +24,6 @@ _COMPARE_CHUNK_SIZE = 1024 * 1024
 DOCUMENT_MODES = ("srt", "txt")
 VIDEO_MODES = ("burn", "mux")
 CUSTOM_OUTPUT_NAME = "听墨成品"
-_OWNERSHIP_FILE = ".tingmo-output.json"
 
 
 def _folder_identity(folder: Path, info: os.stat_result) -> dict:
@@ -32,24 +31,35 @@ def _folder_identity(folder: Path, info: os.stat_result) -> dict:
 
 
 def output_folder_identity(folder: Path) -> dict | None:
-    """核对创建记录和当前目录的身份，防止把搬过来或换掉的同名目录当成原目录。"""
+    """自选目录沿用设置里已经保存的目录身份，成品目录内不放任何记录。"""
+    from .config_manager import OUTPUT_HISTORY, _read_config_data
     try:
         info = direct_path_stat(folder)
-        marker = folder / _OWNERSHIP_FILE
-        if not stat.S_ISDIR(info.st_mode):
-            return None
-        if direct_path_stat(marker).st_nlink != 1:
-            return None
+        history = _read_config_data().get(OUTPUT_HISTORY)
         identity = _folder_identity(folder, info)
-        if read_json_archive(marker, max_bytes=8192) == identity:
+        if (stat.S_ISDIR(info.st_mode) and isinstance(history, dict)
+                and history.get(str(folder)) == identity):
             return identity
     except (OSError, RuntimeError, ValueError):
         pass
     return None
 
 
-def ensure_output_folder(folder: Path, *, dedicated: bool = False) -> None:
-    """只给本次新创建的目录写入归属记录。旧默认目录仍照常使用。"""
+def _remove_legacy_output_marker(folder: Path, info: os.stat_result) -> None:
+    """仅清除旧版为这个目录写入的身份记录，同名个人文件保留。"""
+    marker = folder / ".tingmo-output.json"
+    try:
+        original = direct_path_stat(marker)
+        if (stat.S_ISREG(original.st_mode) and original.st_nlink == 1
+                and read_json_archive(marker, max_bytes=8192) == _folder_identity(folder, info)
+                and os.path.samestat(original, direct_path_stat(marker))):
+            marker.unlink()
+    except (OSError, ValueError, RecursionError):
+        pass  # 缺失或无法核实、移除时，仍可继续保存成品。
+
+
+def ensure_output_folder(folder: Path, *, dedicated: bool = False) -> dict | None:
+    """默认目录可复用。自选的听墨成品目录必须是新建的，或能与设置里的创建记录对上。"""
     try:
         direct_path_stat(folder)
     except FileNotFoundError:
@@ -59,15 +69,24 @@ def ensure_output_folder(folder: Path, *, dedicated: bool = False) -> None:
         ensure_private_directory(folder, exist_ok=False)
     except FileExistsError:
         info = direct_path_stat(folder)
-        if dedicated and output_folder_identity(folder) is None:
-            raise ValueError("所选位置已有同名文件夹，请改选其他位置。") from None
         if not stat.S_ISDIR(info.st_mode):
             raise
-        return
-    info = direct_path_stat(folder)
-    if not write_json_archive(folder / _OWNERSHIP_FILE, _folder_identity(folder, info), chmod=0o600):
-        if dedicated:
-            raise OSError("无法记录成品目录，请检查磁盘空间和文件权限。")
+        if dedicated and output_folder_identity(folder) is None:
+            raise ValueError("所选位置已有同名文件夹，请改选其他位置。") from None
+        _remove_legacy_output_marker(folder, info)
+        return None
+    if dedicated:
+        return _folder_identity(folder, direct_path_stat(folder))
+    return None
+
+
+def discard_empty_output_folder(folder: Path, created: dict) -> None:
+    """设置未写成时，仅撤回这一次新建且仍为空的目录。"""
+    try:
+        if _folder_identity(folder, direct_path_stat(folder)) == created:
+            folder.rmdir()
+    except (OSError, ValueError):
+        pass  # 内容或目录已变化，保留原位。
 
 
 def document_format(output_mode: str | None) -> str:

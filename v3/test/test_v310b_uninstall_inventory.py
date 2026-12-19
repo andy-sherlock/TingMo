@@ -123,7 +123,8 @@ def test_saved_output_history_survives_root_change_and_unrelated_saves(
     history = config_manager._read_config_data()[config_manager.OUTPUT_HISTORY]
     assert {str(old_default), str(custom)} <= history.keys()
     assert str(home) not in history
-    assert all(output_artifacts.output_folder_identity(p) for p in (old_default, custom, current))
+    assert output_artifacts.output_folder_identity(custom) == history[str(custom)]
+    assert all(not list(p.iterdir()) for p in (old_default, custom, current))
     assert not inventory["ready"] and not inventory["cleanup_targets"]
 
 

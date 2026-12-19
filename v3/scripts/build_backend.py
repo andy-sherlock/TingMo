@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -40,6 +41,26 @@ def windows_cuda_sources():
         if name not in sources or not sources[name].is_file() or not sources[name].stat().st_size:
             raise FileNotFoundError(f"当前打包环境缺少 NVIDIA CUDA DLL：{name}")
     return sources
+
+
+def prune_torch_headers(built):
+    # 只处理本轮 Windows 暂存包。听墨使用预编译的算子，不在用户机上编译 C++ 扩展。
+    include = built / "_internal/torch/include"
+    count = size = 0
+    if include.is_dir() and include.resolve() == built.resolve() / "_internal/torch/include":
+        for folder, children, files in os.walk(include):
+            directory = Path(folder)
+            children[:] = [
+                name for name in children
+                if not getattr((directory / name).lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            ]
+            for name in files:
+                path = directory / name
+                if path.suffix.lower() in {".h", ".hpp", ".cuh"} and not path.is_symlink():
+                    size += path.stat().st_size
+                    path.unlink()
+                    count += 1
+    print(f"torch/include 已剔除 {count:,} 个开发头文件，未压缩合计 {size:,} 字节（{size / 2**20:.2f} MiB）")
 
 
 def main():
@@ -96,6 +117,7 @@ def main():
         if apple_silicon:
             required.extend(["_internal/libmlx.dylib", "_internal/mlx.metallib"])
         if windows:
+            prune_torch_headers(built)
             cuda_dir = built / "_internal" / WHISPER_CUDA_DIR
             cuda_dir.mkdir()
             for name, source in cuda_sources.items():

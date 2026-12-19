@@ -63,7 +63,7 @@ class ErrorTerminalBackfillTest(unittest.TestCase):
 
     def test_backfill_creates_nonempty_user_log(self):
         main._ensure_error_user_log("job_err")
-        user_log = self.tmp / "job_err" / "user.log"
+        user_log = next(self.tmp.glob("*_job_err/user.log"))
         self.assertTrue(user_log.is_file())
         self.assertGreater(user_log.stat().st_size, 0)
 

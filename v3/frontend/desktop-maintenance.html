@@ -9,7 +9,8 @@
 [hidden]{display:none!important}
 :root{color-scheme:light;--page:#f5f5f7;--card:#fff;--ink:#1d1d1f;--mut:#555960;--edge:#d9dce1;--blue:#0865bd;--cta:#0865bd;--highlight:#ebf4ff;--red:#b42318;--danger:#b42318;--teal:#086749;--subtle:#f6f7f9;--positive:#e6f7ee;--negative:#feeeed;--yellow:#885016;--warm:#fff3dd;--eng:"Avenir Next","Helvetica Neue",sans-serif}
 @media(prefers-color-scheme:dark){:root{color-scheme:dark;--page:#1c1c1e;--card:#2c2c2e;--ink:#f5f5f7;--mut:#bcbec4;--edge:#4b4d52;--blue:#82bcff;--cta:#0864c5;--teal:#83dbb6;--red:#ffab9a;--highlight:#1e3651;--subtle:#252528;--positive:#183e36;--negative:#482a2f;--yellow:#ffcc89;--warm:#46362a}}
-body{height:100vh;margin:0;display:flex;flex-direction:column;min-height:0;color:var(--ink);background:var(--page);font:14px/1.55 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif}
+html{background:var(--page)}
+body{height:100vh;overflow:hidden;margin:0;display:flex;flex-direction:column;min-height:0;color:var(--ink);background:var(--page);font:14px/1.55 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif}
 h1,h2,h3,p{margin:0}h1,h2,h3,b,strong{font-weight:650}h1,h2{font-size:19px;line-height:1.45}
 button,input{font:inherit;color:inherit;cursor:pointer}
 button{display:inline-flex;align-items:center;justify-content:center;background:none;border:0;gap:7px;padding:0;line-height:1.38;text-align:left;border-radius:8px}
@@ -38,7 +39,11 @@ input{margin:0;flex:none;accent-color:var(--cta);width:17px;height:17px}
 .pickItem .wbtn{min-width:106px;padding:8px 13px;min-height:35px;font-size:13px;flex-shrink:0}
 .callout{margin:12px 0 0;gap:7px;border-radius:8px;padding:9px 11px;line-height:1.62;font-size:12px;align-items:flex-start;background:var(--positive);color:var(--teal);overflow-wrap:anywhere;white-space:pre-line}
 .callout .ic{width:16px;height:16px;margin-top:1px}.callout.warning{color:var(--yellow);background:var(--warm)}
-#choices>.warning{position:sticky;bottom:0;z-index:1}
+#main{overflow-anchor:none}
+#main>.compactHead{position:sticky;top:0;z-index:1;background:var(--page);padding-bottom:5px}
+#main>.compactHead>div:first-child{min-width:0}
+#error{max-height:28vh;overflow:auto;margin:4px 0}
+#fullPath{font-weight:600;color:var(--ink);white-space:pre-wrap}
 #error,.askRow:has(input:checked){color:var(--red);background:var(--negative)}
 .wfoot{padding:11px 24px;background:var(--card);border-top:1px solid var(--edge);min-height:62px;flex-shrink:0}
 .buttons{gap:8px}.size{font-size:13px;color:var(--mut)}.size b{color:var(--ink);margin-left:3px;font:650 15px var(--eng)}
@@ -85,13 +90,15 @@ progress{width:min(76vw,330px);margin:auto;accent-color:var(--cta)}
 </svg>
 <main class="bodyScroll" id="main">
   <div class="compactHead">
-    <div><h1 id="title">卸载听墨</h1><p id="subtitle">点击卸载按钮会立即执行，只有自定义清理会展开。</p></div>
+    <div><h1 id="title">卸载听墨</h1><p id="subtitle">选择要保留的资料。完全卸载需要再次确认。</p></div>
     <div class="buttons">
       <button id="update" class="link">一键更新</button>
       <button id="feedback" class="link" hidden>反馈</button>
       <button id="details" class="link" disabled>清理明细</button>
     </div>
   </div>
+  <div class="callout" role="alert" id="error" hidden></div>
+  <button class="link" id="retry" hidden>重试</button>
   <section id="choices">
     <div class="pickStack">
       <div class="pickItem">
@@ -106,13 +113,13 @@ progress{width:min(76vw,330px);margin:auto;accent-color:var(--cta)}
       </div>
       <div class="pickItem critical">
         <span class="mark"><svg class="ic" aria-hidden="true"><use href="#trashIcon"/></svg></span>
-        <span class="optText"><strong>永久删除所有听墨资料</strong><small>删除程序、模型、任务、设置、激活信息和默认成品。窗口关闭后清理专用窗口资料。</small></span>
-        <button class="wbtn danger" id="full" aria-describedby="inventoryStatus" disabled>完全卸载</button>
+        <span class="optText"><strong>删除整个安装文件夹</strong><small>里面的所有文件都会删除，包括自己放进去的文件。</small><span class="path" id="fullPath" dir="ltr"></span></span>
+        <button class="wbtn danger" id="full" aria-describedby="fullPath inventoryStatus" disabled>完全卸载</button>
       </div>
     </div>
     <div class="callout warning" role="status">
       <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3L22 20H2ZM12 9V13M12 16V16.5"/></svg>
-      <span id="inventoryStatus">正在核对文件归属、空间和未保存的文稿。模型较大时可能需要一些时间。</span>
+      <span id="inventoryStatus">完全卸载会删除安装文件夹内未保存的文稿和成品，请先把需要的文件移到外面。</span>
     </div>
   </section>
   <section id="customPanel" hidden>
@@ -128,11 +135,9 @@ progress{width:min(76vw,330px);margin:auto;accent-color:var(--cta)}
     </div>
     <div class="callout">只清理你选择的资料。没有勾选的文件和设置会保留。</div>
   </section>
-  <div class="callout" role="alert" id="error" hidden></div>
-  <button class="link" id="retry" hidden>重新核对资料</button>
 </main>
 <footer id="foot" class="wfoot">
-  <div class="micro" id="protected"><svg class="ic" aria-hidden="true"><use href="#shield"/></svg>保留个人文件、原片和另存到外部的成品</div>
+  <div class="micro" id="protected"><svg class="ic" aria-hidden="true"><use href="#shield"/></svg>安装文件夹外的原片和成品会保留</div>
   <div id="estimate" hidden><div class="size">选中资料约 <b id="size"></b></div><button id="riskLink" class="link" hidden></button></div>
   <div class="buttons">
     <button class="wbtn" id="cancel">取消</button>
@@ -140,7 +145,7 @@ progress{width:min(76vw,330px);margin:auto;accent-color:var(--cta)}
     <button class="wbtn" id="finish" hidden>关闭维护窗口</button>
   </div>
 </footer>
-<section role="status" id="busy" hidden><h2>正在卸载听墨</h2><p id="busyText"></p><progress aria-label="正在处理"></progress></section>
+<section role="status" id="busy" hidden><h2 id="busyTitle">正在卸载听墨</h2><p id="busyText"></p><progress aria-label="正在处理"></progress></section>
 <dialog id="dialog" aria-labelledby="detailTitle">
   <div class="compactHead"><h2 id="detailTitle">清理明细</h2><button class="wbtn" id="closeDetails">关闭</button></div>
   <div id="detailList"></div>
@@ -243,10 +248,10 @@ function refreshSelection(){
   $('selectAll').textContent=selected.size===panel.cleanup_targets.length?'全不选':'全选';
   const {risks,removed}=plan();
   $('risks').replaceChildren();
-  if(risks.length)$('risks').append(node('div','callout warning','以下最后一份文件默认保留，需另行勾选。'));
+  if(risks.length)$('risks').append(node('div','callout warning','以下文件可能是最后一份，默认保留。确定要删除，请另行勾选。'));
   for(const item of risks){
     const names=item.risks.map(r=>'「'+basename(r.path)+'」').join('、');
-    const text=item.kind!=='jobs'?'同时删除'+names+'最后一份成品':
+    const text=item.kind!=='jobs'?'同时删除成品'+names:
       item.risks.some(r=>r.uncertain)?'同时删除'+names+'，无法核实另存副本':'同时删除尚未保存成功的'+names;
     const line=node('label','askRow');
     const input=checkbox(text,on=>{
@@ -318,17 +323,17 @@ function setCustom(on){
 }
 function showDetails(){
   const removed=new Set(customizing?plan().removed:panel.cleanup_targets);
-  $('detailTitle').textContent=customizing?'当前清理范围':'完全卸载的范围';
+  $('detailTitle').textContent=customizing?'当前清理范围':'可自定义清理的资料';
   const list=$('detailList');
   list.replaceChildren();
-  for(const [title,gone] of [['将移除',true],['保留',false]]){
+  for(const [title,gone] of [[customizing?'将移除':'可选资料',true],['保留',false]]){
     const items=panel.cleanup_targets.filter(i=>removed.has(i)===gone);
     if(!items.length)continue;
     list.append(node('h3',gone?'loss':'save',title+' · '+items.length+' 项 · '+estimatedSize(items)));
     for(const item of items)list.append(row(item));
   }
   if(panel.unresolved.length){
-    list.append(node('h3','save','保留原位'));
+    list.append(node('h3','save','自定义清理时保留原位'));
     for(const notice of panel.unresolved)list.append(node('div','fileRow',notice.path+'　'+notice.reason));
   }
   $('dialog').showModal();$('dialog').scrollTop=0;
@@ -336,43 +341,46 @@ function showDetails(){
 function error(reason){
   $('error').textContent=typeof reason==='string'?reason:'操作未完成，请重新核对。';
   $('error').hidden=false;
-  $('main').scrollTop=$('main').scrollHeight;
+  $('main').scrollTop=0;
 }
-async function loadInventory(){
+async function loadInventory(custom=false){
   if(processing)return;
   const attempt=++loading;
-  panel=null;setCustom(false);
-  $('program').disabled=$('custom').disabled=$('full').disabled=$('details').disabled=true;
   $('error').hidden=$('retry').hidden=true;
-  $('inventoryStatus').textContent='正在核对文件归属、空间和未保存的文稿。模型较大时可能需要一些时间。';
+  $('custom').disabled=true;
+  if(custom){
+    $('custom').textContent='正在读取…';
+  }else{
+    panel=null;setCustom(false);
+    $('program').disabled=$('full').disabled=$('details').disabled=true;
+  }
   try{
-    const data=await invoke('maintenance_inventory');
+    const data=await invoke('maintenance_inventory',{custom});
     if(attempt!==loading)return;
     panel=data;
     $('feedback').hidden=!panel.feedback_email;
     $('details').disabled=!panel.cleanup_targets.length&&!panel.unresolved.length;
-    if(!panel.available){
-      $('inventoryStatus').textContent='资料未核实完整，只能卸载程序。所有资料都会保留。';
-      $('retry').hidden=false;
-      return;
-    }
+    $('fullPath').textContent=panel.install_root||'';
+    $('full').disabled=panel.install_root===null||(!panel.install_root&&!panel.available);
     const drafts=panel.cleanup_targets.filter(i=>i.kind==='jobs').flatMap(i=>i.risks);
-    const count=drafts.filter(r=>!r.uncertain).length;
-    const warnings=[];
-    if(count)warnings.push(count+' 份未保存的文稿或成品');
-    if(count<drafts.length)warnings.push((drafts.length-count)+' 份无法核实另存副本的文件');
-    const warning=drafts.length?'完全卸载会永久删除 '+warnings.join('、')+'。\n'+
-      '「'+shortName(drafts[0].path)+'」'+(drafts.length>1?'等文件':'')+'可能只剩这一份，删除后无法恢复。':
-      '完全卸载后，听墨管理的资料和默认成品无法恢复。';
-    $('inventoryStatus').textContent=warning+(panel.unresolved.length?' 另有 '+panel.unresolved.length+' 处保留，见清理明细。':'');
-    $('custom').disabled=!panel.cleanup_targets.length;
-    $('full').disabled=false;
+    const unsaved=drafts.filter(r=>!r.uncertain);
+    $('inventoryStatus').textContent=$('full').disabled?
+      '无法确认安全的安装位置，已停用完全卸载。仅卸载程序会保留资料。':
+      unsaved.length?'完全卸载会永久删除 '+unsaved.length+' 份未保存的文稿或成品。\n「'+shortName(unsaved[0].path)+'」等文件将无法恢复。':
+      '完全卸载会删除安装文件夹内未保存的文稿和成品。需要的文件请先移到外面。';
+    if(!panel.available){
+      $('retry').hidden=false;
+      error(panel.unresolved[0]?.reason||'无法读取资料，请重新打开维护窗口。');
+    }else if(custom)setCustom(true);
   }catch(e){
     if(attempt!==loading)return;
-    $('inventoryStatus').textContent='未能核实资料。仅卸载程序将保留所有资料。';
     $('retry').hidden=false;error(e);
   }finally{
-    if(attempt===loading)$('program').disabled=false;
+    if(attempt===loading){
+      $('program').disabled=false;
+      $('custom').disabled=!panel?.available;
+      if(custom)$('custom').textContent='自定义清理';
+    }
   }
 }
 function clearInterfaceData(mode,items){
@@ -412,12 +420,14 @@ function showBusy(on){
   $('main').hidden=$('foot').hidden=on;
 }
 async function execute(mode){
-  if(processing||mode!=='program'&&!panel?.available)return;
+  if(processing||mode==='custom'&&!panel?.available)return;
+  if(mode==='full'&&$('full').disabled)return;
   if(mode==='full'&&customizing||mode==='custom'&&!customizing)return;
   const items=mode==='custom'?plan().removed:[];
   if(mode==='custom'&&!items.length)mode='program';
-  processing=true;
-  $('busyText').textContent=mode==='program'?'移除程序，保留全部资料。':'正在重新核对文件并清理，请稍候。';
+  processing=true;++loading;
+  $('busyTitle').textContent=mode==='full'?'确认完全卸载':'正在卸载听墨';
+  $('busyText').textContent=mode==='program'?'移除程序，保留全部资料。':mode==='full'?'请在确认窗口中核对要删除的文件夹。':'正在移除程序和所选资料，请稍候。';
   showBusy(true);
   let cleaned=false;
   try{
@@ -425,6 +435,13 @@ async function execute(mode){
     const result=await invoke('maintenance_cleanup',{
       mode,selected:mode==='custom'?[...selected]:[],consent:mode==='custom'?[...consent]:[]
     });
+    if(result.cancelled){
+      processing=false;showBusy(false);
+      $('custom').disabled=!panel?.available;
+      $('custom').textContent='自定义清理';
+      $('full').focus();
+      return;
+    }
     if(result.changed||result.notices.length){
       const note=result.changed?'清单变化，未开始清理。':'部分资料未清理完成，程序仍保留。';
       throw note+'\n'+result.notices.map(n=>n.path+'　'+n.reason).join('\n');
@@ -442,24 +459,25 @@ async function execute(mode){
     }else{
       processing=false;
       setCustom(false);
+      $('program').disabled=false;
       $('custom').disabled=$('full').disabled=$('details').disabled=true;
       $('retry').hidden=false;
-      $('inventoryStatus').textContent='可重新核对资料，或选择仅卸载程序。';
       panel=null;
     }
     error(e);
   }
 }
 $('program').onclick=()=>execute('program');
+// 完全卸载的最终确认由 Windows 原生窗口显示，只有点“确定”才会进入清理。
 $('full').onclick=()=>execute('full');
-$('custom').onclick=()=>setCustom(true);
+$('custom').onclick=()=>panel?.cleanup_targets.length?setCustom(true):loadInventory(true);
 $('back').onclick=()=>setCustom(false);
 $('selectAll').onclick=()=>select(panel.cleanup_targets,selected.size!==panel.cleanup_targets.length);
 $('riskLink').onclick=()=>$('risks').scrollIntoView({block:'start'});
 $('run').onclick=()=>execute('custom');
 $('details').onclick=showDetails;
 $('closeDetails').onclick=()=>$('dialog').close();
-$('retry').onclick=loadInventory;
+$('retry').onclick=()=>loadInventory();
 $('feedback').onclick=()=>invoke('maintenance_feedback').catch(error);
 $('cancel').onclick=()=>invoke('maintenance_cancel').catch(error);
 $('update').onclick=()=>invoke('maintenance_update').catch(error);

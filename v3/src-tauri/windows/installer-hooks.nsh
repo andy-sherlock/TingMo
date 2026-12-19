@@ -22,8 +22,19 @@ Var TingMoTraceReady
   ${If} $TingMoStartTick == ""
     StrCpy $TingMoStartTick $0
     StrCpy $TingMoLastTick $0
+    Push $4
+    Push $5
+    Push $6
+    Push $7
+    Push $8
+    ${GetTime} "" "L" $4 $5 $6 $1 $2 $7 $8
     System::Call 'kernel32::GetCurrentProcessId() i .r1'
-    StrCpy $TingMoTraceName "$1-$3"
+    StrCpy $TingMoTraceName "$6-$5-$4_$2$7$8-$1"
+    Pop $8
+    Pop $7
+    Pop $6
+    Pop $5
+    Pop $4
     InitPluginsDir
   ${EndIf}
   IntOp $1 $0 - $TingMoStartTick

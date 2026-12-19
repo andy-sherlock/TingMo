@@ -13,6 +13,8 @@ import subprocess
 import sys
 
 from backend.core.stage_timing import measure
+from backend import runtime_paths
+from backend.core.safe_archive import read_json_archive, write_json_archive
 from backend.runtime_paths import (
     bundle_root, cuda_runtime_roots, direct_path_stat, is_frozen, is_link_or_reparse_point,
     settings_root, subprocess_no_window_kwargs,
@@ -26,7 +28,7 @@ _INVENTORY_ARG = "--uninstall-inventory"
 _CLEANUP_ARG = "--uninstall-cleanup"
 # 首页等服务最多 90 秒，60 秒探针超时后仍留有时间启动 HTTP 服务。
 _PROBE_TIMEOUT_SECONDS = 60
-_PROBE_RECEIPT_ENV = "TINGMO_CUDA_PROBE_RECEIPT"
+_PROBE_CACHE = "verified-gpu.json"
 _dll_handles = []
 _cuda_startup_result = {"status": "not_checked", "reason": None}
 
@@ -199,8 +201,44 @@ def _cuda_probe_fingerprint(torch_version, inventory):
         else:
             libraries.append((str(path), info.st_size, info.st_mtime_ns))
     visible = [os.environ.get(key) for key in ("CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "CUDA_PATH")]
-    parts = [sys.executable, torch_version, devices, visible, libraries, inventory]
+    program = Path(sys.executable).stat()
+    parts = [sys.executable, program.st_size, program.st_mtime_ns, torch_version,
+             devices, visible, libraries, inventory]
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+
+
+def _probe_cache_matches(path, fingerprint):
+    if not fingerprint:
+        return False
+    try:
+        if runtime_paths.data_owner_path(path) and not runtime_paths.owned_data_file(path):
+            return False
+        return read_json_archive(path, max_bytes=1024) == {"signature": fingerprint, "verified": True}
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def _save_probe_result(path, fingerprint, verified):
+    if not fingerprint:
+        return
+    try:
+        write_json_archive(path, {"signature": fingerprint, "verified": verified},
+                           before_replace=runtime_paths.private_write_guard(path))
+    except (OSError, ValueError, RuntimeError) as exc:
+        _log.debug("显卡预检结果未缓存，下次启动重新检查：%s", exc)
+
+
+def remember_verified_cuda(folder, tag):
+    """安装或修复已经完成独立试算，首次重开即可复用。"""
+    if sys.platform != "win32" or not is_frozen():
+        return
+    try:
+        inventory = []
+        _validated_extension(folder, tag, inventory=inventory)
+        fingerprint = _cuda_probe_fingerprint(importlib.metadata.version("torch"), inventory)
+        _save_probe_result(folder.parent / _PROBE_CACHE, fingerprint, True)
+    except Exception as exc:
+        _log.debug("无法记录安装后的显卡环境：%s", exc)
 
 
 def _mount_windows_cuda_runtime(*, probe=False, staged_folder=None, early=False):
@@ -212,9 +250,8 @@ def _mount_windows_cuda_runtime(*, probe=False, staged_folder=None, early=False)
             _cuda_startup_result.update(status=status, reason=reason, compat_tag=compat_tag)
         return status == "enabled"
 
-    # 只有后台能发布本次启动的通过记录。新启动、独立试算和安装预检均不采信旧记录。
-    inherited = os.environ.pop(_PROBE_RECEIPT_ENV, None)
-    inventory = [] if not probe and (not early or inherited) else None
+    # early 是执行任务的独立进程。HTTP 后台只核对环境，不加载外置 torch。
+    inventory = None if probe else []
     fingerprint = None
     reused = False
     stage = "incompatible"
@@ -242,12 +279,17 @@ def _mount_windows_cuda_runtime(*, probe=False, staged_folder=None, early=False)
                 fingerprint = _cuda_probe_fingerprint(torch_version, inventory)
             except Exception as exc:
                 _log.debug("无法确定显卡环境指纹，执行独立试算：%s", exc)
-            reused = bool(early and fingerprint and inherited == f"{os.getppid()}:{fingerprint}")
+            cache = Path(packages).parent.parent / _PROBE_CACHE
+            reused = _probe_cache_matches(cache, fingerprint)
             if reused:
-                _log.info("同次启动的显卡设备与组件核对一致，复用已通过的试算，继续本进程加载")
+                _log.info("显卡、驱动及组件未变化，复用已通过的独立试算")
             else:
                 with measure("startup.probe", early=early):
                     probe_cuda_runtime()
+            if not early:
+                if not reused:
+                    _save_probe_result(cache, fingerprint, True)
+                return report("enabled", compat_tag=tag)
         stage = "load_failed"
         if "torch" in sys.modules:
             raise RuntimeError("当前进程已加载 PyTorch")
@@ -258,6 +300,8 @@ def _mount_windows_cuda_runtime(*, probe=False, staged_folder=None, early=False)
             if not reused:
                 raise
             # 实际加载异常使启动时的试算结论失效。独立重查通过才重试本进程。
+            _save_probe_result(cache, fingerprint, False)
+            reused = False
             stage = "probe_failed"
             with measure("startup.probe", early=early):
                 probe_cuda_runtime()
@@ -275,8 +319,8 @@ def _mount_windows_cuda_runtime(*, probe=False, staged_folder=None, early=False)
             "load_failed": "听墨没能启用显卡加速，请检查显卡驱动，或重新安装显卡组件。",
         }
         return report(stage, reason[stage])
-    if not probe and not early and fingerprint:
-        os.environ[_PROBE_RECEIPT_ENV] = f"{os.getpid()}:{fingerprint}"
+    if not probe and not reused:
+        _save_probe_result(cache, fingerprint, True)
     return report("enabled", compat_tag=tag)
 
 
@@ -362,6 +406,19 @@ def _maintenance_authorized():
 def main(argv=None):
     multiprocessing.freeze_support()
     argv = sys.argv[1:] if argv is None else argv
+    if argv == ["--check-license-runtime"]:
+        # 仅供验包。离线确认设备可识别、内置公钥能拒绝无效签名，不读取或输出用户授权。
+        from backend import license_client, license_verify
+        try:
+            device = license_client.get_device_hash()
+        except license_client.DeviceIdError:
+            return 1
+        if not device.strip():
+            return 1
+        # 空对象配 64 字节全零签名，确保验证走到验签这一步。
+        sample = {"format": "vsub-license-v1", "payload_b64": "e30", "signature": "A" * 86}
+        result = license_verify.verify_license_data(sample, device)
+        return 0 if not result.valid and result.reason == "invalid_signature" else 1
     if argv[:1] == [_INVENTORY_ARG]:
         if len(argv) != 1:
             return 1

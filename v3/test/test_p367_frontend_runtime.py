@@ -643,7 +643,7 @@ def test_retry_running_card_reports_invalid_counts_instead_of_clamping_them():
 
 def test_retry_finished_card_shows_remaining_sentences_and_direct_actions():
     js = "\n".join([
-        "function element(){return{style:{},textContent:'',innerHTML:'',children:[],classList:{add(){},remove(){}},appendChild(child){this.children.push(child)}}}",
+        "function element(){const s=new Set();return{style:{},textContent:'',innerHTML:'',children:[],classList:{add:c=>s.add(c),remove:(...cs)=>cs.forEach(c=>s.delete(c)),contains:c=>s.has(c)},appendChild(child){this.children.push(child)}}}",
         "const activeJobs={j:{partialState:{}}};const els={'step-j':element(),'pct-j':element(),'fill-j':element(),'err-j':element(),'card-j':element(),'result-j':element()};const $=id=>els[id];const document={createElement:()=>element()};const renderOutputFolder=()=>{};const requestPartialAction=()=>{};",
         _function_source("partialReason"),
         _function_source("partialCopy"),

@@ -397,7 +397,7 @@ const activeJobs={job:{lastState:{revision:1},filename:'clip'}};
 const classes=new Set();
 const buttons=[],deleteButton={disabled:false};
 const elements={
-  'card-job':{classList:{add:c=>classes.add(c),remove:(...cs)=>cs.forEach(c=>classes.delete(c))}},
+  'card-job':{classList:{add:c=>classes.add(c),remove:(...cs)=>cs.forEach(c=>classes.delete(c)),contains:c=>classes.has(c)}},
   'stop-job':deleteButton,
   'step-job':{style:{}},
   'err-job':{classList:{add:()=>{}},appendChild:b=>buttons.push(b)},

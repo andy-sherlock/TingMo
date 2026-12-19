@@ -125,6 +125,7 @@ def test_key_policy_and_invalid_input(monkeypatch):
 
 
 def test_embedded_default_public_key_is_valid_and_enforces_gate(monkeypatch):
+    monkeypatch.setattr(main, "LICENSE_GATE_ENABLED", True)
     assert EMBEDDED_PUBLIC_KEY_B64
     raw_key = base64.b64decode(EMBEDDED_PUBLIC_KEY_B64, validate=True)
     assert len(raw_key) == 32
@@ -180,6 +181,7 @@ def b64url(raw):
 
 @pytest.fixture
 def activation(monkeypatch):
+    monkeypatch.setattr(main, "LICENSE_GATE_ENABLED", True)
     private = Ed25519PrivateKey.generate()
     public = private.public_key().public_bytes_raw()
     monkeypatch.setenv("VSUB_LICENSE_PUBLIC_KEY", base64.b64encode(public).decode())
@@ -371,7 +373,7 @@ let gateCalls=0;
 const startGate=async()=>{gateCalls++;return null};
 """ + start_job + license_script + """
 (async()=>{
-  let calls=0, requests=0, finish, status={enforced:true,activated:false};
+  let calls=0, requests=0, finish, status={license_gate_enabled:true,enforced:true,activated:false};
   global.fetch=async(path,opts)=>{
     requests++;
     if(path.startsWith('/api/health'))return {ok:true,json:async()=>({ok:true,version:'3.10',startup:'complete',environment:{}})};
@@ -391,7 +393,7 @@ const startGate=async()=>{gateCalls++;return null};
   assert.equal(entry.hidden,false);
   assert.equal(licenseBlocked,true);
   for(const [enforced,activated,blocked] of [[true,true,false],[false,false,false],[true,false,true]]){
-    status={enforced,activated};
+    status={license_gate_enabled:true,enforced,activated};
     await checkLicenseStatus();
     assert.equal(modal.open,false);
     assert.equal(entry.hidden,!blocked);

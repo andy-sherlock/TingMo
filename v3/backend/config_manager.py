@@ -1,5 +1,6 @@
 """用户设置、数据目录和成品位置历史。"""
 import copy
+from contextlib import ExitStack
 import json
 import logging
 import stat
@@ -9,7 +10,8 @@ from pathlib import Path
 from . import runtime_paths
 from .core.safe_archive import write_json_archive
 from .global_logs import user_log
-from .output_artifacts import CUSTOM_OUTPUT_NAME, ensure_output_folder, output_folder_identity
+from .output_artifacts import (CUSTOM_OUTPUT_NAME, discard_empty_output_folder, ensure_output_folder,
+                               output_folder_identity)
 
 # 非安装版与测试仍能单独指定配置文件。Windows 安装版由总目录确定。
 _PROJECT_SETTINGS_PATH = runtime_paths.config_file_path()
@@ -138,7 +140,7 @@ def save_config(config: dict, *, preserve_preferences=False):
     整份覆盖旧文件：改回默认值的项就从文件里消失；以后默认值变了，
     没改过这一项的用户自动跟上。普通设置快照传 preserve_preferences=True，可保住旧版手选输出。
     """
-    with _SETTINGS_LOCK:
+    with _SETTINGS_LOCK, ExitStack() as rollback:
         current = _read_config_data()
         data = _config_to_save(config)
         # 旧客户端仍可在设置里手选输出。首页接管后，整份旧快照不能盖掉新选择。
@@ -168,6 +170,7 @@ def save_config(config: dict, *, preserve_preferences=False):
         if new_value != old_value:
             root = runtime_paths.data_root()
             dedicated = bool(new_value and Path(new_value).name == CUSTOM_OUTPUT_NAME)
+            identity = None
             if not new_value:
                 _check_default_output(root)
             elif runtime_paths.installed_data_dir() is not None and not dedicated:
@@ -177,13 +180,16 @@ def save_config(config: dict, *, preserve_preferences=False):
                 if not Path(new_value).is_absolute() or Path(new_value) != folder:
                     raise ValueError("请选择实际的成品文件夹。")
                 _check_existing_directory(folder.parent)
-                ensure_output_folder(folder, dedicated=True)
+                identity = ensure_output_folder(folder, dedicated=True)
+                if identity:
+                    rollback.callback(discard_empty_output_folder, folder, identity)
                 runtime_paths.check_writable_directory(folder)
             _remember_output(history, old_value, root)
-            _remember_output(history, new_value, root, dedicated=dedicated)
+            _remember_output(history, new_value, root, identity=identity)
         if history:
             data[OUTPUT_HISTORY] = history
         _write_config_data(data)
+        rollback.pop_all()
         if new_value != old_value:
             user_log.info("已更改成品保存位置：%s", new_value or "数据目录内的默认成品文件夹")
         previous_model = coerce_model(current.get("model", DEFAULT_MODEL))
@@ -240,7 +246,7 @@ def save_manual_preferences(*, output_mode: str | None = None,
         return {k: config[k] for k in ("outputMode", "source_language")}
 
 
-def _remember_output(history: dict, value, root: Path, *, dedicated=False) -> None:
+def _remember_output(history: dict, value, root: Path, *, identity=None) -> None:
     custom = isinstance(value, str) and value.strip() and value != runtime_paths.LEGACY_OUTPUT
     if custom:
         try:
@@ -254,7 +260,6 @@ def _remember_output(history: dict, value, root: Path, *, dedicated=False) -> No
     if not folder.is_absolute():
         return
     key = next((key for key in history if Path(key) == folder), str(folder))
-    identity = output_folder_identity(folder) if dedicated or not custom else None
     if identity:
         history[key] = identity
     else:

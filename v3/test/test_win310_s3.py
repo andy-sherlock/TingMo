@@ -12,7 +12,7 @@ import pytest
 HTML = (Path(__file__).resolve().parents[1] / "frontend" / "index.html").read_text(encoding="utf-8")
 
 
-def test_short_qwen_has_no_numeric_progress_and_starts_after_load(monkeypatch):
+def test_short_qwen_reports_one_segment_after_load(monkeypatch):
     from backend.core import qwen_asr_runner as runner
 
     trace = []
@@ -23,7 +23,9 @@ def test_short_qwen_has_no_numeric_progress_and_starts_after_load(monkeypatch):
     monkeypatch.setattr(runner, "_release_recognizer_cache", lambda: None)
     result = runner.run_qwen_asr("fake.wav", language="zh", progress_callback=trace.append)
     assert result.complete
-    assert trace == ["loaded", {"phase": "recognizing_speech"}, "heard", {"phase": "organizing"}]
+    assert trace == [
+        "loaded", {"phase": "recognizing_speech", "completed_segments": 0, "total_segments": 1},
+        "heard", {"completed_segments": 1, "total_segments": 1}, {"phase": "organizing"}]
 
 
 def test_qwen_real_chunk_boundaries_only_and_no_fake_listening_on_cache_hit(monkeypatch):
@@ -51,7 +53,8 @@ def test_qwen_real_chunk_boundaries_only_and_no_fake_listening_on_cache_hit(monk
         if replay:
             assert events == [{"phase": "organizing"}]
         else:
-            assert events[0] == {"phase": "recognizing_speech"}
+            assert events[0] == {"phase": "recognizing_speech", "completed_segments": 0, "total_segments": 2}
+            assert [(e["completed_segments"], e["total_segments"]) for e in events[2:5:2]] == [(1, 2), (2, 2)]
             assert events[1] == (0, 180) and events[2]["processed_duration"] == 180
             assert events[3] == (180, 360) and events[-1] == {"phase": "organizing"}
 
@@ -263,9 +266,9 @@ assert.equal(step.textContent,'正在准备听写');
 assert.equal(fill.style.width,undefined);
 push(3,null,'recognizing_speech');
 assert.equal(step.textContent,'正在听写');
-push(4,19,'recognizing_speech',{display_message:'正在听写 · 已处理 3 分钟音频'});
+push(4,19,'recognizing_speech',{display_message:'正在听写 · 已处理 3 分钟音频',completed_segments:2,total_segments:5});
 assert.equal(pct.textContent,'');
-assert.match(step.textContent,/3 分钟/);
+assert.equal(step.textContent,'正在听写 · 已完成 2 / 5 段');
 assert.equal(push(1,100,'recognizing_speech'),false);
 push(5,null,'organizing');
 assert.equal(activeIndex('active'),2);
@@ -328,12 +331,13 @@ const done={status:'done',output_ready:true,progress:100,delivery_status:'delive
 renderCardDone('T',done);
 assert.equal(pct.textContent,'');
 renderCardDone('T',{...done,progress:null});
-assert.match(step.textContent,/已完成/);
+assert.equal(step.textContent,'已保存到目标文件夹');
 for(const override of [{delivery_status:'partial'},{output_ready:false},{failed_count:1}]){
   renderCardDone('T',{...done,...override});
   assert.equal(pct.textContent,'');
   assert.notEqual(fill.style.width,'100%');
-  assert.doesNotMatch(step.textContent,/已完成/);
+  assert.doesNotMatch(step.textContent,/已完成|已保存到/);
+  assert.equal(card.classList.contains('job-card-delivered'),false);
 }
 renderPartialCard('T',{...done,status:'partial',failed_count:2,success_count:1,segment_count:3,can_retry:true});
 assert.equal(pct.textContent,'');
@@ -343,6 +347,27 @@ assert.deepEqual($('err-T').children.slice(1).map(b=>b.textContent),['重试未�
 renderInterruptedCard('T','save',{stage:'copy'});
 assert.equal(pct.textContent,'');
 assert.equal(activeIndex('active'),4);
+""")
+
+
+def test_reopening_a_finished_card_with_a_new_failure_resets_close_and_delivery():
+    _node(r"""
+const confirmed={status:'done',output_ready:true,delivery_status:'delivered',can_show_output_folder:true};
+const stop=$('stop-T');
+for(const status of ['error','interrupted','partial']){
+  renderCardDone('T',confirmed);
+  assert.equal(stop.ariaLabel,'关闭卡片');
+  assert.ok(card.classList.contains('job-card-delivered'));
+  if(status==='error')renderCardError('T',{stage:'copy',failure_kind:'product_delivery_failed'});
+  if(status==='interrupted')renderInterruptedCard('T','save',{stage:'copy'});
+  if(status==='partial')renderPartialCard('T',{failed_count:2,success_count:1,segment_count:3});
+  assert.equal(card.classList.contains('job-card-done'),false);
+  assert.equal(card.classList.contains('job-card-delivered'),false);
+  assert.notEqual($('ms-T').style.display,'none');
+  assert.equal($('result-T').classList.contains('show'),false);
+  assert.equal(stop.textContent,status==='partial'?'关闭卡片':'删除任务');
+  assert.ok(!stop.ariaLabel);
+}
 """)
 
 
@@ -373,7 +398,7 @@ def test_exact_check_lights_and_no_watchdog_deletion_hint():
     assert "--check:#0071e3" in HTML.lower() and "--check:#56a9ff" in HTML.lower()
     assert re.search(r"\.env-dot\{[^}]*width:7px;height:7px", HTML)
     assert "background:var(--check);box-shadow:none;animation:pulseDot 1.1s ease-in-out infinite" in HTML
-    assert "@keyframes pulseDot{0%,100%{opacity:.66}50%{opacity:1}}" in HTML
+    assert "@keyframes pulseDot{0%,100%{opacity:.25}50%{opacity:1}}" in HTML
     assert re.search(r"prefers-reduced-motion:reduce\)\{\.env-dot\.checking\{animation:none", HTML)
     assert "删除重试" not in HTML and "updateJobWait" not in HTML
     assert "暂时连不上听墨的处理服务" in HTML and "任务已中断" in HTML
@@ -407,14 +432,14 @@ def test_worker_whole_file_and_real_chunk_location_clear_earlier_percentage(monk
         return {"primary_engine": "qwen", **fields}
 
     events = _transcript_events(monkeypatch, tmp_path, [
-        qwen(phase="recognizing_speech"),
-        qwen(completed_segments=1, processed_duration=180),
+        qwen(phase="recognizing_speech", total_segments=2),
+        qwen(completed_segments=1, total_segments=2, processed_duration=180),
         qwen(phase="organizing"),
         {"phase": "analyzing_sound"},
     ])
     assert [e["percent"] for e in events] == [None, None, 19, None, None]
     assert [e["message"] for e in events] == [
-        "正在准备听写", "正在听写", "正在听写 · 已处理 3 分钟音频", "正在整理文稿", "正在整理文稿"]
+        "正在准备听写", "正在听写 · 第 1 / 2 段", "正在听写 · 已完成 1 / 2 段", "正在整理文稿", "正在整理文稿"]
     short = _transcript_events(monkeypatch, tmp_path, [
         qwen(phase="recognizing_speech"), qwen(completed_segments=1, processed_duration=120),
         qwen(phase="organizing"),

@@ -27,7 +27,8 @@ def _private_access(monkeypatch, data):
     monkeypatch.setattr(runtime_paths, "_windows_path_access", access)
 
 
-def test_windows_bundle_invokes_real_delivery_before_server(tmp_path, monkeypatch):
+@pytest.mark.parametrize("license_ok", [True, False])
+def test_windows_bundle_invokes_real_delivery_before_server(tmp_path, monkeypatch, license_ok):
     resources = tmp_path / "资源"
     resources.mkdir()
     home = tmp_path / "真实临时目录"
@@ -45,7 +46,7 @@ def test_windows_bundle_invokes_real_delivery_before_server(tmp_path, monkeypatc
     calls = []
 
     def sound(*_args):
-        assert calls == ["inventory", "private", "owner", "entry"]
+        assert calls == ["inventory", "private", "owner", "license", "entry"]
         calls.append("sound")
         return media
 
@@ -68,6 +69,11 @@ def test_windows_bundle_invokes_real_delivery_before_server(tmp_path, monkeypatc
 
     def run(command, *, env, **kwargs):
         data = Path(env["VSUB_INSTALL_DIR"]).parent / "Data"
+        if command[1:] == ["--check-license-runtime"]:
+            assert command[0] == resources / "backend-dist/tingmo-backend.exe"
+            assert data == home / "听墨 测试安装" / "Data"
+            calls.append("license")
+            return SimpleNamespace(returncode=0 if license_ok else 1)
         assert command[1:] == ["--worker"]
         assert data.is_dir()
         calls.append("entry")
@@ -89,8 +95,13 @@ def test_windows_bundle_invokes_real_delivery_before_server(tmp_path, monkeypatc
     monkeypatch.setattr(smoke, "_start_isolated_popen", lambda *a, **kw: nullcontext(Mock()))
     monkeypatch.setattr(smoke, "_stop_process_tree", Mock())
     monkeypatch.setattr(smoke, "check_server", lambda *a, **kw: calls.append("server"))
+    if not license_ok:
+        with pytest.raises(RuntimeError, match="设备号"):
+            smoke.main()
+        assert calls == ["inventory", "private", "owner", "license"]
+        return
     smoke.main()
-    assert calls == ["inventory", "private", "owner", "entry", "sound", "delivery", "server"]
+    assert calls == ["inventory", "private", "owner", "license", "entry", "sound", "delivery", "server"]
 
 
 @pytest.mark.parametrize("reason", ["existing", "outside", "shared"])

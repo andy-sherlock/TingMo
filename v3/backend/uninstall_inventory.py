@@ -381,9 +381,6 @@ class _Inventory:
             if path in sources:
                 self.problems.append(_notice(path, "曾作为原片使用，保留原位。"))
                 continue
-            if path == root / "成品" / ".tingmo-output.json" and outputs.output_folder_identity(path.parent):
-                self.markers[path] = paths.managed_receipt(path)
-                continue
             receipt, marker = _receipt(path, root, self.runtime)
             if not receipt:
                 self.problems.append(_notice(path, _UNVERIFIED))
@@ -582,8 +579,6 @@ def _empty_parents(inventory, paths_removed, notices):
     root = inventory.root
     parents = {p for path in paths_removed for p in path.parents
                if p != root and p.parent != root and p.is_relative_to(root)}
-    if root / "成品/.tingmo-output.json" in paths_removed:
-        parents.add(root / "成品")
     for path in sorted(parents, key=lambda p: len(p.parts), reverse=True):
         try:
             paths.check_installed_directory(path)
@@ -646,16 +641,6 @@ def cleanup_inventory(request, *, authorized):
                 notices.append(_notice(path, f"未清理完成（{exc}）。"))
                 failed = True
 
-    marker = root / "成品/.tingmo-output.json"
-    if marker in inventory.markers and (request["mode"] == "full"
-            or any(p.parent == marker.parent for p in removed)):
-        try:
-            if (outputs.output_folder_identity(marker.parent)
-                    and not any(p != marker for p in marker.parent.iterdir())):
-                _remove_verified(inventory, marker, authorized)
-                removed.add(marker)
-        except (OSError, ValueError, RuntimeError) as exc:
-            notices.append(_notice(marker, f"无法清理成品目录记录（{exc}）。"))
     if authorized():
         _empty_parents(inventory, removed, notices)
     return {"changed": False, "notices": notices}

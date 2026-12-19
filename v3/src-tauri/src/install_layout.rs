@@ -1,4 +1,4 @@
-//! Windows 只从 App 启动。程序和 Data 的文件身份采用与后台相同的凭据。
+//! Windows 只从 App 启动。安装包的运行库整目录交付，Data 文件仍使用与后台相同的凭据。
 //! 安装助手由安装包临时释放，先核对本包清单，绝不扫描用户目录补认归属。
 
 use serde::{Deserialize, Serialize};
@@ -11,10 +11,13 @@ use std::{
     time::UNIX_EPOCH,
 };
 
+#[path = "../windows/custom_cleanup.rs"]
+pub(crate) mod custom_cleanup;
 #[path = "../windows/installer_data.rs"]
 pub(crate) mod windows_data;
 
 pub(crate) const WEBVIEW_DIR: &str = "webview2";
+const RUNTIME: &str = "backend-dist/_internal";
 const PROGRAM: &str = ".tingmo-program.json";
 const DATA: &str = ".tingmo-data.json";
 const LEASE: &str = ".tingmo-setup.lock";
@@ -151,6 +154,7 @@ struct Receipt {
     file_id: u128,
     size: u64,
     mtime_ns: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     sha256: String,
 }
 
@@ -194,6 +198,15 @@ fn receipt(path: &Path, known_hash: Option<&str>) -> io::Result<Receipt> {
     })
 }
 
+// 安装锁和未完成标记只能是空文件。旧记录也使用空内容的固定摘要。
+fn empty_marker(path: &Path) -> io::Result<Receipt> {
+    let proof = receipt(path, Some(&format!("{:x}", Sha256::digest([]))))?;
+    if proof.size != 0 {
+        return Err(unsafe_path());
+    }
+    Ok(proof)
+}
+
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
     check_direct(path)?;
     identity(path)?;
@@ -220,6 +233,13 @@ fn write_json(path: &Path, data: &impl Serialize) -> io::Result<()> {
     result
 }
 
+fn owner_name(path: &Path) -> io::Result<String> {
+    let text = path.to_str().ok_or_else(unsafe_path)?;
+    #[cfg(windows)]
+    let text = text.replace('/', r"\").to_lowercase();
+    Ok(format!("{:x}.json", Sha256::digest(text.as_bytes())))
+}
+
 // 日志、更新包与后台共用 Data/.file-owners。非安装版不写任何凭据。
 fn marker(path: &Path) -> Option<PathBuf> {
     let folder = path.parent()?;
@@ -229,11 +249,7 @@ fn marker(path: &Path) -> Option<PathBuf> {
     {
         return None;
     }
-    let name = path.to_str()?;
-    #[cfg(windows)]
-    let name = name.to_lowercase();
-    let digest = Sha256::digest(name.as_bytes());
-    Some(root.join(".file-owners").join(format!("{digest:x}.json")))
+    Some(root.join(".file-owners").join(owner_name(path).ok()?))
 }
 
 pub(crate) fn owned_or_new(path: &Path) -> bool {
@@ -353,6 +369,8 @@ struct Program {
     pending: Option<Receipt>,
     files: BTreeMap<PathBuf, Vec<Receipt>>,
     folders: BTreeMap<PathBuf, Folder>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    incoming_runtime: Option<Folder>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -433,6 +451,36 @@ foreach ($p in @($env:TINGMO_SETUP_APP, $env:TINGMO_SETUP_DATA)) {
     Ok(())
 }
 
+// 安装器传入「用户选择的总目录/App」。已登记的更新、修复和保留资料后的重装沿用原位置。
+fn select_install_app(app: &Path, existing: bool) -> io::Result<PathBuf> {
+    let root = app.parent().ok_or_else(unsafe_path)?;
+    if !app.is_absolute()
+        || app
+            .file_name()
+            .is_none_or(|s| !s.eq_ignore_ascii_case("App"))
+    {
+        return Err(unsafe_path());
+    }
+    if existing {
+        return Ok(app.to_owned());
+    }
+    check_direct(root)?;
+    let drive = root.parent().is_none();
+    if !drive && (root.join(PROGRAM).try_exists()? || root.join(DATA).try_exists()?) {
+        return Err(unsafe_path());
+    }
+    let nested = drive
+        || (root.try_exists()?
+            && fs::read_dir(root)?.next().transpose()?.is_some()
+            && !app.join(PROGRAM).try_exists()?
+            && !root.join("Data").join(DATA).try_exists()?);
+    Ok(if nested {
+        root.join("TingMo").join("App")
+    } else {
+        app.to_owned()
+    })
+}
+
 fn prepare(app: &Path, updating: bool) -> io::Result<()> {
     let data = data_for_app(app)?;
     check_direct(app)?;
@@ -442,6 +490,14 @@ fn prepare(app: &Path, updating: bool) -> io::Result<()> {
     let create_app = !app.try_exists()?;
     let create_data = !data.try_exists()?;
     if updating && (create_app || create_data) {
+        return Err(unsafe_path());
+    }
+    // 自动追加的 TingMo 也可能已被用户占用。没有旧安装可核对时只接受空目录。
+    if create_app
+        && create_data
+        && !create_root
+        && fs::read_dir(root)?.next().transpose()?.is_some()
+    {
         return Err(unsafe_path());
     }
     if !create_app {
@@ -481,10 +537,11 @@ fn prepare(app: &Path, updating: bool) -> io::Result<()> {
         let saved = Program {
             app: Folder::new(app, true)?,
             root: Folder::new(root, create_root)?,
-            lease: receipt(&lease, None)?,
+            lease: empty_marker(&lease)?,
             pending: None,
             files: BTreeMap::new(),
             folders: BTreeMap::new(),
+            incoming_runtime: None,
         };
         write_json(&app.join(PROGRAM), &saved)?;
     }
@@ -511,12 +568,12 @@ fn begin(app: &Path, stage: &Path) -> io::Result<()> {
     }
     let pending = app.join(PENDING);
     if pending.try_exists()? {
-        if installed.pending != Some(receipt(&pending, None)?) {
+        if installed.pending != Some(empty_marker(&pending)?) {
             return Err(unsafe_path());
         }
     } else {
         File::create_new(&pending)?;
-        installed.pending = Some(receipt(&pending, None)?);
+        installed.pending = Some(empty_marker(&pending)?);
         write_json(&app.join(PROGRAM), &installed)?;
     }
     fs::create_dir(stage)
@@ -566,37 +623,79 @@ fn verified(app: &Path, saved: &Program, name: &Path) -> io::Result<bool> {
     if !path.try_exists()? {
         return Ok(false);
     }
-    let current = receipt(&path, None)?;
-    Ok(saved
-        .files
-        .get(name)
-        .is_some_and(|entries| entries.contains(&current)))
+    // 新旧清单都只比对文件身份、大小和修改时间。视频工具的摘要留给显式修复检查。
+    let current = receipt(&path, Some(""))?;
+    Ok(saved.files.get(name).is_some_and(|entries| {
+        entries.iter().any(|entry| {
+            entry.created
+                && entry.path == current.path
+                && entry.device == current.device
+                && entry.file_id == current.file_id
+                && entry.size == current.size
+                && entry.mtime_ns == current.mtime_ns
+        })
+    }))
 }
 
 // NSIS 在独占锁下把包内文件写进新建的临时目录。只接收包内清单明列的文件。
 // 移动之前先登记两组身份，若中途断电，重新运行只会替换仍能确认的旧版或新版文件。
-fn publish(app: &Path, stage: &Path, list: &Path) -> io::Result<()> {
+fn publish(app: &Path, stage: &Path, list: &Path, video_hashes: [&str; 2]) -> io::Result<()> {
     let mut saved = program(app)?;
     if stage.parent() != Some(app)
         || !stage
             .file_name()
             .is_some_and(|s| s.to_string_lossy().starts_with(".tingmo-stage-"))
-        || saved.pending != Some(receipt(&app.join(PENDING), None)?)
+        || saved.pending != Some(empty_marker(&app.join(PENDING))?)
     {
         return Err(unsafe_path());
     }
     let mut incoming = BTreeMap::new();
+    let runtime = Path::new(RUNTIME);
+    let mut has_runtime = false;
     for name in file_list(list)? {
+        if name.starts_with(runtime) {
+            has_runtime = true;
+            continue;
+        }
         let source = child_path(stage, &name)?;
         let target = child_path(app, &name)?;
         if target.try_exists()? && !verified(app, &saved, &name)? {
             return Err(unsafe_path());
         }
-        let mut next = receipt(&source, None)?;
+        let digest = if name == Path::new("bin/ffmpeg.exe") {
+            video_hashes[0]
+        } else if name == Path::new("bin/ffprobe.exe") {
+            video_hashes[1]
+        } else {
+            ""
+        };
+        let mut next = receipt(&source, Some(digest))?;
         next.path = target.clone();
         if incoming.insert(name, next).is_some() {
             return Err(unsafe_path());
         }
+    }
+    // PyInstaller 的私有运行库占了几乎全部文件。解压由 NSIS 逐条检查，发布只切换目录。
+    if has_runtime {
+        let source = child_path(stage, runtime)?;
+        let target = child_path(app, runtime)?;
+        let mut next = Folder::new(&source, true)?;
+        next.path = target.clone();
+        if target.try_exists()? {
+            let current = Folder::new(&target, true)?;
+            if saved.folders.get(runtime) != Some(&current)
+                && saved.incoming_runtime.as_ref() != Some(&current)
+            {
+                return Err(unsafe_path());
+            }
+            saved.folders.insert(runtime.to_owned(), current);
+        }
+        saved.incoming_runtime = Some(next);
+        // 兼容旧版的逐文件清单，不再把它写回新清单。
+        saved.files.retain(|name, _| !name.starts_with(runtime));
+        saved
+            .folders
+            .retain(|name, _| name == runtime || !name.starts_with(runtime));
     }
     // 包内缺件或同名文件无法确认时，前面就已停止。此时才创建新程序目录。
     let mut checked = std::collections::BTreeSet::new();
@@ -632,6 +731,37 @@ fn publish(app: &Path, stage: &Path, list: &Path) -> io::Result<()> {
         }
     }
     write_json(&app.join(PROGRAM), &saved)?;
+    if has_runtime {
+        let source = child_path(stage, runtime)?;
+        let target = child_path(app, runtime)?;
+        let next = saved.incoming_runtime.take().ok_or_else(unsafe_path)?;
+        if Folder::new(&source, true)?.id != next.id {
+            return Err(unsafe_path());
+        }
+        let previous = stage.join(".previous-runtime");
+        let replace = target.try_exists()?;
+        if replace {
+            saved
+                .folders
+                .get(runtime)
+                .ok_or_else(unsafe_path)?
+                .verify(&target)?;
+            fs::rename(&target, &previous)?;
+        }
+        if let Err(error) = fs::rename(&source, &target) {
+            if replace {
+                let _ = fs::rename(previous, target);
+            }
+            return Err(error);
+        }
+        if replace {
+            if Folder::new(&previous, true)?.id != saved.folders[runtime].id {
+                return Err(unsafe_path());
+            }
+            fs::remove_dir_all(previous)?;
+        }
+        saved.folders.insert(runtime.to_owned(), next);
+    }
     for (name, next) in incoming {
         let source = child_path(stage, &name)?;
         let target = child_path(app, &name)?;
@@ -651,7 +781,7 @@ fn publish(app: &Path, stage: &Path, list: &Path) -> io::Result<()> {
 }
 
 fn confirm(app: &Path) -> io::Result<()> {
-    if program(app)?.pending != Some(receipt(&app.join(PENDING), None)?) {
+    if program(app)?.pending != Some(empty_marker(&app.join(PENDING))?) {
         return Err(unsafe_path());
     }
     preflight(app)
@@ -677,12 +807,22 @@ pub(crate) fn preflight(app: &Path) -> io::Result<()> {
 fn remove_program(app: &Path) -> io::Result<()> {
     preflight(app)?;
     let saved = program(app)?;
-    for name in saved.files.keys() {
+    let runtime = Path::new(RUNTIME);
+    if let Some(dir) = saved.folders.get(runtime) {
+        let path = child_path(app, runtime)?;
+        if dir.created && dir.verify(&path).is_ok() {
+            fs::remove_dir_all(path)?;
+        }
+    }
+    for name in saved.files.keys().filter(|name| !name.starts_with(runtime)) {
         if let Ok(true) = verified(app, &saved, name) {
             fs::remove_file(child_path(app, name)?)?;
         }
     }
     for (name, dir) in saved.folders.iter().rev() {
+        if name.starts_with(runtime) {
+            continue;
+        }
         if let Ok(path) = child_path(app, name) {
             if dir.created && dir.verify(&path).is_ok() {
                 let _ = fs::remove_dir(path);
@@ -692,36 +832,143 @@ fn remove_program(app: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn safe_windows_root(path: &str, protected: &[&str]) -> bool {
+    let path = path.to_lowercase();
+    let Some((drive, rest)) = path.split_once(":\\") else {
+        return false;
+    };
+    if drive.len() != 1
+        || !drive.as_bytes()[0].is_ascii_alphabetic()
+        || rest.contains([':', '/'])
+        || rest
+            .split('\\')
+            .any(|s| s.is_empty() || s.ends_with([' ', '.']))
+    {
+        return false;
+    }
+    let parts: Vec<_> = rest.split('\\').collect();
+    if matches!(
+        parts[0],
+        "windows" | "winnt" | "system volume information" | "$recycle.bin"
+    ) || (parts[0] == "users" && parts.len() <= 2)
+        || (parts.len() == 1
+            && matches!(
+                parts[0],
+                "program files"
+                    | "program files (x86)"
+                    | "programdata"
+                    | "documents and settings"
+                    | "recovery"
+                    | "boot"
+                    | "perflogs"
+            ))
+    {
+        return false;
+    }
+    protected.iter().all(|item| {
+        let item = item.trim_end_matches('\\').to_lowercase();
+        item != path
+            && !item.starts_with(&format!("{path}\\"))
+            && ![
+                "desktop",
+                "documents",
+                "downloads",
+                "pictures",
+                "music",
+                "videos",
+                "appdata",
+            ]
+            .iter()
+            .any(|name| path == format!("{item}\\{name}"))
+    })
+}
+
+// 范围由安装位置及 App、Data 两份独立目录记录确定，网页不能传入删除目标。
+pub(crate) fn removal_root(app: &Path) -> io::Result<PathBuf> {
+    let saved = program(app)?;
+    let data = data_for_app(app)?;
+    let owned = data_folders(&data)?;
+    let root = saved.root.path;
+    if !saved.app.created
+        || !owned.data.created
+        || root.parent().is_none()
+        || app.join(PENDING).try_exists()?
+    {
+        return Err(unsafe_path());
+    }
+    #[cfg(windows)]
+    {
+        let protected: Vec<_> = [
+            "SystemRoot",
+            "windir",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramW6432",
+            "ProgramData",
+            "USERPROFILE",
+            "PUBLIC",
+            "LOCALAPPDATA",
+            "APPDATA",
+            "TEMP",
+        ]
+        .iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .collect();
+        let protected: Vec<_> = protected.iter().map(String::as_str).collect();
+        // 也检查展开后的路径，避免用 PROGRA~1 等短文件名绕过根目录保护。
+        let canonical = fs::canonicalize(&root)?;
+        let canonical = canonical.to_str().ok_or_else(unsafe_path)?;
+        if !safe_windows_root(root.to_str().ok_or_else(unsafe_path)?, &protected)
+            || !safe_windows_root(canonical.trim_start_matches(r"\\?\"), &protected)
+        {
+            return Err(unsafe_path());
+        }
+    }
+    Ok(root)
+}
+
+fn start_full_removal(app: &Path) -> io::Result<()> {
+    preflight(app)?;
+    removal_root(app)?;
+    // 先在安装保护内撤下两个入口。锁文件仍被 NSIS 持有，释放后由临时助手收尾。
+    fs::remove_file(app.join("TingMo.exe"))?;
+    fs::remove_file(app.join("uninstall.exe"))
+}
+
 fn finish_removal(app: &Path, full: bool) -> io::Result<()> {
-    let mut saved = program(app)?;
     if app.join("TingMo.exe").try_exists()? || app.join("uninstall.exe").try_exists()? {
         return Err(unsafe_path());
     }
-    let data = data_for_app(app)?;
-    let marker = data.join(DATA);
-    let owned = data_folders(&data)?;
     if full {
-        for name in DIRECTORIES {
-            let path = data.join(name);
-            if owned
-                .children
-                .get(Path::new(name))
-                .is_some_and(|folder| folder.created && folder.verify(&path).is_ok())
-            {
-                let _ = fs::remove_dir(path);
+        let root = removal_root(app)?;
+        // 仅卸载程序会移除后台；该分支不能再被当成完全卸载继续删除资料。
+        if !verified(
+            app,
+            &program(app)?,
+            Path::new("backend-dist/tingmo-backend.exe"),
+        )? {
+            return Err(unsafe_path());
+        }
+        // WebView2 在维护窗口退出后可能短暂占用缓存。只重试已经确认的同一目录。
+        let original = Folder::new(&root, true)?;
+        for attempt in 0..=20 {
+            original.verify(&root)?;
+            match fs::remove_dir_all(&root) {
+                Ok(()) => return Ok(()),
+                Err(e) if attempt < 20 && matches!(e.raw_os_error(), Some(5 | 32 | 145)) => {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                Err(e) => return Err(e),
             }
         }
-        if owned.data.created && fs::read_dir(&data)?.all(|p| p.is_ok_and(|e| e.path() == marker)) {
-            fs::remove_file(marker)?;
-            let _ = fs::remove_dir(data);
-        }
     }
+    let mut saved = program(app)?;
     // 旧版地址或用户文件可能仍在。保留目录凭据，让下次安装仍能核对这个 App。
     if fs::read_dir(app)?
         .all(|e| e.is_ok_and(|entry| entry.file_name() == PROGRAM || entry.file_name() == LEASE))
     {
         let path = app.join(LEASE);
-        if receipt(&path, None).is_ok_and(|current| current == saved.lease) {
+        if empty_marker(&path).is_ok_and(|current| current == saved.lease) {
             fs::remove_file(path)?;
         }
         fs::remove_file(app.join(PROGRAM))?;
@@ -734,13 +981,10 @@ fn finish_removal(app: &Path, full: bool) -> io::Result<()> {
         saved.pending = None;
         write_json(&app.join(PROGRAM), &saved)?;
     }
-    if full && owned.root.created {
-        let _ = fs::remove_dir(saved.root.path);
-    }
     Ok(())
 }
 
-pub(crate) fn run(args: &[std::ffi::OsString]) -> io::Result<()> {
+pub(crate) fn run(args: &[std::ffi::OsString]) -> io::Result<i32> {
     let [operation, app, rest @ ..] = args else {
         return Err(unsafe_path());
     };
@@ -769,19 +1013,36 @@ pub(crate) fn run(args: &[std::ffi::OsString]) -> io::Result<()> {
         return Err(unsafe_path());
     }
     match (operation.to_str(), rest) {
-        (Some("prepare"), [updating]) => prepare(app, updating == "1"),
+        (Some("prepare"), [updating, existing]) => {
+            let actual = select_install_app(app, updating == "1" || existing == "1")?;
+            prepare(&actual, updating == "1")?;
+            // 10 通知 NSIS 把后续解压、登记、快捷方式一起切到 TingMo 子目录。
+            return Ok(if actual == app { 0 } else { 10 });
+        }
         (Some("begin"), [stage]) => begin(app, Path::new(stage)),
-        (Some("publish"), [stage, list]) => publish(app, Path::new(stage), Path::new(list)),
+        (Some("publish"), [stage, list, ffmpeg, ffprobe]) => publish(
+            app,
+            Path::new(stage),
+            Path::new(list),
+            [
+                ffmpeg.to_str().ok_or_else(unsafe_path)?,
+                ffprobe.to_str().ok_or_else(unsafe_path)?,
+            ],
+        ),
         (Some("confirm"), []) => confirm(app),
         (Some("preflight"), []) => preflight(app),
-        (Some("remove"), []) => remove_program(app),
+        (Some("remove"), [code]) if code == "44" => start_full_removal(app),
+        (Some("remove"), [code]) if code == "42" || code == "45" || code == "46" => {
+            remove_program(app)
+        }
         (Some("finish"), [code])
             if code == "44" || code == "45" || code == "46" || code == "42" =>
         {
             finish_removal(app, code == "44")
         }
         _ => windows_data::run_setup_step(operation.to_str(), app, rest, &exe),
-    }
+    }?;
+    Ok(0)
 }
 
 #[cfg(test)]
@@ -795,7 +1056,10 @@ mod tests {
     }
     impl Fixture {
         fn new() -> Self {
-            let base = std::env::temp_dir().join(crate::desktop_token().unwrap());
+            let temp = std::env::temp_dir();
+            #[cfg(unix)]
+            let temp = temp.canonicalize().unwrap();
+            let base = temp.join(crate::desktop_token().unwrap());
             let root = base.join("听墨 安装位置");
             let (app, data) = (root.join("App"), root.join("Data"));
             fs::create_dir(&base).unwrap();
@@ -832,7 +1096,7 @@ mod tests {
         fn apply(&self, version: &str) {
             prepare(&self.app, version != "A").unwrap();
             let (stage, list) = self.stage(version);
-            publish(&self.app, &stage, &list).unwrap();
+            publish(&self.app, &stage, &list, ["", ""]).unwrap();
             confirm(&self.app).unwrap();
             fs::remove_file(self.app.join(PENDING)).unwrap();
             preflight(&self.app).unwrap();
@@ -843,6 +1107,334 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.base);
         }
+    }
+
+    #[test]
+    fn custom_cleanup_uses_saved_metadata_and_preserves_changed_or_unselected_files() {
+        use crate::uninstall::{cleanup, parse_inventory, Mode};
+        use custom_cleanup::backend;
+        let f = Fixture::new();
+        f.apply("A");
+        let first = f.data.join("logs/first.log");
+        let other = f.data.join("logs/second.log");
+        let foreign = f.data.join("logs/mine.log");
+        for path in [&first, &other, &foreign] {
+            fs::write(path, b"sample").unwrap();
+        }
+        for path in [&first, &other] {
+            // 故意给一个不同的旧摘要。自定义清理只核对原文件身份、大小与修改时间。
+            register(path, Some(&"0".repeat(64))).unwrap();
+        }
+        let request = || {
+            let bytes = backend(&f.app, None).unwrap();
+            let preview = parse_inventory(&bytes).unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let item = value["cleanup_targets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["path"] == first.to_str().unwrap())
+                .unwrap();
+            cleanup(
+                &preview,
+                Mode::Custom,
+                vec![item["id"].as_str().unwrap().into()],
+                vec![],
+            )
+            .unwrap()
+        };
+        let stale = request();
+        fs::write(&first, b"new contents").unwrap();
+        let result: crate::uninstall::Cleanup =
+            serde_json::from_slice(&backend(&f.app, Some(stale)).unwrap()).unwrap();
+        assert!(result.changed && first.exists());
+        register(&first, None).unwrap();
+        let result: crate::uninstall::Cleanup =
+            serde_json::from_slice(&backend(&f.app, Some(request())).unwrap()).unwrap();
+        assert!(!result.changed && result.notices.is_empty());
+        assert!(!first.exists() && !marker(&first).unwrap().exists());
+        assert!(other.exists() && foreign.exists());
+    }
+
+    #[test]
+    fn custom_cleanup_keeps_last_copies_and_external_files_and_can_remove_keys_alone() {
+        use crate::uninstall::{cleanup, parse_inventory, Mode};
+        use custom_cleanup::backend;
+        use serde_json::{json, Value};
+        let f = Fixture::new();
+        f.apply("A");
+        let config = f.data.join("settings/config.json");
+        let job = f.data.join("jobs/0123456789/draft.txt");
+        let output = f.data.join("成品/字幕.srt");
+        let outside = f.base.join("个人文件.txt");
+        let cuda = f
+            .data
+            .join("cuda-runtime/cu126/site-packages/torch/lib/tool.dll");
+        let manifest = f.data.join("cuda-runtime/cu126/manifest.json");
+        for path in [&job, &output, &outside, &cuda] {
+            directory(path.parent().unwrap()).unwrap();
+            fs::write(path, b"sample").unwrap();
+        }
+        write_json(&config, &json!({"apiKeys":["secret"],"model":"large-v2"})).unwrap();
+        let mut member = json!(receipt(&cuda, None).unwrap());
+        member.as_object_mut().unwrap().remove("sha256");
+        member["crc32"] = json!(123);
+        write_json(&manifest, &json!({"files":[member]})).unwrap();
+        for path in [&job, &outside, &config, &manifest] {
+            let marker = f.data.join(".file-owners").join(owner_name(path).unwrap());
+            write_json(&marker, &receipt(path, None).unwrap()).unwrap();
+        }
+        let out = output.parent().unwrap();
+        let (device, file_id) = identity(out).unwrap();
+        let record = json!({"folder":{"schema_version":1,"path":out,"device":device,"file_id":file_id},
+            "file":receipt(&output, None).unwrap()});
+        write_json(
+            &f.data
+                .join(".output-owners")
+                .join(owner_name(&output).unwrap()),
+            &record,
+        )
+        .unwrap();
+        let execute = |kinds: &[&str], consent: bool| {
+            let raw = backend(&f.app, None).unwrap();
+            assert!(!String::from_utf8_lossy(&raw).contains("secret"));
+            let preview = parse_inventory(&raw).unwrap();
+            assert!(!preview.unresolved.is_empty()); // 越界登记绝不能进入可选名单。
+            let value: Value = serde_json::from_slice(&raw).unwrap();
+            let selected: Vec<String> = value["cleanup_targets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| kinds.contains(&item["kind"].as_str().unwrap()))
+                .map(|item| item["id"].as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(kinds.len(), selected.len());
+            let approved = if consent { selected.clone() } else { vec![] };
+            let request = cleanup(&preview, Mode::Custom, selected, approved).unwrap();
+            let result: crate::uninstall::Cleanup =
+                serde_json::from_slice(&backend(&f.app, Some(request)).unwrap()).unwrap();
+            assert!(!result.changed && result.notices.is_empty());
+        };
+        execute(&["jobs", "output", "keys", "runtime"], false);
+        assert!(job.exists() && output.exists() && outside.exists());
+        assert!(!cuda.exists() && !manifest.exists());
+        assert_eq!(
+            read_json::<Value>(&config).unwrap(),
+            json!({"model":"large-v2"})
+        );
+        execute(&["jobs", "output"], true);
+        assert!(!job.exists() && !output.exists() && config.exists() && outside.exists());
+    }
+
+    #[test]
+    fn video_digests_come_from_the_bundle_and_foreign_runtime_cannot_be_adopted() {
+        let f = Fixture::new();
+        prepare(&f.app, false).unwrap();
+        let (stage, list) = f.stage("A");
+        let extra = "\r\nbin/ffmpeg.exe\r\nbin/ffprobe.exe\r\nbackend-dist/_internal/file";
+        File::options()
+            .append(true)
+            .open(&list)
+            .unwrap()
+            .write_all(
+                &extra
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes)
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+        for file in extra.lines().skip(1) {
+            directory(stage.join(file).parent().unwrap()).unwrap();
+            fs::write(stage.join(file), b"sample").unwrap();
+        }
+        let foreign = f.app.join(RUNTIME);
+        directory(&foreign).unwrap();
+        fs::write(foreign.join("private"), b"keep").unwrap();
+        assert!(publish(&f.app, &stage, &list, ["", ""]).is_err());
+        assert_eq!(fs::read(foreign.join("private")).unwrap(), b"keep");
+        fs::rename(f.app.join("backend-dist"), f.base.join("moved")).unwrap();
+        publish(&f.app, &stage, &list, [&"1".repeat(64), &"2".repeat(64)]).unwrap();
+        let saved = program(&f.app).unwrap();
+        assert_eq!(
+            saved.files[Path::new("bin/ffmpeg.exe")][0].sha256,
+            "1".repeat(64)
+        );
+        assert_eq!(
+            saved.files[Path::new("bin/ffprobe.exe")][0].sha256,
+            "2".repeat(64)
+        );
+    }
+
+    #[test]
+    fn new_install_nests_only_for_drive_root_or_foreign_contents() {
+        let f = Fixture::new();
+        let root = f.app.parent().unwrap();
+        assert_eq!(select_install_app(&f.app, false).unwrap(), f.app);
+        directory(root).unwrap();
+        assert_eq!(select_install_app(&f.app, false).unwrap(), f.app);
+        fs::write(root.join("私人资料"), b"original").unwrap();
+        let nested = root.join("TingMo/App");
+        assert_eq!(select_install_app(&f.app, false).unwrap(), nested);
+        assert_eq!(select_install_app(&f.app, true).unwrap(), f.app);
+        prepare(&nested, false).unwrap();
+        assert_eq!(select_install_app(&nested, false).unwrap(), nested);
+        assert_eq!(fs::read(root.join("私人资料")).unwrap(), b"original");
+        let drive = root.ancestors().last().unwrap();
+        assert_eq!(
+            select_install_app(&drive.join("App"), false).unwrap(),
+            drive.join("TingMo/App")
+        );
+        let other = Fixture::new();
+        other.apply("A");
+        assert_eq!(select_install_app(&other.app, false).unwrap(), other.app);
+        remove_program(&other.app).unwrap();
+        finish_removal(&other.app, false).unwrap();
+        assert_eq!(select_install_app(&other.app, false).unwrap(), other.app);
+    }
+
+    #[test]
+    fn full_removal_after_install_in_a_private_tingmo_folder_keeps_originals() {
+        let mut f = Fixture::new();
+        let private = f.base.join("TingMo");
+        directory(&private).unwrap();
+        let requested = private.join("App");
+        assert_eq!(select_install_app(&requested, false).unwrap(), requested);
+        let original = private.join("私人资料.txt");
+        fs::write(&original, b"keep").unwrap();
+        let nested = private.join("TingMo");
+        f.app = select_install_app(&requested, false).unwrap();
+        assert_eq!(f.app, nested.join("App"));
+        f.data = nested.join("Data");
+        f.apply("A");
+        assert_eq!(select_install_app(&f.app, false).unwrap(), f.app);
+        assert_eq!(removal_root(&f.app).unwrap(), nested);
+        start_full_removal(&f.app).unwrap();
+        finish_removal(&f.app, true).unwrap();
+        assert!(!nested.exists());
+        assert_eq!(fs::read(original).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn automatic_tingmo_subfolder_cannot_claim_a_second_private_folder() {
+        let f = Fixture::new();
+        let root = f.app.parent().unwrap();
+        let nested = root.join("TingMo");
+        directory(&nested.join("个人文稿")).unwrap();
+        let actual = select_install_app(&f.app, false).unwrap();
+        assert_eq!(actual, nested.join("App"));
+        assert!(prepare(&actual, false).is_err());
+        assert!(!actual.exists() && !nested.join("Data").exists());
+        assert!(nested.join("个人文稿").is_dir());
+    }
+
+    #[test]
+    fn full_removal_only_accepts_a_dedicated_non_system_location() {
+        for path in [
+            r"C:\",
+            r"d:\",
+            r"C:\WINDOWS",
+            r"C:\Windows\system32",
+            r"D:\Users",
+            r"C:\Users\andy",
+            r"C:\Program Files",
+            r"C:\Program Files (x86)",
+            r"C:\ProgramData",
+            r"F:\My Home",
+            r"F:\My Home\Documents",
+            r"C:\TingMo\..",
+            r"\\server\share\TingMo",
+            r"C:relative",
+            r"C:\Users. ",
+            r"\\?\C:\Windows",
+        ] {
+            assert!(!safe_windows_root(path, &[r"F:\My Home"]), "{path}");
+        }
+        for path in [
+            r"G:\TingMo",
+            r"D:\视频 工具\听墨",
+            r"C:\Users\andy\AppData\Local\TingMo",
+            r"C:\Program Files\TingMo",
+            r"F:\My Home\Documents\TingMo",
+        ] {
+            assert!(safe_windows_root(path, &[r"F:\My Home"]), "{path}");
+        }
+    }
+
+    #[test]
+    fn full_removal_clears_the_confirmed_root_only_including_precreated_folders() {
+        let f = Fixture::new();
+        let root = f.app.parent().unwrap();
+        directory(root).unwrap();
+        f.apply("A");
+        let outside = f.base.join("外部成品.txt");
+        fs::write(&outside, b"keep").unwrap();
+        fs::write(f.data.join("jobs/未保存稿.txt"), b"remove").unwrap();
+        fs::write(root.join("自放文件"), b"also remove").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, root.join("shortcut")).unwrap();
+        assert!(finish_removal(&f.app, true).is_err());
+        assert_eq!(removal_root(&f.app).unwrap(), root);
+        start_full_removal(&f.app).unwrap();
+        finish_removal(&f.app, true).unwrap();
+        assert!(!root.exists());
+        assert_eq!(fs::read(outside).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn runtime_tree_is_published_as_a_unit_without_hashing_installed_files() {
+        let f = Fixture::new();
+        for version in ["A", "B"] {
+            prepare(&f.app, version == "B").unwrap();
+            let (stage, list) = f.stage(version);
+            let mut names = File::options().append(true).open(&list).unwrap();
+            for i in 0..40 {
+                let name = format!("backend-dist/_internal/torch/lib/{version}-{i}.dll");
+                let path = stage.join(&name);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, version).unwrap();
+                names
+                    .write_all(
+                        &format!("\r\n{name}")
+                            .encode_utf16()
+                            .flat_map(u16::to_le_bytes)
+                            .collect::<Vec<_>>(),
+                    )
+                    .unwrap();
+            }
+            drop(names);
+            publish(&f.app, &stage, &list, ["", ""]).unwrap();
+            confirm(&f.app).unwrap();
+            fs::remove_file(f.app.join(PENDING)).unwrap();
+            let saved = program(&f.app).unwrap();
+            assert_eq!(saved.files.len(), 4);
+            assert!(saved.files.values().flatten().all(|f| f.sha256.is_empty()));
+            assert!(f
+                .app
+                .join(format!("backend-dist/_internal/torch/lib/{version}-39.dll"))
+                .is_file());
+        }
+        assert!(!f
+            .app
+            .join("backend-dist/_internal/torch/lib/A-39.dll")
+            .exists());
+        remove_program(&f.app).unwrap();
+        finish_removal(&f.app, false).unwrap();
+        assert!(!f.app.exists() && f.data.exists());
+    }
+
+    #[test]
+    fn legacy_program_digests_are_not_reread_by_preflight_or_uninstall() {
+        let f = Fixture::new();
+        f.apply("A");
+        let mut legacy = program(&f.app).unwrap();
+        for file in legacy.files.values_mut().flatten() {
+            file.sha256 = "0".repeat(64);
+        }
+        write_json(&f.app.join(PROGRAM), &legacy).unwrap();
+        preflight(&f.app).unwrap();
+        remove_program(&f.app).unwrap();
+        finish_removal(&f.app, false).unwrap();
+        assert!(!f.app.exists());
     }
 
     #[test]
@@ -898,7 +1490,7 @@ mod tests {
         let changed = f.app.join("bin/程序.dll");
         fs::write(&changed, b"user edit").unwrap();
         remove_program(&f.app).unwrap();
-        finish_removal(&f.app, true).unwrap();
+        finish_removal(&f.app, false).unwrap();
         assert_eq!(proof, receipt(&personal, None).unwrap());
         assert_eq!(fs::read(unknown).unwrap(), b"private");
         assert_eq!(fs::read(changed).unwrap(), b"user edit");
@@ -913,7 +1505,7 @@ mod tests {
         assert!(!f.app.exists());
         prepare(&f.app, false).unwrap();
         let (stage, list) = f.stage("initial");
-        publish(&f.app, &stage, &list).unwrap();
+        publish(&f.app, &stage, &list, ["", ""]).unwrap();
         let pending = f.app.join(PENDING);
         fs::write(&pending, b"private").unwrap();
         assert!(confirm(&f.app).is_err());
@@ -941,7 +1533,7 @@ mod tests {
         f.apply("A");
         let (stage, list) = f.stage("interrupted");
         fs::remove_file(stage.join("TingMo.exe")).unwrap();
-        assert!(publish(&f.app, &stage, &list).is_err());
+        assert!(publish(&f.app, &stage, &list, ["", ""]).is_err());
         assert_eq!(fs::read(f.app.join("TingMo.exe")).unwrap(), b"A");
         f.apply("B");
         let original = f.app.join("bin/程序.dll");
@@ -949,7 +1541,7 @@ mod tests {
         fs::write(&different, b"B").unwrap();
         fs::rename(&different, &original).unwrap();
         let (stage, list) = f.stage("C");
-        assert!(publish(&f.app, &stage, &list).is_err());
+        assert!(publish(&f.app, &stage, &list, ["", ""]).is_err());
         assert_eq!(fs::read(&original).unwrap(), b"B");
         assert_eq!(fs::read(f.app.join("TingMo.exe")).unwrap(), b"B");
     }
@@ -958,7 +1550,7 @@ mod tests {
     fn unmodified_program_and_empty_private_roots_can_be_removed() {
         let f = Fixture::new();
         f.apply("A");
-        remove_program(&f.app).unwrap();
+        start_full_removal(&f.app).unwrap();
         finish_removal(&f.app, true).unwrap();
         assert!(!f.app.parent().unwrap().exists());
     }
@@ -969,6 +1561,7 @@ mod tests {
         f.apply("A");
         let marker = receipt(&f.data.join(DATA), None).unwrap();
         remove_program(&f.app).unwrap();
+        assert!(finish_removal(&f.app, true).is_err());
         finish_removal(&f.app, false).unwrap();
         assert!(!f.app.exists());
         assert!(f.data.join("settings").is_dir());
@@ -978,7 +1571,7 @@ mod tests {
         fs::rename(&logs, f.base.join("previous")).unwrap();
         fs::create_dir(&logs).unwrap();
         remove_program(&f.app).unwrap();
-        finish_removal(&f.app, true).unwrap();
+        finish_removal(&f.app, false).unwrap();
         assert!(logs.is_dir());
     }
 

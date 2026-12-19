@@ -1,15 +1,17 @@
+use crate::install_layout::custom_cleanup::backend;
 use crate::uninstall::{self, Cleanup, Inventory, Mode, Notice, Target};
 use serde::Serialize;
 use std::{
     env,
     ffi::OsString,
-    io::{self, Read, Write},
-    os::windows::{ffi::OsStringExt, io::OwnedHandle, process::CommandExt},
+    io,
+    os::windows::{
+        ffi::OsStringExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{mpsc, Mutex},
-    thread,
-    time::{Duration, Instant},
+    sync::Mutex,
+    time::Duration,
 };
 use tauri::{Manager, WebviewUrl};
 
@@ -18,7 +20,6 @@ const REQUEST_UPDATE: i32 = 43;
 const FULL_REMOVAL: i32 = 44;
 const CUSTOM_REMOVAL: i32 = 45;
 const CUSTOM_WITH_WEBVIEW: i32 = 46;
-const INVENTORY_LIMIT: u64 = 16 * 1024 * 1024;
 const FEEDBACK_EMAIL: Option<&str> = option_env!("TINGMO_FEEDBACK_EMAIL");
 
 struct Maintenance {
@@ -34,98 +35,11 @@ struct Progress {
 
 #[derive(Serialize)]
 struct Panel {
+    install_root: Option<PathBuf>,
     available: bool,
     cleanup_targets: Vec<Target>,
     unresolved: Vec<Notice>,
     feedback_email: Option<&'static str>,
-}
-
-fn bounded_stdout(
-    command: &mut Command,
-    limit: u64,
-    timeout: Duration,
-    input: Option<Vec<u8>>,
-) -> io::Result<Vec<u8>> {
-    let mut child = command
-        .creation_flags(0x08000000)
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stderr(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    if let Some(request) = input {
-        let mut stdin = child.stdin.take().expect("cleanup stdin is piped");
-        thread::spawn(move || {
-            let _ = stdin.write_all(&request);
-        });
-    }
-    let stdout = child.stdout.take().expect("maintenance stdout is piped");
-    let (send, read) = mpsc::sync_channel(1);
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let result = stdout
-            .take(limit + 1)
-            .read_to_end(&mut bytes)
-            .map(|_| bytes);
-        let _ = send.send(result);
-    });
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(40)),
-            _ => {
-                crate::terminate_backend(&mut child);
-                let _ = child.wait();
-                return Err(io::ErrorKind::TimedOut.into());
-            }
-        }
-    };
-    let bytes = read
-        .recv_timeout(Duration::from_millis(600))
-        .map_err(|err| io::Error::new(io::ErrorKind::TimedOut, err))??;
-    if !status.success() || bytes.len() as u64 > limit {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    Ok(bytes)
-}
-
-fn backend(install: &Path, request: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
-    if !matches!(crate::update::install_pending(install), Ok(false))
-        || !matches!(crate::update::setup_lease_held(install), Ok(true))
-        || crate::install_layout::preflight(install).is_err()
-    {
-        return Err(format!(
-            "无法核对安装或维护进程，请重新打开卸载窗口。\n{}",
-            install.display()
-        ));
-    }
-    let mut command = Command::new(install.join("backend-dist").join("tingmo-backend.exe"));
-    command
-        .arg(if request.is_some() {
-            "--uninstall-cleanup"
-        } else {
-            "--uninstall-inventory"
-        })
-        .current_dir(install)
-        .env("VSUB_INSTALL_DIR", install)
-        .env("PYTHONUTF8", "1");
-    // 核实大模型需要逐文件读完，不能沿用旧版只查目录名的 20 秒时限。
-    bounded_stdout(
-        &mut command,
-        INVENTORY_LIMIT,
-        Duration::from_secs(1800),
-        request,
-    )
-    .map_err(|_| {
-        format!(
-            "资料核对或清理已中断。请检查此位置，程序仍保留。\n{}",
-            install.with_file_name("Data").display()
-        )
-    })
 }
 
 fn read_inventory(install: &Path) -> Result<Inventory, String> {
@@ -137,45 +51,87 @@ fn read_inventory(install: &Path) -> Result<Inventory, String> {
     Ok(inventory)
 }
 
-fn require_closed_processes() -> Result<(), String> {
-    // Ask Windows for the actual process account. Environment overrides are only for data paths.
-    #[link(name = "secur32")]
-    extern "system" {
-        fn GetUserNameExW(format: i32, name: *mut u16, size: *mut u32) -> u8;
+fn require_closed_processes(install: &Path) -> Result<(), String> {
+    use windows_sys::Win32::{
+        Foundation::{ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+                TH32CS_SNAPPROCESS,
+            },
+            Threading::{
+                OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+            },
+        },
+    };
+    let failed = |err: io::Error| format!("Windows 未能读取进程列表，请稍后重试。{err}");
+    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if raw == INVALID_HANDLE_VALUE {
+        return Err(failed(io::Error::last_os_error()));
     }
-    let mut name = [0u16; 1024];
-    let mut length = name.len() as u32;
-    let unknown = "无法核对当前 Windows 账户的听墨进程。请确认听墨及后台已退出后重试。";
-    if unsafe { GetUserNameExW(2, name.as_mut_ptr(), &mut length) } == 0 {
-        return Err(unknown.into());
-    }
-    let length = name
-        .iter()
-        .position(|unit| *unit == 0)
-        .filter(|length| *length > 0)
-        .ok_or(unknown)?;
-    let mut filter = OsString::from("USERNAME eq ");
-    filter.push(OsString::from_wide(&name[..length]));
-    let mut command = Command::new(crate::windows_system32().join("tasklist.exe"));
-    command.args(["/FO", "CSV", "/NH", "/FI"]).arg(filter);
-    let listing = bounded_stdout(&mut command, INVENTORY_LIMIT, Duration::from_secs(6), None)
-        .map_err(|_| unknown)?;
-    uninstall::require_no_other_processes(&listing, std::process::id()).map_err(|reason| {
-        match reason {
-            uninstall::ProcessCheck::Busy => {
-                "请先正常退出听墨并关闭仍在运行的听墨后台，再确认卸载。"
-            }
-            uninstall::ProcessCheck::Unknown => unknown,
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut more = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
+    loop {
+        if more == 0 {
+            let err = io::Error::last_os_error();
+            return if err.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+                Ok(())
+            } else {
+                Err(failed(err))
+            };
         }
-        .into()
-    })
+        let len = entry
+            .szExeFile
+            .iter()
+            .position(|u| *u == 0)
+            .unwrap_or(entry.szExeFile.len());
+        let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+        let pid = entry.th32ProcessID;
+        if let Some(expected) = uninstall::process_target(install, &name, pid, std::process::id()) {
+            let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            // 快照中的进程可能已退出，其他账户也可能运行同名程序。只阻止本安装的实际进程。
+            if !raw.is_null() {
+                let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+                let mut path = vec![0u16; 32768];
+                let mut size = path.len() as u32;
+                if unsafe {
+                    QueryFullProcessImageNameW(
+                        process.as_raw_handle(),
+                        0,
+                        path.as_mut_ptr(),
+                        &mut size,
+                    )
+                } != 0
+                {
+                    let image = OsString::from_wide(&path[..size as usize]);
+                    if image.eq_ignore_ascii_case(expected.as_os_str())
+                        || crate::install_layout::identity(Path::new(&image)).is_ok_and(|id| {
+                            crate::install_layout::identity(&expected).ok() == Some(id)
+                        })
+                    {
+                        return Err("请先正常退出听墨并关闭仍在运行的听墨后台，再确认卸载。".into());
+                    }
+                }
+            }
+        }
+        drop(name);
+        more = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
+    }
 }
 
 fn lock_for_removal(install: &Path) -> Result<OwnedHandle, String> {
-    let lock = crate::wait_exclusive_instance_at(install, Duration::from_millis(250))
-        .map_err(|err| format!("请先正常退出听墨，等手头任务保存后再回来卸载。\n{err}"))?;
-    require_closed_processes()?;
+    let lock = crate::wait_exclusive_instance_at(install, Duration::ZERO).map_err(|err| {
+        if err.kind() == io::ErrorKind::TimedOut {
+            "听墨还在运行。请先保存任务并退出听墨，再回来卸载。".to_owned()
+        } else {
+            format!("无法检查听墨是否正在运行。\n{err}")
+        }
+    })?;
+    require_closed_processes(install)?;
     if !matches!(crate::update::setup_lease_held(install), Ok(true))
+        || !matches!(crate::update::install_pending(install), Ok(false))
         || crate::install_layout::preflight(install).is_err()
     {
         return Err(format!(
@@ -187,20 +143,24 @@ fn lock_for_removal(install: &Path) -> Result<OwnedHandle, String> {
 }
 
 #[tauri::command]
-async fn maintenance_inventory(app: tauri::AppHandle) -> Result<Panel, String> {
+async fn maintenance_inventory(app: tauri::AppHandle, custom: bool) -> Result<Panel, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Maintenance>();
+        let mut panel = Panel {
+            install_root: crate::install_layout::removal_root(&state.install).ok(),
+            available: true,
+            cleanup_targets: vec![],
+            unresolved: vec![],
+            feedback_email: FEEDBACK_EMAIL.and_then(uninstall::feedback_email),
+        };
+        if !custom {
+            return Ok(panel);
+        }
         let preview = read_inventory(&state.install);
         let mut progress = state.state.lock().map_err(|_| "维护状态不可用。")?;
         if progress.uninstall_lock.is_some() {
             return Err("已确认卸载。".into());
         }
-        let mut panel = Panel {
-            available: false,
-            cleanup_targets: vec![],
-            unresolved: vec![],
-            feedback_email: FEEDBACK_EMAIL.and_then(uninstall::feedback_email),
-        };
         progress.preview = match preview {
             Ok(inventory) => {
                 panel.available = inventory.ready;
@@ -218,6 +178,7 @@ async fn maintenance_inventory(app: tauri::AppHandle) -> Result<Panel, String> {
                 Some(inventory)
             }
             Err(reason) => {
+                panel.available = false;
                 panel.unresolved.push(Notice {
                     path: state.install.with_file_name("Data"),
                     reason,
@@ -249,6 +210,36 @@ async fn maintenance_program(app: tauri::AppHandle) -> Result<(), String> {
     .map_err(|_| "无法确认卸载。")?
 }
 
+fn confirm_full_removal(app: &tauri::AppHandle, root: &Path) -> Result<bool, String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDOK, MB_DEFBUTTON2, MB_ICONWARNING, MB_OKCANCEL,
+    };
+    let window = app
+        .get_webview_window("maintenance")
+        .ok_or("维护窗口已关闭。")?;
+    let owner = window.hwnd().map_err(|_| "无法打开确认窗口。")?;
+    let text: Vec<_> = uninstall::full_removal_text(root)
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let title: Vec<_> = "完全卸载听墨".encode_utf16().chain([0]).collect();
+    let answer = unsafe {
+        MessageBoxW(
+            owner.0 as _,
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2,
+        )
+    };
+    if answer == 0 {
+        return Err(format!(
+            "无法打开卸载确认窗口。{}",
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(answer == IDOK)
+}
+
 #[tauri::command]
 async fn maintenance_cleanup(
     app: tauri::AppHandle,
@@ -263,6 +254,21 @@ async fn maintenance_cleanup(
             return Err("已确认卸载。".into());
         }
         let lock = lock_for_removal(&state.install)?;
+        if mode == Mode::Full {
+            let root = crate::install_layout::removal_root(&state.install)
+                .map_err(|_| "这个位置不能整目录删除。请改用仅卸载程序。")?;
+            if !selected.is_empty() || !consent.is_empty() {
+                return Err("完全卸载不能附加其他选择。".into());
+            }
+            if !confirm_full_removal(&app, &root)? {
+                return Ok(Cleanup {
+                    cancelled: true,
+                    ..Cleanup::default()
+                });
+            }
+            progress.uninstall_lock = Some((lock, FULL_REMOVAL));
+            return Ok(Cleanup::default());
+        }
         let preview = progress.preview.take().ok_or("请先核对资料清单。")?;
         let (request, webview) =
             uninstall::cleanup_request(&preview, mode, selected, consent, || {
@@ -280,10 +286,10 @@ async fn maintenance_cleanup(
             Cleanup::default()
         };
         if !result.changed && result.notices.is_empty() {
-            let code = match (mode, webview) {
-                (Mode::Full, _) => FULL_REMOVAL,
-                (Mode::Custom, true) => CUSTOM_WITH_WEBVIEW,
-                (Mode::Custom, false) => CUSTOM_REMOVAL,
+            let code = if webview {
+                CUSTOM_WITH_WEBVIEW
+            } else {
+                CUSTOM_REMOVAL
             };
             progress.uninstall_lock = Some((lock, code));
         }
@@ -379,6 +385,7 @@ pub(crate) fn run() {
         std::process::exit(2);
     }
     let app = tauri::Builder::default()
+        .manage(crate::FirstFrame::default())
         .manage(Maintenance {
             install,
             state: Mutex::new(Progress::default()),
@@ -393,17 +400,25 @@ pub(crate) fn run() {
             maintenance_feedback
         ])
         .setup(|app| {
-            crate::desktop_webview(
+            let window = crate::desktop_webview(
                 app,
                 "maintenance",
                 WebviewUrl::App("desktop-maintenance.html".into()),
                 Some(&app.state::<Maintenance>().install),
             )?
+            .visible(false)
+            .background_color(crate::PAGE_BACKGROUND)
+            .on_page_load(|window, page| {
+                if page.event() == tauri::webview::PageLoadEvent::Finished {
+                    let _ = crate::show_first_frame(&window);
+                }
+            })
             .title("听墨维护")
             .inner_size(600.0, 490.0)
             .min_inner_size(480.0, 365.0)
             .on_navigation(|url| crate::local_desktop_page(url, "/desktop-maintenance.html"))
             .build()?;
+            crate::arm_first_frame(&window, Duration::from_millis(500));
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -423,4 +438,29 @@ pub(crate) fn run() {
         Ok(app) => std::process::exit(app.run_return(|_, _| {})),
         Err(_) => std::process::exit(2),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn windows_process_snapshot_detects_only_a_live_worker_from_this_install() {
+    let install = env::temp_dir().join(crate::desktop_token().unwrap());
+    let path = install.join("backend-dist").join("tingmo-backend.exe");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::copy(env::current_exe().unwrap(), &path).unwrap();
+    let mut worker = std::process::Command::new(&path)
+        .args(["--exact", "tests::windows_backend_process_fixture"])
+        .env("TINGMO_TEST_WINDOWS_BACKEND_ROLE", "leaf")
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    let detected = require_closed_processes(&install);
+    eprintln!("进程快照耗时 {:?}", start.elapsed());
+    let unrelated = require_closed_processes(&install.join("other"));
+    let _ = worker.kill();
+    worker.wait().unwrap();
+    let closed = require_closed_processes(&install);
+    std::fs::remove_dir_all(&install).unwrap();
+    assert!(detected.unwrap_err().contains("退出听墨"));
+    unrelated.unwrap();
+    closed.unwrap();
 }

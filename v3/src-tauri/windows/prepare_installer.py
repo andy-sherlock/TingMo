@@ -86,10 +86,13 @@ FunctionEnd
 
 Function TingMoPrepareLayout
   !insertmacro TINGMO_TIME_MARK layout_start
-  ${GetFileName} "$INSTDIR" $4
+  ; 去掉末尾分隔符，盘符根目录也只拼一次反斜杠。不调用要求目录已存在的路径转换。
+  ${Do}
+    StrCpy $4 "$INSTDIR" 1 -1
+    ${IfThen} $4 != "\" ${|} ${ExitDo} ${|}
+    StrCpy $INSTDIR "$INSTDIR" -1
+  ${Loop}
   ${If} $INSTDIR == ""
-  ${OrIf} $4 == "App"
-  ${OrIf} $4 == "Data"
     !insertmacro TINGMO_LAYOUT_FAILED
   ${EndIf}
   StrCpy $INSTDIR "$INSTDIR\App"
@@ -104,8 +107,14 @@ Function TingMoPrepareLayout
     StrCpy $TingMoExisting 1
   ${EndIf}
   !insertmacro TINGMO_LAYOUT_HELPER
+  StrCpy $4 "$INSTDIR" -4
   ClearErrors
-  ExecWait '"$PLUGINSDIR\TingMo-layout.exe" --tingmo-setup prepare "$INSTDIR" "$UpdateMode"' $0
+  ExecWait '"$PLUGINSDIR\TingMo-layout.exe" --tingmo-setup prepare "$INSTDIR" "$UpdateMode" "$TingMoExisting"' $0
+  ${IfNot} ${Errors}
+  ${AndIf} $0 = 10
+    StrCpy $INSTDIR "$4\TingMo\App"
+    StrCpy $0 0
+  ${EndIf}
   !insertmacro TINGMO_CHECK_LAYOUT
   StrCpy $TingMoTraceReady 1
   !insertmacro TINGMO_TIME_MARK layout_ready
@@ -131,9 +140,11 @@ FunctionEnd
 Function un.TingMoRemoveProgram
   !insertmacro TINGMO_CHECK_REGISTRATION
   SetOutPath "$PLUGINSDIR"
-  ; ExecWait on the maintenance panel has returned. Only these choices include its browser profile.
+  ; 完全卸载由安装助手整目录处理，不再为浏览器缓存单独逐文件核对。
   ${If} $TingMoRemoval = 44
-  ${OrIf} $TingMoRemoval = 46
+    ${GetParent} "$INSTDIR" $4
+    DetailPrint "$4"
+  ${ElseIf} $TingMoRemoval = 46
     ClearErrors
     ExecWait '"$PLUGINSDIR\TingMo-layout.exe" --tingmo-setup webview-cleanup "$INSTDIR"' $0
     ${If} ${Errors}
@@ -154,7 +165,7 @@ Function un.TingMoRemoveProgram
     ${EndIf}
   ${EndIf}
   ClearErrors
-  ExecWait '"$PLUGINSDIR\TingMo-layout.exe" --tingmo-setup remove "$INSTDIR"' $0
+  ExecWait '"$PLUGINSDIR\TingMo-layout.exe" --tingmo-setup remove "$INSTDIR" "$TingMoRemoval"' $0
   !insertmacro TINGMO_CHECK_LAYOUT
 FunctionEnd
 '''
@@ -210,7 +221,7 @@ PUBLISH = r'''  WriteUninstaller "$TingMoStage\uninstall.exe"
   !insertmacro TINGMO_CHECK_INSTALL_WRITE
   !insertmacro TINGMO_TIME_MARK publish_start
   ClearErrors
-  ExecWait '"$PLUGINSDIR\TingMo-layout.exe" --tingmo-setup publish "$INSTDIR" "$TingMoStage" "$PLUGINSDIR\tingmo-files.txt"' $0
+  ExecWait '"$PLUGINSDIR\TingMo-layout.exe" --tingmo-setup publish "$INSTDIR" "$TingMoStage" "$PLUGINSDIR\tingmo-files.txt" "@FFMPEG@" "@FFPROBE@"' $0
   !insertmacro TINGMO_CHECK_LAYOUT
   !insertmacro TINGMO_TIME_MARK publish_done
 
@@ -218,9 +229,14 @@ PUBLISH = r'''  WriteUninstaller "$TingMoStage\uninstall.exe"
 
 REGISTRY_CLEANUP = r'''  !insertmacro TINGMO_CHECK_REGISTRATION
   DeleteRegKey HKCU "${UNINSTKEY}"
-  DeleteRegValue HKCU "${MANUPRODUCTKEY}" ""
-  DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
-  DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
+  ${If} $TingMoRemoval = 44
+    DeleteRegKey HKCU "${MANUPRODUCTKEY}"
+    DeleteRegKey HKCU "Software\tingmo"
+  ${Else}
+    DeleteRegValue HKCU "${MANUPRODUCTKEY}" ""
+    DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
+    DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
+  ${EndIf}
   DeleteRegKey /ifempty HKCU "${MANUKEY}"
 
 '''
@@ -238,7 +254,19 @@ def replace_section(source, start, end, replacement):
     return source[:first] + replacement + source[last:]
 
 
-def prepare(raw):
+def publish_script(video_dir):
+    # 自检仍按旧格式读取视频工具摘要。只在生成安装包时读取这两个固定文件。
+    script = PUBLISH
+    for name in ("ffmpeg", "ffprobe"):
+        digest = hashlib.sha256()
+        with (video_dir / f"{name}.exe").open("rb") as binary:
+            for chunk in iter(lambda: binary.read(1024 * 1024), b""):
+                digest.update(chunk)
+        script = script.replace(f"@{name.upper()}@", digest.hexdigest())
+    return script
+
+
+def prepare(raw, video_dir=None):
     if hashlib.sha256(raw).hexdigest() != SHA256:
         raise ValueError("Tauri NSIS 模板校验失败")
     source = raw.decode("utf-8")
@@ -263,9 +291,9 @@ def prepare(raw):
     source = replace_once(source, silent_launch,
                           "      !insertmacro TINGMO_TIME_MARK first_launch_requested\n" + silent_launch
                           + "\n      !insertmacro TINGMO_SAVE_TIMING")
-    # Keep an installed copy on the same disk, including when the installer is opened by hand.
+    # 允许“选择”整盘。写入前由 select_install_app 改到专用子目录，更新仍复用原位置。
     source = replace_once(source, "!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive\n!insertmacro MUI_PAGE_DIRECTORY",
-                          "!define MUI_PAGE_CUSTOMFUNCTION_PRE TingMoChooseInstallLocation\n!insertmacro MUI_PAGE_DIRECTORY")
+                          "AllowRootDirInstall true\n!define MUI_PAGE_CUSTOMFUNCTION_PRE TingMoChooseInstallLocation\n!insertmacro MUI_PAGE_DIRECTORY")
     source = replace_section(source, "Function RestorePreviousInstallLocation\n", "Function Skip\n", RESTORE)
     # The maintenance panel is the only route that can authorize user-data cleanup.
     source = replace_section(source, "; 1. Confirm uninstall page", "!insertmacro MUI_UNPAGE_INSTFILES", "")
@@ -288,7 +316,8 @@ def prepare(raw):
     install = replace_once(install, r'CreateDirectory "$INSTDIR\\{{this}}"',
                            r'CreateDirectory "$TingMoStage\\{{this}}"')
     install = replace_section(install, "  ; Create uninstaller", "  ; Save $INSTDIR in registry", "")
-    install = replace_once(install, "  ; Create file associations", PUBLISH + "  ; Create file associations")
+    publish = publish_script(video_dir) if video_dir is not None else PUBLISH
+    install = replace_once(install, "  ; Create file associations", publish + "  ; Create file associations")
     install = replace_once(install, "  ; Create start menu shortcut",
                            "  !insertmacro TINGMO_TIME_MARK registration_done\n  ; Create start menu shortcut")
     # 注册表中的旧程序名不能直接拼成删除路径。
@@ -318,11 +347,14 @@ def prepare(raw):
     source = replace_section(source, "  ; Delete the app directory", "  ; Delete app associations",
                              "  Call un.TingMoRemoveProgram\n\n")
     source = replace_section(source, "  ; Delete uninstaller", "  ; Remove shortcuts if not updating", "")
-    source = replace_section(source, "  ; Remove registry information", "  !ifmacrodef NSIS_HOOK_POSTUNINSTALL",
-                             REGISTRY_CLEANUP)
+    source = replace_section(source, "  ; Remove registry information", "  !ifmacrodef NSIS_HOOK_POSTUNINSTALL", "")
     source = replace_once(source, "  ; Auto close if passive mode or updating", r'''  ClearErrors
   ExecWait '"$PLUGINSDIR\TingMo-layout.exe" --tingmo-setup finish "$INSTDIR" "$TingMoRemoval"' $0
   !insertmacro TINGMO_CHECK_LAYOUT
+  ; 退出临时目录，交回 NSIS 自清理副本及插件目录。
+  SetOutPath "$TEMP"
+  Delete "$PLUGINSDIR\TingMo-layout.exe"
+''' + REGISTRY_CLEANUP + r'''
   StrCpy $4 ""
   ${If} ${FileExists} "$INSTDIR\*.*"
     StrCpy $4 "$INSTDIR"
@@ -355,7 +387,7 @@ def main():
     else:
         with urllib.request.urlopen(URL, timeout=30) as response:
             raw = response.read(128 * 1024)
-    installer = prepare(raw)
+    installer = prepare(raw, TARGET.parent.parent / "resources/bin")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(installer, encoding="utf-8", newline="\n")
 

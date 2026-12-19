@@ -10,12 +10,14 @@ function element(){
   const node={
     innerHTML:'',textContent:'',className:'',style:{},
     setAttribute(){},focus(){},
+    querySelector(selector){return this.innerHTML.includes('id="'+selector.slice(1)+'"')?$(selector.slice(1)):null},
     appendChild(node){this.detail=node.textContent;this.child=node}
   };
   node.classList={
     add:c=>{node.className+=' '+c},
     remove:c=>{node.className=node.className.split(' ').filter(name=>name!==c).join(' ')},
-    contains:c=>node.className.split(' ').includes(c)
+    contains:c=>node.className.split(' ').includes(c),
+    toggle(c,on){this.remove(c);if(on)this.add(c)}
   };
   return node;
 }
@@ -51,7 +53,7 @@ const reloadEnv=async()=>renderEnv(env);
 const fetch=async(url,options={})=>{
   const body=options.body?JSON.parse(options.body):null;
   calls.push({url,body,...(url==='/api/logs/open'?{method:options.method,headers:options.headers}:{})});
-  const data=url==='/api/models/status'?{prepare:status,prepare_action:action}:
+  const data=url==='/api/models/status'?{prepare:status,prepare_action:action,required_bytes:8400000000,disk_free_bytes:null}:
     url==='/api/data-directory'?directoryReply||{root:body?.root||downloadDirectory,fixed_root:false,models:'models',jobs:'jobs',output:'成品'}:prepareResult;
   return {ok:true,json:async()=>data};
 };
@@ -105,30 +107,32 @@ def test_backend_selects_prepare_or_smart_repair_even_after_reopening():
 """)
     assert [s["button"] for s in result["states"]] == ["一键准备", "修复", "修复"]
     assert all(s["buttonCount"] == 1 for s in result["states"])
-    assert all("D:/models" in s["path"] and "D:/cuda" in s["path"] for s in result["states"])
+    assert all(s["path"] == "需要约 8.4 GB 空间" for s in result["states"])
     operations = [c for c in result["calls"] if c["url"] in ("/api/prepare", "/api/repair")]
     assert [c["url"] for c in operations] == ["/api/prepare", "/api/repair", "/api/repair"]
     assert all("target" not in c["body"] for c in operations)
 
 
-def test_prepare_and_repair_show_member_round_path_and_measurable_progress():
+def test_prepare_and_repair_show_member_round_space_and_measurable_progress():
     data = _run_page("""
 const out=[];
+modelDownloads={required_bytes:1200000000,disk_free_bytes:9800000000};
 for(const [i,phase,key] of [[1,'preparing','whisper'],[2,'repairing','qwen_fa']]){
   renderPrepareBanner({running:i===1,repair:{repairing:i===2},phase,round_index:i,round_total:4,
     lamp_id:'test',lamps:{test:{name:'识别增强'}},item_key:key,models:{[key]:{display_name:key}},
     target_dir:'D:/模型<实际目录>/'+key,round_percent:42,speed_text:'正在核对文件'});
-  out.push({title:$('prepareTitle').textContent,target:$('prepareTarget').textContent,
-    item:$('prepareItem').textContent,html:$('envBanner').innerHTML,width:$('prepareFill').style.width});
+  out.push({title:$('prepareTitle').textContent,space:$('prepareSavePath').textContent,
+    item:$('prepareItem').textContent,html:$('envBanner').innerHTML,width:$('prepareFill').style.width,
+    stop:!$('prepareStop').hidden});
 }
 console.log(JSON.stringify(out));
 """)
     for i, (entry, key) in enumerate(zip(data, ["whisper", "qwen_fa"]), 1):
         assert f"第 {i} 轮，共 4 轮" in entry["title"] and "识别增强" in entry["title"]
-        assert key in entry["item"] and entry["target"].endswith("/" + key)
-        assert "<实际目录>" in entry["target"] and "<实际目录>" not in entry["html"]
+        assert key in entry["item"] and entry["space"] == "需要约 1.2 GB 空间 · 当前盘剩余 9.8 GB"
+        assert "<实际目录>" not in entry["html"] and "打开日志文件夹" not in entry["html"]
         assert entry["width"] == "42%"
-        assert ('id="prepareStop"' in entry["html"]) == (i == 1)
+        assert entry["stop"] == (i == 1)
 
 
 def test_gpu_probe_retains_real_reason_and_uses_indeterminate_progress():
@@ -137,10 +141,10 @@ renderPrepareBanner({running:true,phase:'preparing',lamp_id:'gpu_acceleration',
   lamps:{gpu_acceleration:{name:'显卡组件'}},target_dir:'E:/cuda/pack',cuda_reused_wheel:true,
   speed_text:'正在检查显卡能否加速',round_percent:null});
 console.log(JSON.stringify({title:$('prepareTitle').textContent,item:$('prepareItem').textContent,
-  target:$('prepareTarget').textContent,moving:$('prepareFill').classList.contains('indeterminate')}));
+  space:$('prepareSavePath').textContent,moving:$('prepareFill').classList.contains('indeterminate')}));
 """)
     assert result == dict(title="正在准备显卡组件", item="正在检查显卡能否加速 · 已复用之前下载的显卡安装包",
-                          target="显卡组件位置　E:/cuda/pack", moving=True)
+                          space="", moving=True)
 
 
 def test_optional_failure_acceptance_and_log_follow_backend_facts():

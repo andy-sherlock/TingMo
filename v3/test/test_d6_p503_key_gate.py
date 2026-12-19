@@ -70,9 +70,9 @@ def test_gate_without_key_allows_language_recognition():
     assert data == {"r": {}, "labels": ["去设置 Key", "继续生成"]}
 
 
-def test_get_key_button_opens_the_guide():
+def test_get_key_button_opens_the_form():
     data = _run_node(_error_card_js({"stage": "translate", "failure_kind": "no_key"}, """
-let drawer=[],guided=0;function openSettingsDrawer(tab){drawer.push(tab)}function openKeyGuide(){guided++}
+let drawer=[],guided=0;function openSettingsDrawer(tab){drawer.push(tab)}function focusKeyForm(){guided++}
 allButtons(els['err-J']).find(b=>b.textContent==='去填写 API Key')?.onclick();
 console.log(JSON.stringify({drawer,guided}));
 """))
@@ -90,21 +90,21 @@ def test_key_guide_has_three_steps_deepseek_url_and_cost_line():
         assert f'<li data-step="{step}"' in guide
 
 
-def test_open_key_guide_shows_it_and_preselects_deepseek_when_no_key():
+def test_get_key_focuses_input_without_opening_help_and_preselects_deepseek():
     js = "\n".join([
         """
         function element(){const s=new Set();return{value:'',hidden:true,style:{},
           classList:{add:c=>s.add(c),remove:c=>s.delete(c),contains:c=>s.has(c)},
-          dispatchEvent(){this.fired=(this.fired||0)+1},scrollIntoView(){}}}
+          dispatchEvent(){this.fired=(this.fired||0)+1},focus(){this.focused=true}}}
         const els={};const $=id=>(els[id]=els[id]||element());
         class Event{constructor(t){this.type=t}}
         $('apiPlatform').value='';$('apiKeyInput').value='';
         """,
-        _function_source("openKeyGuide"),
-        "openKeyGuide();console.log(JSON.stringify({hidden:$('keyGuide').hidden,"
+        _function_source("focusKeyForm"),
+        "focusKeyForm();console.log(JSON.stringify({hidden:$('keyGuide').hidden,focused:$('apiKeyInput').focused,"
         "platform:$('apiPlatform').value,fired:$('apiPlatform').fired||0}));",
     ])
     data = _run_node(js)
-    assert data["hidden"] is False
+    assert data["hidden"] is True and data["focused"] is True
     assert data["platform"] == "deepseek"
     assert data["fired"] == 1, "换平台后要触发 change，让模型列表与自动检测跟上"

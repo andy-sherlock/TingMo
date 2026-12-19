@@ -553,15 +553,17 @@ def test_resume_card_displays_result_already_recovered_by_backend(status):
     from test.test_d1b_frontend import _function_source, _run_node
     script = "\n".join([
         "const box={};const $=()=>box;const document={getElementById:()=>null};const activeJobs={};let handled=null,toast=null;",
-        "const sbtn={disabled:false};const State={videoFile:null,sourceUrl:null,localPath:null};const setScene=()=>{};",
+        "const sbtn={disabled:false};const State={videoFile:null,sourceUrl:null,localPath:null};",
+        "let scene;const setScene=v=>{scene=v};const resetMaterial=()=>setScene('first');",
         f"const fetch=async()=>({{ok:true,json:async()=>({{status:'{status}',state:{{job_id:'J',status:'{status}'}},details:{{}}}})}});",
         "const handleFoundJob=(result)=>{handled=result.state.status};const showToast=x=>{toast=x};",
         _function_source("findRunningJob"),
         _function_source("resumeInterruptedJob"),
-        "resumeInterruptedJob('J',null,{exportOnly:true}).then(ok=>console.log(JSON.stringify({ok,handled,toast})));",
+        "resumeInterruptedJob('J',null,{exportOnly:true}).then(ok=>console.log(JSON.stringify({ok,handled,toast,scene})));",
     ])
     result = _run_node(script)
-    assert result == {"ok": True, "handled": status, "toast": None}
+    assert result == {"ok": True, "handled": status, "toast": None,
+                      "scene": "first" if status == "done" else "done"}
 
 
 def test_stale_retry_card_rechecks_backend_before_requiring_account():

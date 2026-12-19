@@ -96,6 +96,7 @@ class XMLHttpRequest{
 """
     names = [
         "showVideoBox",
+        "resetMaterial",
         "fileKind",
         "selectFile",
         "startJob",
@@ -124,7 +125,7 @@ class XMLHttpRequest{
     match = re.search(r"uri\.addEventListener\('change',\(\)=>\{.*?\n\}\);", HTML, re.S)
     assert match, "缺少链接失焦事件"
     input_handlers.append(match.group(0))
-    match = re.search(r"\$\('videoChangeBtn'\)\.addEventListener\('click',\(\)=>\{.*?\n\}\);", HTML, re.S)
+    match = re.search(r"\$\('videoChangeBtn'\)\.addEventListener\('click',resetMaterial\);", HTML)
     assert match, "缺少换一个按钮事件"
     input_handlers.append(match.group(0))
     match = re.search(r"_vb\.addEventListener\('drop',[^\n]+\);", HTML)
@@ -464,7 +465,7 @@ def test_export_only_continue_after_cancel_never_checks_the_model_or_connection(
                       "scene": "processing", "top": "old", "locked": True}
 
 
-def test_finished_top_stays_visible_and_unlocks_after_last_other_task_is_cancelled():
+def test_finished_card_stays_but_input_resets_after_last_other_task_is_cancelled():
     result = run_page_functions(r"""
 (async()=>{
   addJobCard('current','仍在运行.mp4');activeJobs.current.lastState={status:'running'};
@@ -479,8 +480,8 @@ def test_finished_top_stays_visible_and_unlocks_after_last_other_task_is_cancell
     top:nodes.vbSub.videoChoice.jobId,name:nodes.vbName.textContent,doneCard:!!nodes['card-done']}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
-    assert result == {"scene": "done", "locked": False, "remaining": [],
-                      "top": "done", "name": "已完成.mp4", "doneCard": True}
+    assert result == {"scene": "first", "locked": False, "remaining": [],
+                      "top": None, "name": "", "doneCard": True}
 
 
 @pytest.mark.parametrize("status", ["error", "interrupted"])
@@ -613,7 +614,7 @@ def test_cancel_starts_before_continue_and_notification_arrives_first():
 
 @pytest.mark.parametrize("entry", ["recheck", "resume"])
 @pytest.mark.parametrize("status", ["done", "partial"])
-def test_cancel_last_task_after_continue_directly_finishes_keeps_completed_top(entry, status):
+def test_cancel_last_task_after_continue_keeps_partial_or_resets_finished_input(entry, status):
     result = run_page_functions(r"""
 (async()=>{
   addJobCard('current','当前视频.mp4');activeJobs.current.lastState={status:'running'};
@@ -631,8 +632,10 @@ def test_cancel_last_task_after_continue_directly_finishes_keeps_completed_top(e
     remaining:Object.keys(activeJobs),terminalCard:nodes['card-old'].classList.contains('job-card-'+STATUS)}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """.replace("ENTRY", json.dumps(entry)).replace("STATUS", json.dumps(status)))
-    assert result == {"scene": "done", "locked": False, "lockedWhileCurrentRunning": True,
-                      "top": "old", "name": "旧视频.mp4", "remaining": ["old"] if status == "partial" else [], "terminalCard": True}
+    partial = status == "partial"
+    assert result == {"scene": "done" if partial else "first", "locked": False, "lockedWhileCurrentRunning": True,
+                      "top": "old" if partial else None, "name": "旧视频.mp4" if partial else "",
+                      "remaining": ["old"] if partial else [], "terminalCard": True}
 
 
 def test_old_cancel_does_not_finish_a_later_start_with_the_same_task_id():
@@ -690,7 +693,7 @@ def test_idle_partial_card_keeps_original_unlocked_behavior_after_continue():
     remaining:Object.keys(activeJobs),partialCard:!!nodes['card-partial']}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
-    assert result == {"scene": "done", "locked": False, "top": "old",
+    assert result == {"scene": "first", "locked": False, "top": None,
                       "remaining": ["partial"], "partialCard": True}
 
 
@@ -729,7 +732,7 @@ def test_continued_task_finishes_before_last_cancel_response():
     remaining:Object.keys(activeJobs),doneCard:!!nodes['card-old']}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
-    assert result == {"scene": "done", "locked": False, "top": "old",
+    assert result == {"scene": "first", "locked": False, "top": None,
                       "remaining": [], "doneCard": True}
 
 
@@ -759,7 +762,7 @@ def test_slow_restoration_of_another_partial_card_does_not_add_a_stuck_lock():
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
     assert result == {"lockedWhileRestoring": True, "locked": False, "remaining": ["partial"],
-                      "partialCard": True, "top": "old"}
+                      "partialCard": True, "top": None}
 
 
 def test_terminal_task_waiting_for_details_does_not_prevent_locking_the_resumed_job():
@@ -820,7 +823,7 @@ MULTIPLE_INTERRUPTED_SCENARIO = r"""
 
 def test_cancel_with_two_interrupted_cards_then_continue_unlocks_after_completion():
     result = run_page_functions(MULTIPLE_INTERRUPTED_SCENARIO)
-    assert result == {"afterCancel": False, "afterResume": True, "afterDone": False, "scene": "done", "top": "old",
+    assert result == {"afterCancel": False, "afterResume": True, "afterDone": False, "scene": "first", "top": None,
                       "oldCard": True, "otherOldCard": True}
 
 
@@ -855,7 +858,7 @@ def test_cancel_then_restart_error_card_locks_the_running_job():
 
 
 @pytest.mark.parametrize("entry", ["recheck", "resume"])
-def test_cancel_finishes_before_direct_done_preserves_completed_view(entry):
+def test_cancel_finishes_before_direct_done_preserves_card_and_clears_input(entry):
     result = run_page_functions(r"""
 (async()=>{
   addJobCard('current','当前视频.mp4');ids=['current','old'];nodes['card-old']=restoredInterrupted('card-old');
@@ -869,7 +872,7 @@ def test_cancel_finishes_before_direct_done_preserves_completed_view(entry):
     remaining:Object.keys(activeJobs),doneCard:nodes['card-old'].classList.contains('job-card-done')}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """.replace("ENTRY", json.dumps(entry)))
-    assert result == {"scene": "done", "locked": False, "top": "old", "remaining": [], "doneCard": True}
+    assert result == {"scene": "first", "locked": False, "top": None, "remaining": [], "doneCard": True}
 
 
 @pytest.mark.parametrize("entry", ["recheck", "resume"])
@@ -1069,10 +1072,10 @@ def test_direct_terminal_after_other_task_done_keeps_later_selection(status):
   lastXHR.status=200;lastXHR.responseText=JSON.stringify({id:'new'});lastXHR.handlers.load();
   nodes['step-new']=element('step-new');nodes['step-old']=element('step-old');
   applyTaskState('new',{status:'done',revision:1,output_ready:true});
-  if(scene!=='done')throw new Error('没有走到新任务完成后的页面');
+  if(scene!=='first'||!nodes['card-new'])throw new Error('完成后应保留卡片并自动恢复投料框');
   let reply;fetch=()=>new Promise(resolve=>{reply=resolve});
   const resume=resumeInterruptedJob('old',element('resume'),{recheck:true});
-  nodes.videoChangeBtn.listeners.click();selectFile({name:'后来选的视频.mp4',size:1048576});
+  selectFile({name:'后来选的视频.mp4',size:1048576});
   const selected=nodes.vbSub.videoChoice;
   reply({ok:true,json:async()=>({state:{job_id:'old',status:STATUS,actions:{}},details:{video_filename:'旧视频.mp4',failed_count:1}})});
   await resume;
@@ -1195,7 +1198,7 @@ def test_new_gate_failure_does_not_unlock_an_older_upload_still_waiting():
 
 
 @pytest.mark.parametrize("status", ["done", "partial"])
-def test_direct_result_after_completed_cancel_shows_its_video_box(status):
+def test_direct_result_after_cancel_only_keeps_the_partial_video_box(status):
     result = run_page_functions(r"""
 (async()=>{
   reconnectJobs();await new Promise(resolve=>setImmediate(resolve));
@@ -1207,8 +1210,9 @@ def test_direct_result_after_completed_cancel_shows_its_video_box(status):
     name:nodes.vbName.textContent,card:!!nodes['card-old']}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """.replace("STATUS", json.dumps(status)))
-    assert result == {"resumed": True, "scene": "done", "locked": False,
-                      "top": "old", "name": "旧视频.mp4", "card": True}
+    partial = status == "partial"
+    assert result == {"resumed": True, "scene": "done" if partial else "first", "locked": False,
+                      "top": "old" if partial else None, "name": "旧视频.mp4" if partial else "", "card": True}
 
 
 @pytest.mark.parametrize("cancel_reply_first", [True, False])
@@ -1301,7 +1305,7 @@ def test_select_new_file_after_cancel_then_find_old_task_finished_shows_result()
     doneCard:nodes['card-old'].classList.contains('job-card-done')}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
-    assert result == {"scene": "done", "locked": False, "top": "old", "doneCard": True}
+    assert result == {"scene": "first", "locked": False, "top": None, "doneCard": True}
 
 
 @pytest.mark.parametrize("cancel_first", [True, False])
@@ -1346,9 +1350,9 @@ def test_static_recovered_card_never_keeps_new_job_locked(old_status, outcome):
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
     assert result == {
-        "scene": "first" if outcome == "cancel" else "done",
+        "scene": "first",
         "locked": False, "oldCard": True, "oldStatus": old_status,
-        "top": None if outcome == "cancel" else "new",
+        "top": None,
     }
 
 
@@ -1364,7 +1368,7 @@ console.log(JSON.stringify({ignored,card:!!nodes['card-old'],retained:!!activeJo
 
 
 @pytest.mark.parametrize("mode", ["url", "local"])
-def test_found_done_job_keeps_address_for_a_second_submission(mode):
+def test_found_done_job_resets_input_and_allows_reselecting_to_run_again(mode):
     result = run_page_functions(f"const mode={json.dumps(mode)};\n" + r"""
 (async()=>{
   const address=mode==='url'?'https://example.invalid/video':'/tmp/local-video.mp4';
@@ -1379,14 +1383,17 @@ def test_found_done_job_keeps_address_for_a_second_submission(mode):
   };
   const first=startJob();gateRelease({});await first;
   const held=mode==='url'?[State.sourceUrl,uri.value]:[State.localPath,lpi.value];
+  const afterFirst=scene;
+  if(mode==='url'){uri.value=address;uri.listeners.input();uri.listeners.change()}
+  else{lpi.value=address;lpi.listeners.input()}
   State.settings.model='large-v3';
-  const second=startJob();if(held[0])gateRelease({});await second;
-  console.log(JSON.stringify({held,sent}));
+  const second=startJob();gateRelease({});await second;
+  console.log(JSON.stringify({held,sent,afterFirst}));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
     address = "https://example.invalid/video" if mode == "url" else "/tmp/local-video.mp4"
     key = "url" if mode == "url" else "local_path"
-    assert result["held"] == [address, address]
+    assert result["held"] == [None, ""] and result["afterFirst"] == "first"
     assert [body[key] for body in result["sent"]] == [address, address]
     assert json.loads(result["sent"][1]["config"])["model"] == "large-v3"
 

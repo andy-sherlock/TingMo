@@ -4,45 +4,20 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum ProcessCheck {
-    Busy,
-    Unknown,
-}
-
-pub(crate) fn require_no_other_processes(
-    listing: &[u8],
-    panel_pid: u32,
-) -> Result<(), ProcessCheck> {
-    let listing = String::from_utf8_lossy(listing);
-    let mut seen_panel = false;
-    for row in listing.trim_start_matches('\u{feff}').lines() {
-        let mut fields = row.trim().split('"');
-        if fields.next() != Some("") {
-            continue;
-        }
-        let image = fields.next().unwrap_or_default();
-        let panel = image.eq_ignore_ascii_case("TingMo.exe");
-        if !panel
-            && !image.eq_ignore_ascii_case("video-subber-desktop.exe")
-            && !image.eq_ignore_ascii_case("tingmo-backend.exe")
-        {
-            continue;
-        }
-        if fields.next() != Some(",") {
-            return Err(ProcessCheck::Unknown);
-        }
-        let pid = fields
-            .next()
-            .and_then(|field| field.parse::<u32>().ok())
-            .ok_or(ProcessCheck::Unknown)?;
-        if panel && pid == panel_pid {
-            seen_panel = true
-        } else {
-            return Err(ProcessCheck::Busy);
-        }
+// 只对可能属于本次安装的进程打开查询句柄。维护窗口自己也叫 TingMo.exe。
+pub(crate) fn process_target(install: &Path, name: &str, pid: u32, panel: u32) -> Option<PathBuf> {
+    if pid == panel {
+        return None;
     }
-    seen_panel.then_some(()).ok_or(ProcessCheck::Unknown)
+    if name.eq_ignore_ascii_case("tingmo-backend.exe") {
+        Some(install.join("backend-dist").join("tingmo-backend.exe"))
+    } else if name.eq_ignore_ascii_case("TingMo.exe")
+        || name.eq_ignore_ascii_case("video-subber-desktop.exe")
+    {
+        Some(install.join(name))
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -125,8 +100,17 @@ pub(crate) enum Mode {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Cleanup {
+    #[serde(default)]
+    pub(crate) cancelled: bool,
     pub(crate) changed: bool,
     pub(crate) notices: Vec<Notice>,
+}
+
+pub(crate) fn full_removal_text(root: &Path) -> String {
+    format!(
+        "确定要永久删除这个文件夹和里面的所有内容吗？\n\n{}\n\n包括程序、模型、任务、设置、激活信息、未保存的文稿、成品和你自己放进去的文件。删除后无法恢复。\n\n桌面和开始菜单里的听墨快捷方式也会移除。需要保留文件，请点“取消”，先把它们移到上面这个文件夹之外。",
+        root.display()
+    )
 }
 
 fn digest(value: &str) -> bool {
@@ -316,25 +300,31 @@ mod panel_tests {
     use serde_json::json;
 
     #[test]
-    fn process_query_needs_panel_and_no_running_worker() {
-        assert_eq!(
-            require_no_other_processes(b"\"TingMo.exe\",\"17\"\r\n", 17),
-            Ok(())
-        );
-        for name in [
-            "TingMo.exe",
-            "video-subber-desktop.exe",
-            "tingmo-backend.exe",
-        ] {
-            let rows = format!("\"TingMo.exe\",\"17\"\r\n\"{name}\",\"18\"\r\n");
-            assert_eq!(
-                require_no_other_processes(rows.as_bytes(), 17),
-                Err(ProcessCheck::Busy)
-            );
+    fn confirmation_shows_the_whole_installation_path_and_irreversible_scope() {
+        let path = format!(r"G:\{}\TingMo", "长目录".repeat(60));
+        let text = full_removal_text(Path::new(&path));
+        assert!(text.contains(&path));
+        for warning in ["无法恢复", "未保存", "自己放进去的文件", "取消"] {
+            assert!(text.contains(warning));
         }
+    }
+
+    #[test]
+    fn native_process_query_only_checks_the_current_installation_and_skips_panel() {
+        let install = Path::new("TingMo/App");
+        assert_eq!(process_target(install, "TingMo.exe", 17, 17), None);
+        assert_eq!(process_target(install, "other.exe", 18, 17), None);
         assert_eq!(
-            require_no_other_processes(b"query failed", 17),
-            Err(ProcessCheck::Unknown)
+            process_target(install, "TingMo.exe", 18, 17),
+            Some(install.join("TingMo.exe"))
+        );
+        assert_eq!(
+            process_target(install, "video-subber-desktop.exe", 19, 17),
+            Some(install.join("video-subber-desktop.exe"))
+        );
+        assert_eq!(
+            process_target(install, "TINGMO-BACKEND.EXE", 20, 17),
+            Some(install.join("backend-dist").join("tingmo-backend.exe"))
         );
     }
 

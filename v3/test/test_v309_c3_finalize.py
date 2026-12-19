@@ -437,16 +437,15 @@ class TestB6TranslationSplit(unittest.TestCase):
             self.html)
 
     def test_smart_section_title(self):
-        """分区标题层级拉开（trans-section-title，不再 12px 同色灰 card-label）。
-        D-6 P503：免费翻译区已删，只剩智能翻译区。"""
+        """智能翻译只显示手风琴的标题，展开后直接显示表单。"""
         self.assertIn('id="smartTransSection"', self.html)
         self.assertNotIn('id="freeTransSection"', self.html)
-        self.assertIn('trans-section-title', self.html)
-        self.assertIn('>智能翻译<', self.html)
+        self.assertEqual(self.html.count('>智能翻译<'), 1)
+        self.assertNotIn('trans-section-title', self.html)
 
-    def test_smart_subtitle_plain_language(self):
-        self.assertIn('用 Claude、GPT 等平台翻译字幕，需要你自己的 API Key。',
-                      self.html)
+    def test_smart_help_lives_beside_key_input(self):
+        self.assertNotIn('trans-section-sub', self.html)
+        self.assertIn('aria-label="如何获取 API Key"', self.html)
 
     def test_translation_mode_switch_is_removed(self):
         self.assertNotIn('ctxToggle', self.html)
@@ -822,7 +821,7 @@ console.log(JSON.stringify({threw,opened,closed}));
         body = self._fn_body("renderCardDone")
         self.assertNotIn("finishMilestones(jid)", body)
         self.assertIn("hideMilestones(jid)", body)
-        self.assertIn("已完成，成品已保存到目标文件夹", body)
+        self.assertIn("已保存到目标文件夹", body)
         self.assertIn("can_show_output_folder", body)
         self.assertIn("job-card-result", self.html)
 
@@ -976,7 +975,9 @@ class TestC3VisualQABatch(unittest.TestCase):
 
     def test_platform_change_clears_stale_custom_model(self):
         # A（P344）：切平台时清掉旧模型选项，避免旧 __custom__ 残留误显自定义模型框。
-        self.assertIn("每次切平台清掉旧模型选项", self.html)
+        change = self.html.split("function onPlatformChange(){", 1)[1].split("function onModelChange()", 1)[0]
+        self.assertIn("modelSel.innerHTML=''", change)
+        self.assertIn("setApiCustomModelVisible(false)", change)
 
 
 class TestC3Fix2ApiModelName(unittest.TestCase):

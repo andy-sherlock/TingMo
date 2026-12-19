@@ -137,8 +137,13 @@ button.update-pill:hover{background:#0066ce}
 .env-banner .btn-plain{border:1px solid var(--border);background:var(--card);color:var(--text);border-radius:var(--r-sm);padding:6px 14px;font-size:12px;cursor:pointer}
 .env-location{font-size:12px;color:var(--sub);margin-top:6px;overflow-wrap:anywhere}
 .env-location a{color:var(--blue);white-space:nowrap}
+.env-location.space-low{color:var(--warning-ink);font-weight:600}
 .env-banner .progress-bar{height:5px;background:var(--surface);border-radius:3px;overflow:hidden;margin-top:8px}
 .env-banner .progress-fill{height:100%;width:0;background:var(--blue);border-radius:3px;transition:width .3s}
+.env-banner .progress-fill.extracting{position:relative;overflow:hidden;transition:width .85s ease-in-out}
+.env-banner .progress-fill.extracting::after{content:"";position:absolute;inset:0;background:linear-gradient(110deg,transparent 25%,rgba(255,255,255,.48),transparent 75%);animation:extract-shine 1.6s linear infinite}
+@keyframes extract-shine{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+@media(prefers-reduced-motion:reduce){.env-banner .progress-fill.extracting::after{animation:none;display:none}}
 .env-banner .progress-fill.indeterminate{width:35%;animation:env-progress-slide 1.4s ease-in-out infinite}
 @keyframes env-progress-slide{from{transform:translateX(-100%)}to{transform:translateX(290%)}}
 .comp-row{display:flex;align-items:flex-start;gap:8px;padding:7px 0;font-size:12px;color:var(--sub);border-bottom:1px solid rgba(199,199,204,.35)}
@@ -187,7 +192,7 @@ button.update-pill:hover{background:#0066ce}
 .milestone.done:not(:last-child)::after,.milestone.passed:not(:last-child)::after{background:var(--green)}
 .milestone-dot{outline:3px solid var(--card)}
 .job-card-connection,.job-key-hint{margin-top:8px;font-size:12px;color:var(--drawer-sub)}
-.job-output-path,.env-location{overflow-wrap:anywhere;white-space:pre-line}
+.env-location{overflow-wrap:anywhere;white-space:pre-line}
 .job-error-action{margin-left:8px;border:1px solid var(--blue);background:var(--card);color:var(--blue);border-radius:var(--r-sm);padding:2px 10px;font-size:11px;cursor:pointer}
 .job-card-error.job-retry-status{color:var(--sub);background:var(--surface);border-color:var(--border)}
 
@@ -197,7 +202,7 @@ button.update-pill:hover{background:#0066ce}
 .env-dot{width:7px;height:7px;border-radius:50%;flex:0 0 7px;box-shadow:none}
 .env-dot.ok{background:var(--green)}.env-dot.warn{background:var(--yellow)}.env-dot.err{background:var(--red)}
 .env-dot.checking{background:var(--check);box-shadow:none;animation:pulseDot 1.1s ease-in-out infinite}
-@keyframes pulseDot{0%,100%{opacity:.66}50%{opacity:1}}
+@keyframes pulseDot{0%,100%{opacity:.25}50%{opacity:1}}
 @media(prefers-reduced-motion:reduce){.env-dot.checking{animation:none}}
 .env-guide-btn{font-size:11px;background:none;border:none;color:var(--blue);cursor:pointer;padding:0}
 .env-guide{display:none;position:absolute;top:100%;left:0;margin-top:4px;background:var(--card);border:1px solid var(--border);border-radius:var(--r-sm);padding:10px 14px;font-size:11px;line-height:1.7;z-index:10;min-width:260px;box-shadow:0 4px 12px rgba(0,0,0,.1)}
@@ -274,34 +279,36 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 
 /* ── 字幕标记说明 ── */
 .info-note{font-size:11px;color:var(--sub);margin-top:10px;line-height:1.6}
-	/* B6 翻译分区标题：层级拉开，不再用 12px 同色灰 card-label */
-	.trans-section-title{font-size:15px;font-weight:700;color:var(--text);margin-bottom:2px}
-	.trans-section-sub{font-size:12px;color:var(--sub);line-height:1.6;margin-bottom:10px}
-	.smart-trans-config{display:block;margin-top:10px;padding-top:10px;border-top:1px solid rgba(199,199,204,.45)}
-
-/* ── API Keys ── */
-.api-tip{font-size:12px;color:var(--sub);margin-bottom:10px}
-.api-row{display:flex;flex-direction:column;gap:8px;margin-bottom:8px}
-.api-line{display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start}
+/* ── 智能翻译 ── */
+.smart-trans-config{display:block}
+.api-row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+.api-line{display:flex;width:100%;gap:6px;flex-wrap:wrap;align-items:flex-start}
+.api-extra{display:contents}
 .api-row select,.api-row input{font-size:12px;padding:6px 10px}
 .api-row input{flex:1;min-width:80px}
 .api-row .api-name-input{max-width:100px}
 .api-field{display:flex;flex-direction:column;gap:3px;flex:1;min-width:120px}
 .api-field-label{font-size:11px;color:var(--sub);line-height:1.2}
-.api-field-help{font-size:11px;color:var(--sub);line-height:1.35}
-.key-guide{margin-top:10px;padding:10px 12px;border-radius:var(--r-sm);background:var(--surface);font-size:12px;line-height:1.6}
-.key-guide-title{font-weight:600}
-.key-guide-sub{color:var(--sub)}
-.key-guide-steps{margin:6px 0 0;padding-left:18px}
-.key-guide-steps code{user-select:all;word-break:break-all}
-.key-guide-copy{margin-left:4px;font-size:11px}
+.api-key-heading{display:flex;align-items:center;gap:5px}
+.key-help{position:relative;display:inline-flex}
+#keyHelpBtn{width:18px;height:18px;border:1px solid var(--border);border-radius:50%;color:var(--drawer-sub);background:var(--card);cursor:pointer;font-size:12px;line-height:1}
+#keyHelpBtn:hover,#keyHelpBtn[aria-expanded=true]{color:var(--blue);border-color:currentColor}
+.key-guide{position:absolute;z-index:2;bottom:100%;left:-48px;width:min(304px,calc(92vw - 76px));padding:10px 12px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--card);box-shadow:0 6px 22px #0002;font-size:12px;line-height:1.6}
+.key-guide-steps{padding-left:18px}
+.key-guide-sub{color:var(--sub);font-size:11px;margin-top:4px}
+.key-guide a{color:var(--blue)}
+.key-guide-copy{margin-left:6px;font-size:11px}
+#apiAddBtn{min-width:82px;height:36px}
+#apiKeyList:not(:empty){border-top:1px solid var(--border);margin-top:10px;padding-top:6px}
+#keyGate:has(#keyGateMk:empty):has(#keyGateLab:empty),#keyGateWhy:empty{display:none}
 .api-row .api-field input,.api-row .api-field select{width:100%;flex:none;min-width:0}
+.api-row .api-field select{padding-right:26px;text-overflow:ellipsis}
 .api-key-field{min-width:220px}
 .api-custom-model-field{display:none}
 .api-custom-model-field.visible{display:flex}
 .api-model-name-field{flex:1}
 .api-endpoint-field{flex:1.5;min-width:180px}
-.api-name-field{flex:0 0 100px;min-width:100px}
+.api-name-field{flex:1;min-width:100px}
 .api-row .api-name-field input{max-width:none}
 .api-action-field{align-self:flex-end;min-height:36px}
 .style-field{display:flex;flex-direction:column;gap:3px;flex:1;min-width:84px;font-size:11px;color:var(--sub)}
@@ -420,29 +427,53 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 .locked-dz{pointer-events:none;opacity:.45}
 
 /* ── Job Cards ── */
-#jobCards{display:flex;flex-direction:column;gap:8px;margin-top:16px}
-.job-card-body{background:var(--card);border-radius:var(--r-md);padding:14px 18px}
-.job-card-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
-.job-card-name{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.job-card-status-row{display:grid;grid-template-columns:1fr auto;align-items:center;gap:10px;margin-top:6px}
-.job-card-step{font-size:11px;color:var(--sub)}
-.job-card-stop{border:1px solid var(--border);background:var(--card);color:var(--red);border-radius:var(--r-sm);padding:4px 10px;font-size:11px;cursor:pointer}
+#jobCards{display:flex;flex-direction:column;gap:10px;margin-top:16px}
+/* 同一组内维持投料顺序。运行卡在等待卡前，结束的卡依次留在下方。 */
+.job-card{width:100%;min-width:0;height:164px;order:-1}
+.job-card.job-card-running{order:-2}
+.job-card:is(.job-card-done,.job-card-partial,.job-card-error-terminal,.job-card-interrupted){order:0}
+.job-card-body{height:100%;display:flex;flex-direction:column;background:var(--card);border-radius:var(--r-md);padding:12px 18px}
+.job-card-header{display:flex;align-items:center;gap:10px;min-height:28px}
+.job-card-name{flex:1;min-width:0;font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.job-card-status-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px;margin-top:5px}
+.job-card-step{font-size:12px;line-height:18px;color:var(--drawer-sub);overflow-wrap:anywhere}
+.job-card-stop{flex:none;border:1px solid var(--border);background:var(--card);color:var(--red);border-radius:var(--r-sm);padding:4px 10px;font-size:11px;cursor:pointer}
 .job-card-stop:hover{border-color:var(--red);background:rgba(255,59,48,.06)}
-.job-card-result{display:none;gap:8px;margin-top:8px}
-.job-card-result.show{display:flex;align-items:center;flex-wrap:wrap}
-.job-card-result a{font-size:11px;color:var(--blue);text-decoration:none;padding:4px 10px;border:1px solid var(--border);border-radius:var(--r-sm)}
-.job-card-result a:hover{border-color:var(--blue)}
-.job-card-error{display:none;font-size:11px;color:var(--red);margin-top:4px}
+.job-card:not(.job-card-error-terminal,.job-card-partial,.job-card-interrupted) .milestones{margin-block:auto}
+.job-card-details{min-height:0;overflow:auto;overflow-wrap:anywhere}
+/* 失败时把状态和操作放在标题行，给下方的原因、恢复按钮留出空间。 */
+.job-card:is(.job-card-error-terminal,.job-card-interrupted,.job-card-partial) .job-card-body{
+  display:grid;grid-template-columns:minmax(0,1fr) auto auto;grid-template-rows:28px auto minmax(0,1fr);column-gap:12px
+}
+.job-card:is(.job-card-error-terminal,.job-card-interrupted,.job-card-partial) .job-card-header{display:contents}
+.job-card:is(.job-card-error-terminal,.job-card-interrupted,.job-card-partial) .job-card-name{grid-area:1/1;align-self:center}
+.job-card:is(.job-card-error-terminal,.job-card-interrupted,.job-card-partial) .job-card-status-row{grid-area:1/2;margin:0}
+.job-card:is(.job-card-error-terminal,.job-card-interrupted,.job-card-partial) .job-card-stop{grid-area:1/3;align-self:center}
+.job-card:is(.job-card-error-terminal,.job-card-interrupted,.job-card-partial) .milestones{grid-area:2/1/3/-1}
+.job-card:is(.job-card-error-terminal,.job-card-interrupted,.job-card-partial) .job-card-details{grid-area:3/1/4/-1}
+.job-card-result{display:none}
+.job-card-result.show{display:flex}
+.job-card-result button{margin:0;padding:6px 12px;font:inherit;font-size:12px;white-space:nowrap;background:var(--drawer-open);border-color:transparent}
+.job-card-result button:hover{border-color:var(--blue)}
+.job-card-error{display:none;font-size:12px;line-height:1.5;color:var(--red);margin-top:3px}
 .job-card-error.show{display:block}
+.job-card-error .job-error-action{margin:3px 8px 0 0}
 .job-card-quality{display:none;font-size:11px;color:var(--warning-ink);background:rgba(255,149,0,.10);border:1px solid rgba(255,149,0,.26);border-radius:var(--r-sm);padding:6px 8px;margin-top:6px}
 .job-card-quality.show{display:block}
 .job-card-done .milestones,.job-card-done .job-key-hint,.job-card-done .job-card-connection{display:none}
-.job-card-done .job-card-stop{display:none}
-.job-card-done:is(.job-card-restored,.job-card-name-warning) .job-card-stop{display:block}
-.job-card:is(.job-card-done,.job-card-partial) .job-card-stop{color:var(--drawer-sub)}
+.job-card-check{display:none;flex:none;width:22px;height:22px;border-radius:50%;background:rgba(52,199,89,.14);color:#218443}
+.job-card-check::before{content:"";width:7px;height:12px;border:solid currentColor;border-width:0 2px 2px 0;transform:translateY(-1px) rotate(45deg)}
+.job-card-done.job-card-delivered .job-card-check{display:grid;place-items:center}
+@media(prefers-color-scheme:dark){.job-card-check{color:var(--green)}}
+.job-card-done .job-card-status-row{order:1;margin-top:auto;padding-top:6px}
+.job-card-done .job-card-stop{display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--drawer-sub);font-size:20px;line-height:1;cursor:pointer}
+.job-card-done .job-card-stop:hover,.job-card-done .job-card-stop:focus-visible{background:var(--surface);color:var(--text)}
+.job-card-partial .job-card-stop{color:var(--drawer-sub)}
 
 /* 矮窗口选片后，给开始按钮留出底部空间。 */
 @media (max-height: 640px){
+  .settings-drawer:has([data-acc="smart-translate"].open) .settings-drawer-head p{display:none}
+  .settings-drawer:has([data-acc="smart-translate"].open) .acc-head{min-height:52px;padding-block:6px}
   .app.scene-selected{padding-block:16px 28px}
   .scene-selected .app-header{margin-bottom:12px}
   .scene-selected .env-status-line{margin-bottom:10px}
@@ -481,11 +512,13 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 #homeMenu button[role=menuitemradio]::before{content:"";width:15px;flex:none}
 #homeMenu button[aria-checked=true]::before{width:5px;height:10px;margin:0 5px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg)}
 #homeMenu button:disabled{opacity:.45;cursor:not-allowed}
-#langMore{border-top:1px solid var(--border)!important;flex:none}
-#langQuery{display:flex;align-items:center;gap:3px;margin-bottom:4px}
-#homeMenu #langBack{width:28px;justify-content:center}
+#homeOptions [role=separator]{height:1px;margin:5px 8px;background:var(--border)}
+#langQuery{flex:none;margin-bottom:4px}
 #langSearch{width:100%;min-width:0}
 #savePathDisplay{overflow-wrap:anywhere}
+.save-path-actions{display:flex;align-items:center;gap:12px;margin-left:auto}
+.save-path-actions button{font-size:12px;line-height:18px;padding:3px 0;white-space:nowrap}
+.save-path-actions button:disabled{opacity:.55;cursor:default;text-decoration:none}
 .scene-locked #settingsDrawer .api-key-del{display:none}
 @media(max-width:620px){#outputBtn{width:42px}}
 </style>
@@ -596,14 +629,14 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
   </div>
   <p class="mode-hint" id="modeHint">标准：默认推荐，速度和质量平衡。精确：更慢，字幕准确率更高。</p>
   <div class="main-model-summary" id="mainModelSummary">识别模型：日常推荐 <button type="button" onclick="openSettingsDrawer('model')">更改</button></div>
-  <div id="keyHint" hidden><span id="keyHintText"></span> <button type="button" class="home-link" onclick="openSettingsDrawer('api');openKeyGuide()">填写翻译密钥</button></div>
+  <div id="keyHint" hidden><span id="keyHintText"></span> <button type="button" class="home-link" onclick="openSettingsDrawer('api');focusKeyForm()">填写翻译密钥</button></div>
   <div class="start-split"><button class="btn-primary" id="startBtn" data-startup-blocked aria-disabled="true">开始生成视频（字幕固定）</button><button type="button" id="outputBtn" aria-label="选择输出方式" aria-haspopup="menu" aria-controls="homeMenu" aria-expanded="false"><i class="choice-arrow"></i></button></div>
   <div class="gate-panel" id="gatePanel" aria-live="polite"></div>
 </div>
 
 <div id="homeMenu" hidden>
-  <div id="langQuery" hidden><button id="langBack" type="button" aria-label="返回常用语言">‹</button><input type="text" id="langSearch" aria-label="搜索全部语言" placeholder="搜索全部语言" autocomplete="off"></div>
-  <div id="homeOptions" role="menu"></div><button id="langMore" type="button" hidden>更多语言 ›</button>
+  <div id="langQuery" hidden><input type="text" id="langSearch" aria-label="搜索全部语言" aria-controls="homeOptions" placeholder="中文、英文、拼音或代码" autocomplete="off"></div>
+  <div id="homeOptions" role="menu"></div>
 </div>
 
 <!-- ═══════════════ Region 2a: Subtitle Settings ═══════════════ -->
@@ -620,8 +653,10 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
   <div class="row" style="font-size:12px;color:var(--sub);margin-top:4px">
     <span style="min-width:80px">成品保存位置</span>
     <span id="savePathDisplay">成品</span>
-    <button id="savePathBtn" style="font-size:11px;background:none;border:none;color:var(--blue);cursor:pointer;padding:0">更改位置</button>
-    <button id="savePathDefault" class="home-link" type="button">恢复默认</button>
+    <div class="save-path-actions">
+      <button id="savePathBtn" class="home-link" type="button">更改位置</button>
+      <button id="savePathDefault" class="home-link" type="button">恢复默认</button>
+    </div>
   </div>
 </div>
 
@@ -654,35 +689,8 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
 
 <!-- ═══════════════ Region 4: Translation ═══════════════ -->
 <div class="card settings-panel" id="smartTransSection">
-  <div class="trans-section-title">智能翻译</div>
-  <div class="trans-section-sub">用 Claude、GPT 等平台翻译字幕，需要你自己的 API Key。</div>
   <div class="smart-trans-config" id="smartTransConfigBody">
-    <div class="key-guide" id="keyGuide" hidden>
-      <div class="key-guide-title">还没有 API Key？可以到 DeepSeek 创建</div>
-      <div class="key-guide-sub">听墨免费，翻译费用由平台按实际用量收取。</div>
-      <ol class="key-guide-steps">
-        <li data-step="1">打开 DeepSeek 开放平台并登录：<code id="keyGuideUrl">https://platform.deepseek.com/api_keys</code> <button type="button" class="key-guide-copy" onclick="copyKeyGuideUrl(this)">复制网址</button></li>
-        <li data-step="2">点平台上的「创建 API Key」，复制生成的 API Key</li>
-        <li data-step="3">粘贴到下方的 API Key 输入框，平台选 DeepSeek，听墨会检查能否使用</li>
-      </ol>
-    </div><!-- /keyGuide -->
-    <div class="api-tip" id="apiTip">暂未添加 API Key</div>
     <div class="api-row" id="apiRow">
-      <div class="api-line">
-        <div class="api-field api-key-field">
-          <label class="api-field-label" for="apiKeyInput">API Key</label>
-          <div class="api-key-wrap">
-            <input type="password" id="apiKeyInput" placeholder="粘贴 API Key">
-            <button type="button" id="apiKeyEye" class="key-eye" onclick="toggleKeyVisibility()" title="显示/隐藏">
-              <svg id="eyeOffIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-              <svg id="eyeOnIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="display:none"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-            </button>
-          </div>
-          <div class="key-gate" id="keyGate"><span class="d1-mk" id="keyGateMk"></span><span id="keyGateLab"></span></div>
-          <div class="key-gate-why" id="keyGateWhy"></div>
-          <div class="api-field-help">粘贴 API Key 后，选择平台和模型，再点「添加」。<br>使用前请确认平台账户余额充足。</div>
-        </div>
-      </div>
       <div class="api-line">
         <div class="api-field api-platform-field">
           <label class="api-field-label" for="apiPlatform">平台</label>
@@ -692,20 +700,49 @@ select:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 
           <label class="api-field-label" for="apiModel">模型</label>
           <select id="apiModel"></select>
         </div>
-      </div>
-      <div class="api-line">
-        <div class="api-field api-custom-model-field" id="apiCustomModelField">
-          <label class="api-field-label" for="apiCustomModel">自定义模型</label>
-          <input type="text" id="apiCustomModel" class="api-custom-model" placeholder="输入模型名…">
-        </div>
         <div class="api-field api-model-name-field" id="apiModelNameField" style="display:none;flex:1">
           <label class="api-field-label" for="apiModelName">模型名</label>
           <input type="text" id="apiModelName" placeholder="模型名（如 moonshot-v1-8k）" style="display:none">
+        </div>
+      </div>
+      <div class="api-line api-extra">
+        <div class="api-field api-custom-model-field" id="apiCustomModelField">
+          <label class="api-field-label" for="apiCustomModel">自定义模型</label>
+          <input type="text" id="apiCustomModel" class="api-custom-model" placeholder="输入模型名…">
         </div>
         <div class="api-field api-endpoint-field" id="apiEndpointField" style="display:none;flex:1.5">
           <label class="api-field-label" for="apiEndpoint">平台地址</label>
           <input type="text" id="apiEndpoint" placeholder="平台地址（如 https://apihub.agnes-ai.com/v1）" style="display:none">
         </div>
+      </div>
+      <div class="api-line">
+        <div class="api-field api-key-field">
+          <div class="api-key-heading">
+            <label class="api-field-label" for="apiKeyInput">API Key</label>
+            <div class="key-help" id="keyHelp">
+              <button type="button" id="keyHelpBtn" aria-label="如何获取 API Key" aria-controls="keyGuide" aria-expanded="false">?</button>
+              <div class="key-guide" id="keyGuide" role="region" aria-label="获取 API Key 的步骤" hidden>
+                <ol class="key-guide-steps">
+                  <li data-step="1">以 DeepSeek 为例，登录<a id="keyGuideUrl" href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">开放平台</a><button type="button" class="home-link key-guide-copy" onclick="copyKeyGuideUrl(this)">复制网址</button></li>
+                  <li data-step="2">点击「创建 API Key」并复制密钥。</li>
+                  <li data-step="3">选择对应平台，粘贴密钥后点「添加」。</li>
+                </ol>
+                <div class="key-guide-sub">听墨免费，翻译费用由平台按实际用量收取。使用前请确认平台账户余额充足。</div>
+              </div><!-- /keyGuide -->
+            </div>
+          </div>
+          <div class="api-key-wrap">
+            <input type="password" id="apiKeyInput" placeholder="粘贴 API Key">
+            <button type="button" id="apiKeyEye" class="key-eye" onclick="toggleKeyVisibility()" title="显示/隐藏">
+              <svg id="eyeOffIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+              <svg id="eyeOnIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="display:none"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+          <div class="key-gate" id="keyGate"><span class="d1-mk" id="keyGateMk"></span><span id="keyGateLab"></span></div>
+          <div class="key-gate-why" id="keyGateWhy"></div>
+        </div>
+      </div>
+      <div class="api-line">
         <div class="api-field api-name-field">
           <label class="api-field-label" for="apiName">名称</label>
           <input type="text" class="api-name-input" id="apiName" placeholder="选填">
@@ -973,11 +1010,14 @@ function renderEnvBanner(d,p,action){
     repair?{label:'修复',run:()=>repairFlow()}:action==='prepare'?{label:'一键准备',run:()=>startPrepareNow()}:null;
   if(!primary&&!_prepareFailure&&p.can_accept_current_state!==true){b.classList.remove('show');return}
   const ffmpegMissing=d.ffmpeg?.installed===false;
+  const failed=!!_prepareFailure||p.phase==='failed'||p.phase==='error'||ffmpegMissing||p.repair?.error||
+    (!p.using_cpu&&['probe_failed','load_failed','incompatible'].includes(cuda.status))||
+    issues.length>0||p.failures?.length>0||Object.values(p.lamps||{}).some(lamp=>lamp.state==='failed');
   b.className='env-banner show warn';
   b.innerHTML='<div class="env-banner-row"><div class="env-banner-text grow"><strong id="envBannerTitle"></strong>'+
     '<div class="env-location" id="prepareReason"></div><div class="env-location" id="prepareSavePath"></div>'+
     '<a href="#" class="home-link" id="prepareDataLocation" hidden>更改模型和任务文件的位置</a>'+
-    (cuda.available?'<div class="env-location"><a href="#" id="envBannerLogs">打开日志文件夹</a></div>':'')+'</div>'+
+    (failed?'<div class="env-location"><a href="#" id="envBannerLogs">打开日志文件夹</a></div>':'')+'</div>'+
     '<button type="button" class="btn-small" id="envBannerAction"></button>'+
     (p.can_accept_current_state===true?'<button class="btn-plain" id="acceptPrepareState">接受现状</button>':'')+'</div>';
   const lamp=p.lamp_name||p.lamps?.[p.lamp_id]?.name;
@@ -1015,7 +1055,7 @@ function renderEnvBanner(d,p,action){
     await fetchModelStatus();
   };
   updatePrepareSavePath();
-  if(cuda.available)$('envBannerLogs').onclick=async e=>{
+  if(failed)$('envBannerLogs').onclick=async e=>{
     e.preventDefault();
     try{
       const response=await fetch('/api/logs/open',{method:'POST',headers:{'X-Video-Subber-Action':'open-logs'}});
@@ -1034,13 +1074,12 @@ function updateBackendLists(data){
     sel.appendChild(o);
   });
   onPlatformChange();
-  $('apiTip').textContent=`添加 API Key 即可使用对应的平台。可用平台包括 ${data.llm.map(b=>b.name).join(' / ')}。`;
   $('apiRow').style.display='flex';
 }
 
 // ============ 两幕式场景管理 ============
 // scene-first: 只有拖拽区+链接框+开始按钮；scene-selected: 视频框+模式+模型摘要+开始；
-// scene-processing: 锁定时只显示任务卡；scene-done: 视频框(换一个可见)+完成卡。
+// scene-processing: 锁定时只显示任务卡；scene-done: 保留需要处理的失败、中断或部分交付信息。
 function setScene(name){
   const app=document.querySelector('.app');
   ['scene-first','scene-selected','scene-processing','scene-done'].forEach(c=>app.classList.remove(c));
@@ -1169,12 +1208,15 @@ function normalizeJobOutputMode(config){
   if(c.outputMode!==undefined&&c.outputMode!==null)return c.outputMode;
   return (c.burn===undefined||Boolean(c.burn))?'burn':'srt';
 }
-// 第二幕：换一个 → 回第一幕；拖新视频到视频框直接替换
-$('videoChangeBtn').addEventListener('click',()=>{
+// 「换一个」和任务完成共用同一份清理逻辑，保留手选语言和输出偏好。
+function resetMaterial(){
   State.videoFile=null;State.desktopSourcePath=null;State.sourceUrl=null;State.localPath=null;State.doneJobConfig=null;
-  uri.value='';lpi.value='';df.style.display='none';showVideoBox('','');
+  State.autoSource=false;linkSelectionPending=false;
+  const input=$('fileInput');if(input)input.value='';
+  uri.value='';lpi.value='';df.style.display='none';df.textContent='';showVideoBox('','');
   setScene('first');refreshStartBtn();
-});
+}
+$('videoChangeBtn').addEventListener('click',resetMaterial);
 const _vb=$('videoBox');
 _vb.addEventListener('dragover',e=>{e.preventDefault()});
 _vb.addEventListener('drop',e=>{e.preventDefault();const f=e.dataTransfer?.files?.[0];if(f&&!settingsLocked)selectFile(f,null,'drop')});
@@ -1226,6 +1268,38 @@ const OUTPUT_CHOICES={
 const commonLanguages=['en','zh','ja','ru','ko'];
 const languageNames={en:'英语',zh:'中文',ja:'日语',ru:'俄语',ko:'韩语',yue:'粤语',jw:'爪哇语'};
 const regionNames=new Intl.DisplayNames(['zh-CN'],{type:'language'});
+const englishNames=new Intl.DisplayNames(['en'],{type:'language'});
+// 仅作搜索别名。可选范围仍由 /api/source-languages 决定，音节同时用于生成全拼和首字母。
+const languagePinyin={
+  en:'ying yu',zh:'zhong wen',ja:'ri yu',ru:'e yu',ko:'han yu',fr:'fa yu',de:'de yu',
+  es:'xi ban ya yu',it:'yi da li yu',pt:'pu tao ya yu',yue:'yue yu',ar:'a la bo yu',
+  id:'yin du ni xi ya yu',th:'tai yu',vi:'yue nan yu',tr:'tu er qi yu',hi:'yin di yu',
+  ms:'ma lai yu',nl:'he lan yu',sv:'rui dian yu',da:'dan mai yu',fi:'fen lan yu',
+  pl:'bo lan yu',cs:'jie ke yu',tl:'fei lv bin yu',fa:'bo si yu',el:'xi la yu',
+  ro:'luo ma ni ya yu',hu:'xiong ya li yu',mk:'ma qi dun yu',af:'nan fei he lan yu',
+  am:'a mu ha la yu',as:'a sa mu yu',az:'a sai bai jiang yu',ba:'ba shi ji er yu',
+  be:'bai e luo si yu',bg:'bao jia li ya yu',bn:'meng jia la yu',bo:'zang yu',
+  br:'bu lie ta ni yu',bs:'bo si ni ya yu',ca:'jia tai luo ni ya yu',cy:'wei er shi yu',
+  et:'ai sha ni ya yu',eu:'ba si ke yu',fo:'fa luo yu',gl:'jia li xi ya yu',
+  gu:'gu ji la te yu',ha:'hao sa yu',haw:'xia wei yi yu',he:'xi bo lai yu',hr:'ke luo di ya yu',
+  ht:'hai di ke li ao er yu',hy:'ya mei ni ya yu',is:'bing dao yu',jw:'zhua wa yu',
+  ka:'ge lu ji ya yu',kk:'ha sa ke yu',km:'gao mian yu',kn:'ka na da yu',la:'la ding yu',
+  lb:'lu sen bao yu',ln:'lin jia la yu',lo:'lao wo yu',lt:'li tao wan yu',lv:'la tuo wei ya yu',
+  mg:'ma la jia si yu',mi:'mao li yu',ml:'ma la ya la mu yu',mn:'meng gu yu',mr:'ma la di yu',
+  mt:'ma er ta yu',my:'mian dian yu',ne:'ni bo er yu',nn:'nuo wei ni nuo si ke yu',
+  no:'nuo wei yu',oc:'ao ke yu',pa:'pang zhe pu yu',ps:'pu shi tu yu',sa:'fan yu',
+  sd:'xin de yu',si:'seng jia luo yu',sk:'si luo fa ke yu',sl:'si luo wen ni ya yu',
+  sn:'shao na yu',so:'suo ma li yu',sq:'a er ba ni ya yu',sr:'sai er wei ya yu',
+  su:'xun ta yu',sw:'si wa xi li yu',ta:'tai mi er yu',te:'tai lu gu yu',tg:'ta ji ke yu',
+  tk:'tu ku man yu',tt:'da da yu',uk:'wu ke lan yu',ur:'wu er du yu',uz:'wu zi bie ke yu',
+  yi:'yi di xu yu',yo:'yue lu ba yu'
+};
+function matchesLanguage(code,name,query){
+  const syllables=(languagePinyin[code]||'').split(' ');
+  const english=englishNames.of(code).toLowerCase().normalize('NFD').replace(/\p{M}|\s/gu,'');
+  return name.includes(query)||code.startsWith(query)||english.startsWith(query)||
+    syllables.join('').startsWith(query)||syllables.map(s=>s[0]).join('').startsWith(query);
+}
 let allSourceLanguages=[], languageRequest=null, menuKind='';
 function languageName(code){
   if(Object.hasOwn(languageNames,code))return languageNames[code];
@@ -1284,20 +1358,23 @@ function positionHomeMenu(){
   const anchor=$(output?'outputBtn':'langBtn').getBoundingClientRect();
   const below=innerHeight-anchor.bottom-12,above=anchor.top-12;
   const down=below>=Math.min(menu.scrollHeight,224)||below>=above;
-  menu.style.width=Math.min(innerWidth-20,output?260:menuKind==='all'?222:155)+'px';
-  menu.style.maxHeight=Math.max(65,Math.min(menuKind==='all'?298:224,down?below:above))+'px';
+  menu.style.width=Math.min(innerWidth-20,output?260:230)+'px';
+  menu.style.maxHeight=Math.max(65,Math.min(output?224:340,down?below:above))+'px';
   menu.style.left=Math.max(8,Math.min(output?anchor.right-menu.offsetWidth:anchor.left,innerWidth-menu.offsetWidth-8))+'px';
   menu.style.top=Math.max(5,down?anchor.bottom+5:anchor.top-menu.offsetHeight-5)+'px';
 }
 function renderHomeOptions(){
-  const output=menuKind==='output',all=menuKind==='all',list=$('homeOptions');
+  const output=menuKind==='output',list=$('homeOptions');
   list.replaceChildren();
-  list.setAttribute('aria-label',output?'输出方式':all?'全部语言':'常用语言');
-  const query=$('langSearch').value.trim().toLowerCase();
-  const options=output?Object.keys(OUTPUT_CHOICES):all?allSourceLanguages:commonLanguages;
+  list.setAttribute('aria-label',output?'输出方式':'全部语言');
+  const query=$('langSearch').value.toLowerCase().replace(/ü/g,'v').normalize('NFD').replace(/\p{M}|\s/gu,'');
+  const options=output?Object.keys(OUTPUT_CHOICES):new Set([...commonLanguages,...allSourceLanguages]);
   for(const value of options){
     const name=output?OUTPUT_CHOICES[value][0]:languageName(value);
-    if(all&&query&&!name.includes(query)&&!value.includes(query))continue;
+    if(!output&&query&&!matchesLanguage(value,name,query))continue;
+    if(!output&&!query&&list.childElementCount===commonLanguages.length){
+      const divider=document.createElement('div');divider.setAttribute('role','separator');list.appendChild(divider);
+    }
     const button=document.createElement('button');
     button.type='button';button.textContent=name;button.dataset.value=value;
     button.setAttribute('role','menuitemradio');
@@ -1314,37 +1391,39 @@ async function openHomeMenu(kind){
   if(settingsLocked)return;
   if(menuKind===kind){closeHomeMenu(true);return}
   closeHomeMenu();menuKind=kind;
-  const output=kind==='output',all=kind==='all';
+  const output=kind==='output';
   $(output?'outputBtn':'langBtn').setAttribute('aria-expanded','true');
-  $('homeMenu').hidden=false;$('langQuery').hidden=!all;$('langMore').hidden=kind!=='common';$('langSearch').value='';
-  if(all&&!allSourceLanguages.length&&!languageRequest){
+  $('homeMenu').hidden=false;$('langQuery').hidden=output;$('langSearch').value='';
+  if(!output&&!allSourceLanguages.length&&!languageRequest){
     languageRequest=fetch('/api/source-languages').then(async response=>{
       if(!response.ok)throw new Error();
       const {supported}=await response.json();
       allSourceLanguages=supported.filter(code=>typeof code==='string'&&/^[a-z]{2,3}$/.test(code));
     }).catch(()=>showToast('暂时无法读取完整语言列表')).finally(()=>{
       languageRequest=null;
-      if(menuKind==='all'){renderHomeOptions();positionHomeMenu()}
+      if(menuKind==='language'){renderHomeOptions();positionHomeMenu()}
     });
   }
   renderHomeOptions();positionHomeMenu();
-  const focus=all?$('langSearch'):$('homeOptions').querySelector('[aria-checked=true]')||$('homeOptions').querySelector('button:not(:disabled)');
+  const focus=!output?$('langSearch'):$('homeOptions').querySelector('[aria-checked=true]')||$('homeOptions').querySelector('button:not(:disabled)');
   focus?.focus({preventScroll:true});
 }
 $('outputBtn').onclick=()=>openHomeMenu('output');
-$('langBtn').onclick=()=>openHomeMenu('common');
-$('langMore').onclick=()=>openHomeMenu('all');
-$('langBack').onclick=()=>openHomeMenu('common');
+$('langBtn').onclick=()=>openHomeMenu('language');
 $('langSearch').oninput=()=>{renderHomeOptions();positionHomeMenu()};
 $('autoBtn').onclick=()=>{if(!settingsLocked){State.autoSource=true;closeHomeMenu();refreshStartBtn()}};
 document.addEventListener('pointerdown',e=>{if(menuKind&&!e.target.closest('#homeMenu,#outputBtn,#langBtn'))closeHomeMenu()});
 $('homeMenu').addEventListener('keydown',e=>{
   if(e.isComposing)return;
-  if(e.key==='Escape'){e.preventDefault();if(menuKind==='all')openHomeMenu('common');else closeHomeMenu(true);return}
+  if(e.key==='Escape'){e.preventDefault();closeHomeMenu(true);return}
   if(e.key==='Enter'&&e.target===$('langSearch')){e.preventDefault();$('homeOptions').querySelector('button')?.click();return}
   if(!['ArrowDown','ArrowUp'].includes(e.key))return;
   const buttons=[...$('homeMenu').querySelectorAll('button:not(:disabled)')].filter(b=>b.offsetHeight);
-  if(buttons.length){e.preventDefault();buttons[(buttons.indexOf(document.activeElement)+(e.key==='ArrowUp'?-1:1)+buttons.length)%buttons.length].focus()}
+  if(buttons.length){
+    e.preventDefault();
+    const up=e.key==='ArrowUp',index=buttons.indexOf(document.activeElement);
+    buttons[index<0?(up?buttons.length-1:0):(index+(up?-1:1)+buttons.length)%buttons.length].focus();
+  }
 });
 $('homeMenu').addEventListener('focusout',e=>{if(e.relatedTarget&&!e.relatedTarget.closest('#homeMenu,#langBtn,#outputBtn'))closeHomeMenu()});
 window.addEventListener('resize',positionHomeMenu);
@@ -1399,8 +1478,18 @@ function updateSavePathDisplay(){
 }
 function updatePrepareSavePath(){
   const path=$('prepareSavePath');
-  const p=modelDownloads.prepare||{};
-  if(path)path.textContent=[p.model_dir?'模型目录　'+p.model_dir:'',p.cuda_dir&&p.lamps?.gpu_acceleration?.state!=='not_applicable'?'显卡目录　'+p.cuda_dir:''].filter(Boolean).join('\n');
+  if(path){
+    const {required_bytes:required,disk_free_bytes:free}=modelDownloads;
+    const gb=bytes=>(bytes/1e9).toFixed(1)+' GB';
+    const low=Number.isFinite(required)&&Number.isFinite(free)&&free<required;
+    const parts=[];
+    if(Number.isFinite(required)&&required>0)parts.push('需要约 '+gb(required)+' 空间');
+    if(Number.isFinite(free))parts.push('当前盘剩余 '+gb(free));
+    if(low)parts.push('空间不足');
+    path.textContent=parts.join(' · ');
+    path.hidden=!parts.length;
+    path.classList.toggle('space-low',low);
+  }
   const link=$('prepareDataLocation');
   if(link){
     link.hidden=!canChangeDataRoot;
@@ -1665,7 +1754,7 @@ function clearModelList(platform){
 
 function _readModelFromForm(){
   // 统一读用户填的模型：custom 平台无模型列表时用手填的 apiModelName；
-  // apiModel 选「其他模型…」用 apiCustomModel；否则用 apiModel 下拉值。
+  // apiModel 选「手动填写…」用 apiCustomModel；否则用 apiModel 下拉值。
   // 可见性判字段自身 inline style（字段在设置抽屉手风琴里，祖先折叠时读计算样式会误判）。
   if($('apiModelNameField').style.display!=='none'||_isCustomPlaceholder()||modelAccountChanged()) return $('apiModelName').value.trim();
   if($('apiModel').value==='__custom__') return $('apiCustomModel').value.trim();
@@ -1682,7 +1771,7 @@ function onPlatformChange(){
   setApiInlineFieldVisible('apiEndpoint',false);
   setApiInlineFieldVisible('apiModelName',false);
   if(modelHint)modelHint.style.display='none';
-  modelSel.innerHTML='';  // 每次切平台清掉旧模型选项（含「其他模型…」__custom__），避免切到无模型列表平台时残留误显自定义模型框（P344）
+  modelSel.innerHTML='';  // 切平台清掉旧模型选项和手填入口，避免残留上个账户的型号。
 
   if(!platform)return;
 
@@ -1696,16 +1785,25 @@ function onPlatformChange(){
     return;
   }
 
-  models.forEach(m=>{const o=document.createElement('option');o.value=m.id;o.textContent=m.name;modelSel.appendChild(o)});
+  const common=models.filter(m=>!m.other),other=models.filter(m=>m.other);
+  const addModel=(parent,m)=>{
+    const o=document.createElement('option');o.value=m.id;o.textContent=m.name||m.id;parent.appendChild(o);
+  };
+  common.forEach(m=>addModel(modelSel,m));
   if(editingPlatformDefault()){
     const def=document.createElement('option');def.value='';def.textContent='沿用平台默认型号';
     modelSel.appendChild(def);modelSel.value='';
-  }else if(platform==='custom')modelSel.value=_pickBestModel(models).id;
-  const sep=document.createElement('option');sep.disabled=true;sep.textContent='──────────';modelSel.appendChild(sep);
-  const customOpt=document.createElement('option');customOpt.value='__custom__';customOpt.textContent='其他模型…';modelSel.appendChild(customOpt);
+  }else if(!common.length){
+    const empty=document.createElement('option');empty.value='';empty.textContent='请选择模型';empty.disabled=true;
+    modelSel.appendChild(empty);modelSel.value='';
+  }else if(platform==='custom')modelSel.value=_pickBestModel(common).id;
+  if(other.length){
+    const group=document.createElement('optgroup');group.label='其他模型…';
+    other.forEach(m=>addModel(group,m));modelSel.appendChild(group);
+  }
+  const customOpt=document.createElement('option');customOpt.value='__custom__';customOpt.textContent='手动填写…';modelSel.appendChild(customOpt);
 
   setApiInlineFieldVisible('apiModel',true);
-  if(modelHint){modelHint.style.display='';modelHint.textContent='这些型号来自当前账户。也可以选「其他模型…」手动填写。'}
 }
 
 function onModelChange(){
@@ -1718,7 +1816,7 @@ function onModelChange(){
     if(modelHint){modelHint.style.display='';modelHint.textContent='请照平台提供的型号填写，保留大小写和标点。'}
   }else{
     setApiCustomModelVisible(false);
-    if(modelHint){modelHint.textContent='这些型号来自当前账户。也可以选「其他模型…」手动填写。'}
+    if(modelHint)modelHint.style.display='none';
   }
 }
 
@@ -1912,20 +2010,41 @@ function askTranslateOnly(platform,panel){
     ],panel);
   });
 }
-function openKeyGuide(){
-  // 还没填 Key 时平台预选 DeepSeek（引导里推荐的那家），
-  // 触发 change 让模型列表跟上；粘贴 Key 后由 scheduleKeyGate 自动检测（与平时同一条路）。
-  const guide=$('keyGuide');if(!guide)return;
-  guide.hidden=false;
-  const platform=$('apiPlatform');
-  if(platform&&!$('apiKeyInput').value.trim()&&platform.value!=='deepseek'){
+function focusKeyForm(){
+  // 从任务直达填写区时保留原有的平台引导，查看问号本身不改表单。
+  const platform=$('apiPlatform'),input=$('apiKeyInput');
+  if(platform&&!input.value.trim()&&platform.value!=='deepseek'){
     platform.value='deepseek';platform.dispatchEvent(new Event('change'));
   }
-  try{guide.scrollIntoView({block:'nearest'})}catch(e){}
+  input.focus();
 }
+let keyGuidePinned=false;
+function setKeyGuide(open,pinned=false){
+  keyGuidePinned=open&&pinned;
+  $('keyGuide').hidden=!open;
+  $('keyHelpBtn').setAttribute('aria-expanded',String(open));
+}
+const keyHelp=$('keyHelp');
+keyHelp.addEventListener('mouseenter',()=>{if(!keyGuidePinned)setKeyGuide(true)});
+keyHelp.addEventListener('mouseleave',()=>{
+  if(!keyGuidePinned&&!$('keyGuide').contains(document.activeElement))setKeyGuide(false);
+});
+$('keyHelpBtn').onclick=()=>setKeyGuide(!keyGuidePinned,true);
+keyHelp.addEventListener('focusout',e=>{if(!keyHelp.contains(e.relatedTarget))setKeyGuide(false)});
+document.addEventListener('pointerdown',e=>{if(!$('keyGuide').hidden&&!keyHelp.contains(e.target))setKeyGuide(false)});
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&!$('keyGuide').hidden){
+    const returnFocus=keyHelp.contains(document.activeElement);
+    setKeyGuide(false);
+    if(returnFocus)$('keyHelpBtn').focus();
+  }
+});
+$('keyGuideUrl').onclick=e=>{
+  // 桌面壳不负责打开外链，点击官网时沿用复制网址入口。
+  if(desktopInvoke){e.preventDefault();copyKeyGuideUrl(keyHelp.querySelector('.key-guide-copy'))}
+};
 function copyKeyGuideUrl(button){
-  // 桌面壳不能替用户打开外部网址（src-tauri 无此能力），只给复制。
-  const url=$('keyGuideUrl').textContent;
+  const url=$('keyGuideUrl').href;
   const done=()=>{button.textContent='已复制';setTimeout(()=>{button.textContent='复制网址'},1500)};
   try{navigator.clipboard.writeText(url).then(done,()=>{})}catch(e){}
 }
@@ -2022,6 +2141,13 @@ async function fetchAndFillModels(){
   if(_isStale()){_clearLoadingHint(reqId);return}
   const draft=_readModelFromForm();
   const models=(data&&Array.isArray(data.models)?data.models:[]).filter(m=>m&&m.id&&(platform!=='custom'||m.id!=='custom-default'));
+  if(platform==='custom'&&Array.isArray(data?.other_models)){
+    const ids=new Set(models.map(m=>m.id));
+    for(const m of data.other_models){
+      if(!m?.id||m.id==='custom-default'||ids.has(m.id))continue;
+      ids.add(m.id);models.push({...m,other:true});
+    }
+  }
   if(models.length){
     State._llmModelSigs[platform]={key,endpoint};
     State._llmModels[platform]=models;
@@ -2037,7 +2163,7 @@ async function fetchAndFillModels(){
     if(retired)hint.textContent='已保存的型号已停用，请重新选择';
     else if(!models.length)hint.textContent=modelFetchHint(platform,data&&data.error);
     else if(draft&&!models.some(m=>m.id===draft))hint.textContent='此型号未列在当前账户名单中，可保留手填值或重选';
-    else hint.textContent='已识别 '+models.length+' 个可用模型';
+    else hint.style.display='none';
   }
 }
 function clearChangedModelAccount(){
@@ -2076,7 +2202,7 @@ $('apiAddBtn').addEventListener('click',async()=>{
     entry.api_endpoint=$('apiEndpoint').value.trim();
   }
   const modelVal=_readModelFromForm();
-  const needModel=$('apiModelNameField').style.display!=='none'||$('apiModel').value==='__custom__'||_isCustomPlaceholder()||modelAccountChanged();
+  const needModel=$('apiModelNameField').style.display!=='none'||!$('apiModel').value||$('apiModel').value==='__custom__'||_isCustomPlaceholder()||modelAccountChanged();
   if(platform==='custom'&&modelVal==='custom-default'){showToast('请输入实际模型名称');return}
   if(needModel&&!modelVal&&(!editingPlatformDefault()||$('apiModel').value==='__custom__')){showToast('请输入模型名称');return}
   if(modelVal)entry.model=modelVal;
@@ -2211,6 +2337,7 @@ function cancelEdit(){
   $('apiAddBtn').disabled=false;
   $('apiCancelBtn').style.display='none';
 
+  onPlatformChange();
   buildKeyList();
 }
 
@@ -2430,7 +2557,12 @@ function reconnectJobs(){
         if(!settingsLocked){lockUI(mayShow);settingsLocked=true}
         if(mayShow){showVideoBox(filename,'处理中',jid);setScene('processing')}
         applyTaskState(jid,state);connectCard(jid)}
-      else if(state.status==='done'){addJobCard(jid,filename);activeJobs[jid].config={...(details.config||{})};markRestoredCard(jid,'done');renderCardDone(jid,view);showTranscriptionShortfall(view,true,jid);if(nameWarning||view.export_layout_notice){addActiveJobIds([jid]);delete activeJobs[jid]}else removeActiveJobId(jid)}
+      else if(state.status==='done'){
+        addJobCard(jid,filename,details.config||{});markRestoredCard(jid,'done');
+        renderCardDone(jid,view);showTranscriptionShortfall(view,true,jid);
+        if(nameWarning||view.export_layout_notice)addActiveJobIds([jid]);else removeActiveJobId(jid);
+        delete activeJobs[jid];
+      }
       else if(state.status==='partial'){if(isPartialIgnored(jid,view)&&!view.export_layout_notice){removeActiveJobId(jid);return}addJobCard(jid,filename);markRestoredCard(jid,'partial');handlePartialState(jid,view,mayShow||$('vbSub')?.videoChoice?.jobId===jid)}
       else if(state.status==='error'){addJobCard(jid,filename);markRestoredCard(jid,'error');renderCardError(jid,view);showTranscriptionShortfall(view,true,jid);if(!state.actions.resume_action&&!view.recovery_actions?.length&&view.failure_kind!=='no_key')removeActiveJobId(jid)}
       else if(state.status==='model_missing'){showRecoveryModelMissingModal({config:details.config||{}},filename);removeActiveJobId(jid)}
@@ -2605,10 +2737,15 @@ function renderPrepareBanner(p){
   _prepareBannerActive=true;
   const b=$('envBanner');
   b.className='env-banner show warn';
-  b.innerHTML='<div class="env-banner-row"><div class="grow"><strong id="prepareTitle"></strong>'+
-    '<div class="env-location" id="prepareItem"></div><div class="env-location" id="prepareTarget"></div>'+
-    '</div>'+(p.running?'<button type="button" class="btn-plain" id="prepareStop">停止</button>':'')+'</div>'+
-    '<div class="progress-bar"><div class="progress-fill" id="prepareFill"></div></div>';
+  // 轮询只更新数值，保留同一根进度条，让宽度过渡和解压高光连续播放。
+  if(!b.querySelector('#prepareFill')){
+    b.innerHTML='<div class="env-banner-row"><div class="grow"><strong id="prepareTitle"></strong>'+
+      '<div class="env-location" id="prepareItem"></div><div class="env-location" id="prepareSavePath"></div>'+
+      '</div><button type="button" class="btn-plain" id="prepareStop">停止</button></div>'+
+      '<div class="progress-bar"><div class="progress-fill" id="prepareFill"></div></div>';
+    $('prepareStop').onclick=stopPrepareNow;
+  }
+  $('prepareStop').hidden=!p.running;
   const lamp=p.lamps?.[p.lamp_id]?.name||p.lamp_name||'所需组件';
   const round=p.round_index>0&&p.round_total>0?'第 '+p.round_index+' 轮，共 '+p.round_total+' 轮　':'';
   const titles={checking:'正在核对全部必需组件',verifying:'正在做最后核对',verifying_files:'正在核对'+lamp+'的文件',
@@ -2616,12 +2753,13 @@ function renderPrepareBanner(p){
   $('prepareTitle').textContent=round+(titles[p.phase]||(repair?'正在核对所需组件':'正在准备所需组件'));
   const item=p.models?.[p.item_key]?.display_name||p.current_item||'';
   $('prepareItem').textContent=[item,p.speed_text,p.cuda_reused_wheel?'已复用之前下载的显卡安装包':''].filter(Boolean).join(' · ');
-  $('prepareTarget').textContent=p.target_dir?(p.lamp_id==='gpu_acceleration'?'显卡组件位置　':'当前组件位置　')+p.target_dir:'';
-  const progress=p.round_percent;
+  updatePrepareSavePath();
+  const extracting=p.cuda_phase==='extract';
+  const progress=extracting&&Number.isFinite(p.percent)?p.percent:p.round_percent;
   const fill=$('prepareFill');
-  if(Number.isFinite(progress))fill.style.width=Math.min(100,Math.max(0,progress))+'%';
-  else fill.classList.add('indeterminate');
-  if(p.running)$('prepareStop').onclick=stopPrepareNow;
+  fill.classList.toggle('extracting',extracting);
+  fill.classList.toggle('indeterminate',!Number.isFinite(progress));
+  fill.style.width=Number.isFinite(progress)?Math.min(100,Math.max(0,progress))+'%':'';
 }
 async function stopPrepareNow(){
   try{
@@ -2725,7 +2863,7 @@ function renderRecoveryActions(jid,container,msg){
       if(button.disabled)return;
       if(action==='fill_key'){
         pendingKeyResume={jid,button};
-        openSettingsDrawer('api');openKeyGuide();$('continueWithKey').hidden=!hasTranslationKey();
+        openSettingsDrawer('api');focusKeyForm();$('continueWithKey').hidden=!hasTranslationKey();
         return;
       }
       const opts={action,mode:msg.output_mode,delivery:msg.delivery_status,repair:action==='repair_record',
@@ -2844,11 +2982,12 @@ function handleFoundJob(d,filename,showCurrent=true){
       if(nameWarning||!card.classList.contains('job-card-done'))renderCardDone(d.job_id,d);
       if(showCurrent){card.scrollIntoView({behavior:'smooth'});card.classList.add('flash-highlight');setTimeout(()=>card.classList.remove('flash-highlight'),1000)}
     }
-    if(nameWarning||d.export_layout_notice){addActiveJobIds([d.job_id]);delete activeJobs[d.job_id]}
+    if(nameWarning||d.export_layout_notice)addActiveJobIds([d.job_id]);else removeActiveJobId(d.job_id);
+    delete activeJobs[d.job_id];
     if(!showCurrent)return;
     State.doneJobConfig={...d.config};checkAllDone();
     const _same=_settingsMatchDone();
-    showToast(_same?'该视频已完成，修改设置后可重跑':'检测到设置已变更，可直接重跑');
+    showToast(_same?'这份素材已完成，可在下方查看成品':'已找到此前的成品，可重新选片调整设置');
     refreshStartBtn();return
   }
   if(d.status==='partial'){clearPartialIgnore(d.job_id);if(!card)addJobCard(d.job_id,d.video_filename||filename,d.config);handlePartialState(d.job_id,d,showCurrent);return}
@@ -2934,12 +3073,15 @@ async function startJob(){
       if(current){
         checkAllDone();refreshStartBtn();
         setInfoModal('填写翻译密钥','当前选择的是'+languageName(cfg.source_language)+'原声。这份素材需要新翻译。可以填写密钥，也可以更改原声语言或导出纯文稿。',[
-          {label:'去填写',primary:true,onClick:()=>{openSettingsDrawer('api');openKeyGuide()}},{label:'取消'}
+          {label:'去填写',primary:true,onClick:()=>{openSettingsDrawer('api');focusKeyForm()}},{label:'取消'}
         ]);
       }
       return;
     }
-    if(d.found){handleFoundJob(d,name,current)}
+    if(d.found){
+      handleFoundJob(d,name,current);
+      if(current&&(d.state?.status||d.status)==='done'&&!findRunningJob())resetMaterial();
+    }
     else{
       addJobCard(d.id,name,cfg,Boolean(sourceUrl));connectCard(d.id);saveActiveJobs();
       if(current){
@@ -3084,9 +3226,20 @@ function syncUI(){
 // ── Multi-job ──
 const activeJobs={};
 let settingsLocked=false;
-function formatJobProgressText({phase,substage,current_action,display_message,activity,output_mode}){
-  const clean=value=>String(value||'').replace(/\s*\d+(?:[.,]\d+)?\s*[%％]/g,'').trim();
-  if(clean(current_action))return clean(current_action);
+function formatJobProgressText({phase,substage,current_action,display_message,activity,output_mode,completed_segments,total_segments}){
+  const clean=value=>String(value||'').replace(/\s*\d+(?:[.,]\d+)?\s*[%％]/g,'')
+    .replace(/(?:正在听写\s*·\s*)?已处理\s*(?:\d+\s*(?:分钟|秒)\s*)+音频/g,'').trim();
+  const action=clean(current_action),message=clean(display_message);
+  if(phase==='transcribe'&&(!substage||substage==='recognizing_speech')){
+    const reported=[action,message].find(t=>/正在听写.*\d+\s*段/.test(t));
+    if(reported)return reported;
+    if(Number.isInteger(completed_segments)&&completed_segments>=0){
+      const known=Number.isInteger(total_segments)&&total_segments>0;
+      if(completed_segments>0)return '正在听写 · 已完成 '+completed_segments+(known?' / '+total_segments:'')+' 段';
+      if(known)return '正在听写 · 第 1 / '+total_segments+' 段';
+    }
+  }
+  if(action)return action;
   const labels={
     download:'正在下载视频',extract:'正在分析视频',transcribe:'正在听写',
     translate:'正在翻译字幕',subtitle:output_mode==='txt'?'正在生成文稿':'正在生成字幕文件',
@@ -3101,14 +3254,14 @@ function formatJobProgressText({phase,substage,current_action,display_message,ac
     const preparingText=output_mode==='txt'?'正在整理文稿':'正在整理字幕';
     const steps={
       preparing_recognition:'正在准备听写',
-      recognizing_speech:/^正在听写 · 已处理 (?:\d+ 分钟(?:\d+ 秒)?|\d+ 秒)音频$/.test(display_message)?display_message:'正在听写',
+      recognizing_speech:'正在听写',
       organizing:preparingText,analyzing_sound:preparingText,completed:preparingText,
       checking_speech_timing:output_mode==='txt'?'正在检查文稿':'正在校准人声时间',
       checking_subtitles:'正在检查字幕文字'
     };
     text=steps[substage];
   }
-  text=text||display_message||labels[phase]||'处理中…';
+  text=text||message||labels[phase]||'处理中…';
   return clean(activity)&&phase!=='copy'?clean(text)+'（'+clean(activity)+'）':clean(text);
 }
 function formatJobErrorText(message){
@@ -3135,20 +3288,22 @@ function addJobCard(jid,filename,config=State.settings,online=false){
   const card=document.createElement('div');card.className='job-card';card.id='card-'+jid;
   card.innerHTML=
     '<div class="job-card-body">'+
-    '<div class="job-card-header"><span class="job-card-name"></span></div>'+
+    '<div class="job-card-header">'+
+    '<span class="job-card-check" aria-hidden="true"></span>'+
+    `<span class="job-card-name"></span><button type="button" class="job-card-stop" id="stop-${id}">删除任务</button></div>`+
     `<div class="milestones" id="ms-${id}">`+
       labels.map(m=>`<div class="milestone"><div class="milestone-dot"></div><span>${m}</span></div>`).join('')+
     `</div>`+
-    `<div class="job-card-status-row"><div class="job-card-step" id="step-${id}">${initialStep}</div><button class="job-card-stop" id="stop-${id}">删除任务</button></div>`+
+    `<div class="job-card-status-row"><div class="job-card-step" id="step-${id}">${initialStep}</div><div class="job-card-result" id="result-${id}"></div></div>`+
+    '<div class="job-card-details">'+
     `<div class="job-card-connection" role="status" id="connection-${id}" hidden>暂时失去联系，正在重新连接…</div>`+
     `<div class="job-key-hint" id="key-${id}" hidden><span></span> <button type="button" class="home-link">立即填写</button></div>`+
-    `<div class="job-card-quality" id="quality-${id}"></div>`+
-    `<div class="job-card-result" id="result-${id}"></div>`+
     `<div class="job-card-error" id="err-${id}"></div>`+
-    '</div>';
+    `<div class="job-card-quality" id="quality-${id}"></div>`+
+    '</div></div>';
   const stop=card.querySelector?.('.job-card-stop');if(stop)stop.onclick=()=>cancelCard(jid);
   const nameEl=card.querySelector?.('.job-card-name');
-  if(nameEl)nameEl.textContent=safeName;
+  if(nameEl){nameEl.textContent=safeName;nameEl.title=safeName}
   $('jobCards').appendChild(card);
   activeJobs[jid]={ws:null,pollTimer:null,filename:safeName,config:{...config}};
 }
@@ -3156,8 +3311,21 @@ function clearCardProgress(jid){
   for(const prefix of ['connection-','key-']){
     const el=$(prefix+jid);if(el)el.hidden=true;
   }
+  // 重选原片后，后台可能改报保存失败或中断。旧成品的勾、路径和关闭语义一起撤下。
+  const card=$('card-'+jid);
+  if(card?.classList.contains('job-card-done')){
+    card.classList.remove('job-card-done','job-card-delivered','job-card-name-warning');
+    const stop=$('stop-'+jid);if(stop)stop.ariaLabel=null;
+    const marks=$('ms-'+jid);if(marks)marks.style.display='';
+    for(const prefix of ['quality-','result-']){
+      const el=$(prefix+jid);
+      if(el){el.textContent='';el.classList.remove('show')}
+    }
+  }
 }
 function setJobProgress(jid,state){
+  const card=$('card-'+jid);
+  if(card)card.classList.toggle('job-card-running',state.status==='running');
   const step=$('step-'+jid);
   if(step){step.textContent=formatJobProgressText(state);step.style.color=''}
   updateMilestones(jid,state);
@@ -3168,7 +3336,7 @@ function setJobProgress(jid,state){
     if(!key.hidden){
       key.querySelector('span').textContent='已识别为'+languageName(state.recognized_language)+'。未填密钥时会在翻译前等待。';
       const button=key.querySelector('button');
-      button.onclick=()=>{openSettingsDrawer('api',{jid,button,recheck:true});openKeyGuide()};
+      button.onclick=()=>{openSettingsDrawer('api',{jid,button,recheck:true});focusKeyForm()};
     }
   }
 }
@@ -3258,17 +3426,16 @@ function renderOutputFolder(jid,msg){
   const button=document.createElement('button');
   button.className='job-error-action';button.textContent='在文件夹中显示';
   button.onclick=()=>revealJobOutput(jid,button);
-  const path=document.createElement('div');
-  path.className='job-output-path';if(msg.output_directory||msg.run_id)result.appendChild(path);
-  if(msg.output_directory)path.textContent='实际保存位置　'+msg.output_directory;
+  // 完整路径仅供悬停核对，不占用卡片正文。
+  if(msg.output_directory)button.title=msg.output_directory;
   else if(msg.run_id){
     // WebSocket 不携带本机路径。只把同一轮、同一交付状态的详情写到原卡片上。
     fetch('/api/jobs/'+jid,{headers:{'x-video-subber-action':'job-output-directory'},cache:'no-store'})
       .then(readJobResponse).then(reply=>{
         const data=reply.job;
-        if(path.isConnected&&data?.state?.run_id===msg.run_id&&data.state.status===msg.status&&
+        if(button.isConnected&&data?.state?.run_id===msg.run_id&&data.state.status===msg.status&&
            data.state.result?.can_show_output_folder&&data.details?.output_directory){
-          path.textContent='实际保存位置　'+data.details.output_directory;
+          button.title=data.details.output_directory;
         }
       }).catch(()=>{});
   }
@@ -3336,7 +3503,7 @@ function renderCardError(jid,msg){
   clearCardProgress(jid);
   if(step){step.textContent=msg.delivery_status==='partial'?'只保存了部分成品':errorStageText(msg.stage,msg.failure_kind,msg.substage,msg.output_mode);step.style.color='var(--red)'}
   if(card){
-    card.classList.remove('job-card-done','job-card-partial','job-card-interrupted','job-card-download-failed');
+    card.classList.remove('job-card-running','job-card-partial','job-card-interrupted','job-card-download-failed');
     card.classList.add('job-card-error-terminal');
   }
   if(downloadFailed&&card)card.classList.add('job-card-download-failed');
@@ -3348,7 +3515,7 @@ function renderCardError(jid,msg){
     if(!directed&&msg.failure_kind==='no_key'){
       const keyButton=document.createElement('button');keyButton.className='job-error-action';
       keyButton.textContent='去填写 API Key';
-      keyButton.onclick=()=>{openSettingsDrawer('api');openKeyGuide()};err.appendChild(keyButton)
+      keyButton.onclick=()=>{openSettingsDrawer('api');focusKeyForm()};err.appendChild(keyButton)
     }
     // A8：上一轮动作没启动起来时给一条应用内的出路，复用 /resume 继续同一动作。
     if(!directed&&downloadFailed){
@@ -3399,7 +3566,11 @@ async function openJobLog(jid,button){
 }
 function renderInterruptedCard(jid,resumeAction,msg={}){
   // 中断任务仍需确认才能删除。重新接上运行时由 connectCard 摘掉中断样式。
-  const card=$('card-'+jid);if(card)card.classList.add('job-card-interrupted');
+  const card=$('card-'+jid);
+  if(card){
+    card.classList.remove('job-card-running','job-card-error-terminal','job-card-partial','job-card-download-failed');
+    card.classList.add('job-card-interrupted');
+  }
   const stop=$('stop-'+jid);if(stop)stop.textContent='删除任务';
   const step=$('step-'+jid),err=$('err-'+jid);
   if(step){step.textContent='任务已中断';step.style.color='var(--yellow)'}
@@ -3451,7 +3622,10 @@ async function resumeInterruptedJob(jid,button,opts={}){
     if(overlap&&showCurrent)op.resultChoice=box.videoChoice;
     if(showCurrent){
       if(findRunningJob()){if(overlap&&settingsLocked)sbtn.disabled=true}
-      else if(!inputBusy)setScene('done');
+      else if(!inputBusy){
+        if(result.state?.status==='done')resetMaterial();
+        else setScene('done');
+      }
     }
   };
   // 旧卡片可能还写着补翻：先让后台核对本轮材料，再决定是否检查账号。
@@ -3637,7 +3811,7 @@ function renderPartialCard(jid,msg){
   clearCardProgress(jid);
   updateMilestones(jid,{...msg,stage:'translate'});
   if(stop)stop.textContent='关闭卡片';
-  if(card){card.classList.remove('job-card-done','job-card-error-terminal','job-card-interrupted');card.classList.add('job-card-partial')}
+  if(card){card.classList.remove('job-card-running','job-card-error-terminal','job-card-interrupted');card.classList.add('job-card-partial')}
   if(err){
     err.classList.remove('job-retry-status');err.classList.add('show');err.innerHTML='';
     const text=document.createElement('div');text.textContent=terminalCountsValid?copy.body:'请查看任务日志。';
@@ -3727,7 +3901,8 @@ function applyTaskState(jid,state){
   // P516 / Z2：卡片名只认后台从原视频地址算出的名字（链接任务下载完成后从占位名换成真名）
   if(state.video_filename&&state.video_filename!==job.filename){
     job.filename=state.video_filename;
-    const card=$('card-'+jid),nameEl=card&&card.querySelector('.job-card-name');if(nameEl)nameEl.textContent=state.video_filename;
+    const card=$('card-'+jid),nameEl=card&&card.querySelector('.job-card-name');
+    if(nameEl){nameEl.textContent=state.video_filename;nameEl.title=state.video_filename}
     if($('vbSub')?.videoChoice?.jobId===jid){const name=$('vbName');if(name)name.textContent=state.video_filename}
   }
   const status=state.status;
@@ -3782,13 +3957,17 @@ function shouldStopPolling(status){
 function connectCard(jid,restart){
   const job=activeJobs[jid];if(!job)return;
   // 一键继续、重新开始、重拖发现运行任务，都应退出卡片的旧终态样式。
-  const card=$('card-'+jid);if(card)card.classList.remove('job-card-interrupted','job-card-error-terminal','job-card-done','job-card-name-warning','job-card-partial','job-card-download-failed');
+  const card=$('card-'+jid);
+  if(card){
+    card.classList.remove('job-card-interrupted','job-card-error-terminal','job-card-done','job-card-delivered','job-card-name-warning','job-card-partial','job-card-download-failed');
+    if(restart)card.classList.add('job-card-running');
+  }
   const milestones=$('ms-'+jid);
   if(milestones){
     milestones.style.display='';
     milestones.querySelectorAll('.milestone.failed').forEach(dot=>dot.classList.remove('failed'));
   }
-  const stop=$('stop-'+jid);if(stop)stop.textContent='删除任务';
+  const stop=$('stop-'+jid);if(stop){stop.textContent='删除任务';stop.ariaLabel=null}
   if(restart){
     job.pendingDetails=null;
     delete job.partialState;
@@ -3866,7 +4045,7 @@ function renderCardDone(jid,msg){
   if(step){
     step.style.color='';
     step.textContent=!confirmed?'处理已结束，但未能确认本轮成品。请查看任务日志。':
-      canShow?(msg.output_in_products_folder?'已完成，成品已保存到「成品」文件夹':'已完成，成品已保存到目标文件夹'):'已完成';
+      msg.output_in_products_folder?'已保存到「成品」文件夹':'已保存到目标文件夹';
   }
   const box=document.getElementById('vbSub');
   if(step&&box?.videoChoice?.jobId===jid)box.textContent=step.textContent;
@@ -3874,8 +4053,14 @@ function renderCardDone(jid,msg){
   const nameWarning=typeof renderTranslationSummary==='function'&&renderTranslationSummary(jid,msg)===true;
   // 一张卡不能同时是「失败」和「成功」。renderCardError 加的标记全项目没人移除，
   // 而关闭卡片时要靠它判断该不该删后端记录——不摘掉，成功卡会被当成失败卡删掉记录。
-  if(card){card.classList.remove('job-card-error-terminal','job-card-partial','job-card-interrupted');card.classList.add('job-card-done');if(nameWarning)card.classList.add('job-card-name-warning');else card.classList.remove('job-card-name-warning')}
-  const stop=document.getElementById('stop-'+jid);if(stop)stop.textContent='关闭卡片';
+  if(card){
+    card.classList.remove('job-card-error-terminal','job-card-partial','job-card-interrupted','job-card-running');
+    card.classList.add('job-card-done');
+    card.classList.toggle('job-card-delivered',confirmed);
+    card.classList.toggle('job-card-name-warning',nameWarning);
+  }
+  const stop=document.getElementById('stop-'+jid);
+  if(stop){stop.textContent='×';stop.ariaLabel='关闭卡片';stop.disabled=false}
   renderOutputFolder(jid,{...msg,can_show_output_folder:confirmed&&canShow});
   if(msg.failed_segments&&msg.failed_segments.length){const err=document.getElementById('err-'+jid);if(err){err.textContent=msg.failed_segments.length+' 条翻译失败（共 '+(msg.segment_count||'?')+' 条）';err.classList.add('show')}}
   return nameWarning;
@@ -3974,6 +4159,7 @@ async function requestCancelCard(jid){
 function cancelCard(jid){
   const job=activeJobs[jid];
   const card=$('card-'+jid);
+  if(card?.classList.contains('job-card-done')){dismissTerminalCard(jid);return}
   const isStopped=element=>element?.classList.contains('job-card-interrupted')||element?.classList.contains('job-card-error-terminal');
   const stopped=isStopped(card);
   if(!stopped){
@@ -4026,8 +4212,9 @@ function checkAllDone(reason){
   if(settingsLocked&&!Object.values(activeJobs).some(job=>job.restoredStatus==='partial'&&job.partialActionPending)){
     settingsLocked=false;unlockUI();
   }
-  // 任务全部结束：视频框留在原地，「换一个」恢复可见。
-  if((reason==='done'||reason==='partial'||reason==='error'||reason==='interrupted')&&currentScene()==='scene-processing')setScene('done');
+  // 只收起本轮的处理画面。迟到的旧结果不能清空用户刚选的新素材。
+  if(reason==='done'&&['scene-processing','scene-done'].includes(currentScene()))resetMaterial();
+  else if(['partial','error','interrupted'].includes(reason)&&currentScene()==='scene-processing')setScene('done');
 }
 function readActiveJobIds(){
   try{const ids=JSON.parse(localStorage.getItem('activeJobs')||'[]');return Array.isArray(ids)?ids.filter(id=>typeof id==='string'&&id):[]}
@@ -4098,8 +4285,9 @@ async function checkLicenseStatus(generation){
     if(!response.ok)return;
     const status=await response.json();
     if(generation!==undefined&&generation!==backendPollGeneration)return;
-    licenseBlocked = !!(status.enforced && !status.activated);
+    licenseBlocked = status.license_gate_enabled===true && !!(status.enforced && !status.activated);
     $('licenseEntryBtn').hidden = !licenseBlocked;
+    if(status.license_gate_enabled===false&&$('licenseModal').open)$('licenseModal').close();
   }catch(error){console.warn('无法读取本机授权状态')}
 }
 
@@ -4532,6 +4720,13 @@ document.addEventListener('DOMContentLoaded',()=>{
   mountDesktopLifecycle();
   setStartupPhase('starting');
   backendDeadline=Date.now()+65000;
+  if(desktopInvoke){
+    requestAnimationFrame(()=>{
+      requestAnimationFrame(()=>{
+        desktopInvoke('desktop_mark_first_frame_ready').catch(()=>{});
+      });
+    });
+  }
   pollStartup();
 });
 </script>

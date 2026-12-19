@@ -87,7 +87,7 @@ def test_cuda_extract_reports_bytes_before_the_last_file_is_done(cuda_files, mon
     assert state.get("error") is None
     assert 0 < max(value for value in samples if value < 100) < 100
     assert samples == sorted(samples) and samples[-1] == 100
-    log = (logs / "debug.log").read_text(encoding="utf-8")
+    log = next(logs.glob("*_debug.log")).read_text(encoding="utf-8")
     for label in ("本地指纹检查", "解压", "试跑", "总耗时"):
         assert label in log
 

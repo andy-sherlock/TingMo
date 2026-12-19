@@ -234,9 +234,9 @@ def test_qwen_chunked_reports_real_completed_chunks_and_audio_end(monkeypatch):
 
     assert len(result.chunks) == 2  # P464：返回 QwenAsrOutcome，块在 .chunks 上
     assert events == [
-        {"phase": "recognizing_speech"},
-        {"completed_segments": 1, "processed_duration": 300.0},
-        {"completed_segments": 2, "processed_duration": 620.0},
+        {"phase": "recognizing_speech", "completed_segments": 0, "total_segments": 2},
+        {"completed_segments": 1, "total_segments": 2, "processed_duration": 300.0},
+        {"completed_segments": 2, "total_segments": 2, "processed_duration": 620.0},
         {"phase": "organizing"},
     ]
 
@@ -978,7 +978,7 @@ def test_transcription_progress_reports_real_audio_times(
     running = next(event for event in events if event["completed_segments"] == 10)
     assert events[0]["percent"] is None
     assert running["percent"] == 12  # 两个引擎均按主听写实际位置计算
-    assert running["message"] == "正在听写 · 已处理 30 秒音频"
+    assert running["message"] == "正在听写 · 已完成 10 段"
     assert events[-1]["percent"] is None
     if whisper_streaming:
         assert running["whisper_attempt"] == 1
@@ -1125,7 +1125,8 @@ def test_transcription_progress_is_available_to_websocket_and_polling(
         "stage": "transcribe",
         "message": "正在识别语音",
         "transcription_started_at": 1000.0,
-        "completed_segments": 20,
+        "transcription_phase": "recognizing_speech",
+        "completed_segments": 20, "total_segments": 25,
         "elapsed_seconds": 45,
         "duration_reliable": True,
         "audio_total_duration": 180.0,
@@ -1144,5 +1145,6 @@ def test_transcription_progress_is_available_to_websocket_and_polling(
     assert "transcription_status" not in saved
     assert saved["stage"] == "transcribe"
     assert state["phase"] == "transcribe"
-    # P453：识别阶段不再显示段数
+    assert state["completed_segments"] == 20 and state["total_segments"] == 25
+    assert "total_segments" not in saved
     assert "已识别" not in (state["activity"] or "")

@@ -328,7 +328,8 @@ class TestFrontendModelList(unittest.TestCase):
     def test_restored_done_card_close_button_is_visible(self):
         """P315: 恢复出的 done 卡片也必须能显示叉号，否则用户无法关闭缓存卡片。"""
         self.assertIn("job-card-restored", self.html)
-        self.assertIn(".job-card-done:is(.job-card-restored,.job-card-name-warning) .job-card-stop{display:block}", self.html)
+        self.assertIn(".job-card-done .job-card-stop{display:grid", self.html)
+        self.assertIn("stop.textContent='×'", self.html)
 
     def test_env_hint_uses_current_three_model_size_range(self):
         """V3.09 已删除 tiny/base/small/medium，环境提示不能再写 150MB。"""
@@ -517,7 +518,7 @@ console.log(JSON.stringify(formatJobProgressText({phase:'burn',output_mode:'burn
             "{status:'done',output_mode:'burn',progress:100,delivery_status:'delivered',"
             "output_ready:true,can_show_output_folder:true}"
         ))
-        self.assertEqual(saved["step"], "已完成，成品已保存到目标文件夹")
+        self.assertEqual(saved["step"], "已保存到目标文件夹")
         self.assertEqual(saved["percent"], "")
 
     def test_model_status_copy_uses_text_content_not_inner_html(self):
@@ -1160,7 +1161,7 @@ class TestCodexReviewFix2(unittest.TestCase):
 
     def test_repair_progress_reads_the_active_component(self):
         body = self._fn_body("renderPrepareBanner")
-        for token in ("repair?.repairing", "round_percent", "models?.[p.item_key]", "target_dir"):
+        for token in ("repair?.repairing", "round_percent", "models?.[p.item_key]", "updatePrepareSavePath()"):
             self.assertIn(token, body)
 
     def test_repair_failure_surfaced(self):

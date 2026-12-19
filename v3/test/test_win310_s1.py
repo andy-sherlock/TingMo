@@ -109,9 +109,10 @@ def test_log_created_here_owned_but_preexisting_personal_log_not_claimed(data):
         global_logs.stop_global_logging()
     assert not paths.owned_data_file(user)
     assert user.read_bytes() == b"private\n"
-    assert "测试普通消息" in (logs / "user (2).log").read_text()
-    assert paths.owned_data_file(logs / "user (2).log")
-    assert paths.owned_data_file(logs / "debug.log")
+    own = next(logs.glob("*_user.log"))
+    assert "测试普通消息" in own.read_text()
+    assert paths.owned_data_file(own)
+    assert paths.owned_data_file(next(logs.glob("*_debug.log")))
 
 
 def test_model_manifest_does_not_claim_personal_files(data, monkeypatch):
@@ -170,11 +171,11 @@ def test_replaced_or_edited_log_before_close_is_kept(data):
     logs = data / "logs"
     global_logs.start_global_logging(logs)
     try:
-        debug = logs / "debug.log"
+        debug = next(logs.glob("*_debug.log"))
         other = logs / "personal.log"
         other.write_bytes(b"personal")
         other.replace(debug)
-        user = logs / "user.log"
+        user = next(logs.glob("*_user.log"))
         user.write_bytes(b"user intervened")
     finally:
         global_logs.stop_global_logging()

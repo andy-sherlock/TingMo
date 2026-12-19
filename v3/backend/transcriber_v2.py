@@ -2055,6 +2055,10 @@ def _run_full_whisper(audio_path, model_size, decision, vad_threshold,
         **({"progress_callback": report_whisper_progress} if progress_callback else {}),
     )
     if progress_callback:
+        # Whisper 边解码边切段，只有本轮成功返回后才知道总段数。MLX 也在这里一次性返回。
+        if whisper_output:
+            count = len(whisper_output)
+            progress_callback({"completed_segments": count, "total_segments": count})
         progress_callback({"phase": "organizing"})
     n_total = _whisper_output_to_segments(
         whisper_output, results, info, n_total, None,

@@ -44,7 +44,6 @@ def windows_extension(tmp_path, monkeypatch):
     monkeypatch.setattr(entry, "bundle_root", lambda: bundle)
     monkeypatch.setattr(entry, "cuda_runtime_roots", lambda: (root,))
     monkeypatch.delitem(sys.modules, "torch", raising=False)
-    monkeypatch.setenv("TINGMO_CUDA_PROBE_RECEIPT", "")
     monkeypatch.setattr(entry, "_cuda_startup_result", {})
     monkeypatch.setattr(os, "getppid", os.getpid)
     devices = Mock(return_value=("0, GPU-1660, 555.1",))
@@ -58,7 +57,7 @@ def windows_extension(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("change", ["same", "gpu", "driver", "visible", "component", "manifest",
                                     "runtime_path", "whisper_dll", "uncertain", "read_error", "new_launch"])
-def test_only_same_launch_and_environment_reuses_success(windows_extension, monkeypatch, change):
+def test_only_unchanged_gpu_environment_reuses_success_across_launches(windows_extension, monkeypatch, change):
     env = windows_extension
     assert entry._mount_windows_cuda_runtime()
     if change in {"gpu", "driver"}:
@@ -83,9 +82,11 @@ def test_only_same_launch_and_environment_reuses_success(windows_extension, monk
     elif change == "read_error":
         env.devices.side_effect = OSError("读取设备列表失败")
     assert entry._mount_windows_cuda_runtime(early=change != "new_launch")
-    assert env.probe.call_count == (1 if change == "same" else 2)
-    assert env.mount.call_count == 2
-    env.mount.assert_called_with(env.packages, env.tag, probe=False)
+    assert env.probe.call_count == (1 if change in {"same", "new_launch"} else 2)
+    if change == "new_launch":
+        env.mount.assert_not_called()
+    else:
+        env.mount.assert_called_once_with(env.packages, env.tag, probe=False)
 
 
 def test_worker_rechecks_on_actual_load_error_and_falls_back_to_cpu(windows_extension):
@@ -94,7 +95,7 @@ def test_worker_rechecks_on_actual_load_error_and_falls_back_to_cpu(windows_exte
     env.mount.side_effect = OSError("DLL 无法加载")
     env.probe.side_effect = RuntimeError("试算失败")
     assert not entry._mount_windows_cuda_runtime(early=True)
-    assert env.probe.call_count == 2 and env.mount.call_count == 2
+    assert env.probe.call_count == 2 and env.mount.call_count == 1
     assert entry._cuda_startup_result["status"] == "probe_failed"
     env.probe.side_effect = None
     env.mount.side_effect = None
@@ -108,7 +109,7 @@ def test_worker_retries_real_mount_only_after_new_probe(windows_extension, retry
     assert entry._mount_windows_cuda_runtime()
     env.mount.side_effect = [OSError("加载中断"), None if retry_succeeds else OSError("加载仍失败")]
     assert entry._mount_windows_cuda_runtime(early=True) == retry_succeeds
-    assert env.probe.call_count == 2 and env.mount.call_count == 3
+    assert env.probe.call_count == 2 and env.mount.call_count == 2
     assert entry._cuda_startup_result["status"] == ("enabled" if retry_succeeds else "load_failed")
 
 
@@ -135,7 +136,7 @@ def test_failed_startup_never_publishes_a_pass(windows_extension):
     assert env.probe.call_count == 2 and env.mount.call_count == 1
 
 
-def test_two_worker_processes_inherit_only_this_parents_pass(windows_extension, monkeypatch):
+def test_independent_workers_reuse_only_matching_disk_probe(windows_extension, monkeypatch):
     from backend import worker_manager
 
     env = windows_extension
@@ -318,7 +319,9 @@ def test_short_precise_keeps_original_whole_transcript_and_progress(tmp_path, mo
     result = qwen.run_qwen_asr(path, language="en", precise=True, cache_dir=str(tmp_path),
                                progress_callback=progress.append)
     assert result.complete and result.chunks[0]["text"] == raw_text
-    assert len(seen) == 1 and progress == [{"phase": "recognizing_speech"}, {"phase": "organizing"}]
+    assert len(seen) == 1 and progress == [
+        {"phase": "recognizing_speech", "completed_segments": 0, "total_segments": 1},
+        {"completed_segments": 1, "total_segments": 1}, {"phase": "organizing"}]
     assert json.loads((tmp_path / "qwen_raw.json").read_text())["full_text"] == raw_text
     if mlx:
         assert seen[0]["max_new_tokens"] == 4096 and result.alignment_audio is None

@@ -1,7 +1,9 @@
 """Model download manager — ModelScope download + local ready manifest."""
 from __future__ import annotations
 
+from contextlib import redirect_stderr
 import logging
+import sys
 import multiprocessing
 import os
 import re
@@ -18,7 +20,7 @@ _log = logging.getLogger("model_manager")
 
 # V3.09: 三模型方案。快→慢、低准确度→高准确度 依次排列（前端圆点同序）。
 # 下载源按平台分流：Mac(mlx) 下 mlx-community 版，Windows/Linux(faster) 下 faster-whisper 版。
-_FASTER_FALLBACK = {
+_FASTER_REPOS = {
     "large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
     "large-v2": "Systran/faster-whisper-large-v2",
     "large-v3": "Systran/faster-whisper-large-v3",
@@ -59,22 +61,11 @@ def _download_state(download_entry):
     return download_entry.get("state", download_entry)
 
 
-def _faster_repo(mid: str) -> str:
-    """faster 端下载源取自 faster-whisper 内置表，与 WhisperModel(name) 实际加载源一致。"""
-    try:
-        from faster_whisper.utils import _MODELS
-        if mid in _MODELS:
-            return _MODELS[mid]
-    except Exception:
-        pass
-    return _FASTER_FALLBACK[mid]
-
-
 def _build_models(backend: str) -> dict:
-    """按 Whisper 后端选下载源。mlx 复用 whisper_runner 映射，faster 读库内置表。"""
+    """按 Whisper 后端选下载源。mlx 复用 whisper_runner 映射，faster 采用与锁定版本一致的映射，避免在首页加载推理库。"""
     if backend == "mlx":
         return {mid: {"name": mid, "repo": MLX_WHISPER_MODELS[mid], "size": _SIZES[mid]} for mid in _SIZES}
-    return {mid: {"name": mid, "repo": _faster_repo(mid), "size": _SIZES[mid]} for mid in _SIZES}
+    return {mid: {"name": mid, "repo": _FASTER_REPOS[mid], "size": _SIZES[mid]} for mid in _SIZES}
 
 
 MODELS = _build_models(choose_whisper_backend())
@@ -289,6 +280,30 @@ def _has_enough_disk_space(target_dir: Path, expected_bytes: int) -> bool:
     return usage.free >= expected_bytes + _DISK_SPACE_BUFFER
 
 
+class _DownloadConsole:
+    """只丢掉下载 SDK 重绘的终端进度条。错误信息及听墨的进度回调照常保留。"""
+    def __init__(self, stream):
+        self.stream = stream
+        self.line_open = False
+
+    def write(self, text):
+        # 多文件进度还会分开写入空行和光标上移控制符。保留普通 print 的行尾。
+        if text.startswith(("\r", "\x1b[A")) or (not self.line_open and not text.strip()):
+            return len(text)
+        self.line_open = not text.endswith("\n")
+        return self.stream.write(text)
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
+def modelscope_snapshot_download(**kwargs):
+    from modelscope.hub.snapshot_download import snapshot_download
+
+    with redirect_stderr(_DownloadConsole(sys.stderr)):
+        return snapshot_download(**kwargs)
+
+
 def _make_progress_callback(state: dict, expected_bytes: int | None, stop_event=None):
     """ModelScope 的 progress_callbacks 适配成前端百分比。"""
     os.environ["INTRA_CLOUD_ACCELERATION"] = "false"
@@ -487,12 +502,10 @@ def _download_model(model_id: str, state: dict, stop_event=None):
     expected = _parse_size_to_bytes(MODELS[model_id]["size"])
     try:
         os.environ["INTRA_CLOUD_ACCELERATION"] = "false"
-        from modelscope.hub.snapshot_download import snapshot_download
-
         progress_callback = _make_progress_callback(state, expected, stop_event)
 
         def fetch(folder):
-            snapshot_download(model_id=repo, local_dir=str(folder), progress_callbacks=[progress_callback])
+            modelscope_snapshot_download(model_id=repo, local_dir=str(folder), progress_callbacks=[progress_callback])
             return getattr(progress_callback, "completed_files", ())
 
         files = model_manifest.download_model(target, state, fetch, stop_event=stop_event,

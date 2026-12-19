@@ -6,6 +6,7 @@ from pathlib import Path
 import os
 import re
 import threading
+import time
 
 from .key_manager import scrub_logs
 from . import runtime_paths
@@ -17,6 +18,23 @@ _cleanup = None
 _debug_handler = None
 _queue = None
 _listener = None
+# 同一后台进程在显卡预检和 HTTP 服务启动时各挂载一次，沿用同一组文件。
+_SESSION_TIME = time.strftime("%Y-%m-%d_%H%M%S")
+
+
+def job_log_directory(root: Path, job_id: str) -> Path:
+    """任务重试、父进程补记和打开日志共用首次创建的目录，兼容老任务。"""
+    legacy = root / job_id
+    if os.path.lexists(legacy):
+        return legacy
+    try:
+        pattern = re.compile(r"\d{4}-\d\d-\d\d_\d{4}_" + re.escape(job_id))
+        for entry in root.iterdir():
+            if pattern.fullmatch(entry.name):
+                return entry
+    except FileNotFoundError:
+        pass
+    return root / (time.strftime("%Y-%m-%d_%H%M_") + job_id)
 
 
 def log_target(path: Path) -> Path:
@@ -88,10 +106,18 @@ class ManagedLogHandler(RotatingFileHandler):
                 runtime_paths.record_managed_file(path)
 
     def close(self):
-        if self._stamp and self._stamp == self._current():
-            self._stamp = None
-            runtime_paths.record_managed_file(self._path)
+        stamp = self._stamp
+        self._stamp = None
+        unchanged = stamp and stamp == self._current()
         super().close()
+        # Windows 最后一个写句柄关闭后才确定修改时间。先核对写入现场，再登记最终时间。
+        if unchanged:
+            try:
+                info = self._path.lstat()
+                if stamp[:3] == (info.st_dev, info.st_ino, info.st_size):
+                    runtime_paths.record_managed_file(self._path)
+            except OSError:
+                pass
 
 
 def append_job_line(path: Path, line: str) -> None:
@@ -145,11 +171,11 @@ def start_global_logging(directory: Path) -> None:
         try:
             runtime_paths.ensure_private_directory(directory)
             with ExitStack() as files:
-                user = ManagedLogHandler(directory / "user.log", encoding="utf-8",
+                user = ManagedLogHandler(directory / f"{_SESSION_TIME}_user.log", encoding="utf-8",
                                            maxBytes=5 * 1024 ** 2, backupCount=3)
                 files.callback(user.close)
                 user.setFormatter(_UserFormatter("%(asctime)s %(message)s"))
-                debug = ManagedLogHandler(directory / "debug.log", encoding="utf-8",
+                debug = ManagedLogHandler(directory / f"{_SESSION_TIME}_debug.log", encoding="utf-8",
                                             maxBytes=50 * 1024 ** 2, backupCount=3)
                 files.callback(debug.close)
                 debug.setFormatter(_ScrubFormatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))

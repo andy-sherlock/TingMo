@@ -37,7 +37,7 @@ console.log(JSON.stringify({before,after:nodes.vbSub.textContent,
     result = _run_node(script)
     assert result["before"] == "处理中"
     assert result["after"] == result["card"]
-    assert ("成品已保存" if ready else "未能确认本轮成品") in result["after"]
+    assert ("已保存到目标文件夹" if ready else "未能确认本轮成品") in result["after"]
     assert "人名地名可能不一致" in result["warning"]
     assert result["otherRunning"]
 
@@ -167,7 +167,7 @@ showVideoBox('A.mp4','5MB 视频文件');
 handleFoundJob({found:true,state:state('known','done'),details:details('日常')},'A.mp4');
 console.log(JSON.stringify([first,$('vbSub').textContent,$('step-known').textContent]));
 """
-    assert _run_node(script) == ["已完成，成品已保存到目标文件夹"] * 3
+    assert _run_node(script) == ["已保存到目标文件夹"] * 3
 
 
 def test_late_partial_details_do_not_replace_a_newer_round():

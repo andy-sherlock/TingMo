@@ -59,8 +59,11 @@ fn append_log(data: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
 // NSIS 只负责在各个真实步骤取时间，资料归属和追加写入沿用后台启动日志的规则。
 fn save_install_log(app: &Path, exe: &Path, session: &OsStr) -> io::Result<()> {
     let session = session.to_str().ok_or_else(unsafe_path)?;
-    let (pid, utc_ms) = session.split_once('-').ok_or_else(unsafe_path)?;
-    if pid.parse::<u32>().is_err() || utc_ms.parse::<u64>().is_err() {
+    let (started, pid) = session.rsplit_once('-').ok_or_else(unsafe_path)?;
+    let pattern = started
+        .bytes()
+        .map(|c| if c.is_ascii_digit() { b'0' } else { c });
+    if !pattern.eq(*b"0000-00-00_000000") || !numbered(pid) || pid.parse::<u32>().is_err() {
         return Err(unsafe_path());
     }
     let source = exe.with_file_name("tingmo-install-timing.log");
@@ -530,17 +533,17 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    fn read(root: &Path) -> io::Result<Self> {
+    fn read(root: &Path, migrating: bool) -> io::Result<Self> {
         let mut result = Self {
             files: vec![],
             dirs: vec![],
             unknown: vec![],
         };
-        result.visit(root, root)?;
+        result.visit(root, root, migrating)?;
         Ok(result)
     }
 
-    fn visit(&mut self, root: &Path, dir: &Path) -> io::Result<()> {
+    fn visit(&mut self, root: &Path, dir: &Path, migrating: bool) -> io::Result<()> {
         self.dirs.push(Folder::new(dir, true)?);
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
@@ -550,7 +553,7 @@ impl Snapshot {
             if crate::update::cache::is_redirect(&meta) || !known_entry(relative, meta.is_dir()) {
                 self.unknown.push(path);
             } else if meta.is_dir() {
-                self.visit(root, &path)?;
+                self.visit(root, &path, migrating)?;
             } else {
                 if !meta.is_file() {
                     return Err(unsafe_path());
@@ -560,7 +563,9 @@ impl Snapshot {
                     exclusive_read(&path)
                         .map_err(|e| io::Error::other(format!("{}：{e}", path.display())))?,
                 );
-                self.files.push((relative.into(), receipt(&path, None)?));
+                // 跨目录迁移需要核对复制内容。自定义卸载只记录文件身份。
+                self.files
+                    .push((relative.into(), receipt(&path, (!migrating).then_some(""))?));
             }
         }
         Ok(())
@@ -610,7 +615,7 @@ impl Snapshot {
         self.verify_entries()?;
         for (rel, saved) in &self.files {
             let path = root.join(rel);
-            if receipt(&path, None)? != *saved {
+            if receipt(&path, saved.sha256.is_empty().then_some(""))? != *saved {
                 return Err(io::Error::other(format!("文件已变化：{}", path.display())));
             }
         }
@@ -648,7 +653,7 @@ fn copy_profile(
 ) -> io::Result<Snapshot> {
     idle(old)?;
     verify_profile(old)?;
-    let snapshot = Snapshot::read(old)?;
+    let snapshot = Snapshot::read(old, true)?;
     // 未识别的数据库片段可能属于另一个版本的窗口。保留整份数据库供恢复。
     if let Some(path) = snapshot.unknown.iter().find(|p| {
         p.starts_with(old.join("Default/Local Storage"))
@@ -717,7 +722,7 @@ fn clean_profile(
         return fs::remove_dir(path);
     }
     verify_profile(path)?;
-    let snapshot = Snapshot::read(path)?;
+    let snapshot = Snapshot::read(path, false)?;
     idle(path)?;
     snapshot.remove(path)
 }
@@ -781,10 +786,18 @@ fn cleanup_profiles(
 }
 
 fn uninstall_report(app: &Path, exe: &Path) -> io::Result<()> {
+    // 维护面板已退出。只检查本份浏览器资料的占用，不再启动 PowerShell 查询全机进程。
     let notices = cleanup_profiles(
         &data_for_app(app)?,
         legacy_profile().as_deref(),
-        &wait_until_idle,
+        &|profile| {
+            let lock = profile.join("Default/Local Storage/leveldb/LOCK");
+            if present(&lock)? {
+                check_direct(&lock)?;
+                drop(exclusive_read(&lock)?);
+            }
+            Ok(())
+        },
     )?;
     if !notices.is_empty() {
         let mut output = File::create_new(exe.with_file_name("tingmo-webview-kept.txt"))?;
@@ -1097,19 +1110,40 @@ mod tests {
         let f = Install::new(false);
         let helper = f.base.join("TingMo-layout.exe");
         let scratch = helper.with_file_name("tingmo-install-timing.log");
-        let log = f.data.join("logs").join("installer-42-1700000000000.log");
+        let session = OsStr::new("2026-12-19_072730-42");
+        let log = f
+            .data
+            .join("logs")
+            .join("installer-2026-12-19_072730-42.log");
+        let legacy = "installer-42-1700000000000.log";
+        append_log(&f.data, legacy, b"previous installation\n").unwrap();
         for mark in ["stage=install_start\n", "stage=first_launch_requested\n"] {
             fs::write(&scratch, mark).unwrap();
-            save_install_log(&f.app, &helper, OsStr::new("42-1700000000000")).unwrap();
+            save_install_log(&f.app, &helper, session).unwrap();
             assert!(owned_or_new(&log));
+        }
+        let inventory = super::super::custom_cleanup::backend(&f.app, None).unwrap();
+        let preview: serde_json::Value = serde_json::from_slice(&inventory).unwrap();
+        for path in [&log, &f.data.join("logs").join(legacy)] {
+            assert!(preview["cleanup_targets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["kind"] == "logs" && item["path"] == path.to_str().unwrap()));
         }
         assert_eq!(
             fs::read_to_string(&log).unwrap(),
             "stage=install_start\nstage=first_launch_requested\n"
         );
         fs::write(&log, b"my own file").unwrap();
-        assert!(save_install_log(&f.app, &helper, OsStr::new("42-1700000000000")).is_err());
-        assert!(save_install_log(&f.app, &helper, OsStr::new("../settings")).is_err());
+        assert!(save_install_log(&f.app, &helper, session).is_err());
+        for invalid in [
+            "../settings",
+            "2026-12-19_072730-../42",
+            "2026-12-19_07/730-42",
+        ] {
+            assert!(save_install_log(&f.app, &helper, OsStr::new(invalid)).is_err());
+        }
         assert_eq!(fs::read(log).unwrap(), b"my own file");
     }
 }

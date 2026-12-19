@@ -56,7 +56,7 @@ def draft(tmp_path, monkeypatch):
         monkeypatch.setattr(worker, handler, None)
     try:
         yield SimpleNamespace(root=root, job=job, txt=txt, seg=seg, meta=meta, cfg=cfg, run=run_id,
-                              output=root / "成品", started=started, logs=root / "logs" / job.name)
+                              output=root / "成品", started=started, logs=worker.job_log_directory(root / "logs", job.name))
     finally:
         for logger, handler in [(worker._user_log, worker._file_handler_user),
                                 (logging.getLogger(), worker._file_handler_debug)]:
