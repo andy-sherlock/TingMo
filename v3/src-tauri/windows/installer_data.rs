@@ -811,10 +811,11 @@ mod tests {
 
     impl Install {
         fn new(previous_version: bool) -> Self {
-            let base = std::env::temp_dir()
-                .canonicalize()
-                .unwrap()
-                .join(crate::desktop_token().unwrap());
+            let temp_dir = std::env::temp_dir();
+            // Windows 的 canonicalize() 会加上安装器拒绝的路径前缀。
+            #[cfg(unix)]
+            let temp_dir = temp_dir.canonicalize().unwrap();
+            let base = temp_dir.join(crate::desktop_token().unwrap());
             let app = base.join("所选 新目录/App");
             let data = app.with_file_name("Data");
             let old = base.join("当前账户/com.tingmo.app").join(PROFILE);

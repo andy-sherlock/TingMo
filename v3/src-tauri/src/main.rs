@@ -2318,11 +2318,17 @@ mod tests {
             assert!(Instant::now() < deadline, "测试后台未能正常退出");
             thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(
-            backend.job.active_processes().unwrap(),
-            1,
-            "孙进程应仍在作业中"
-        );
+        // 父进程退出后，Windows 的作业统计可能稍晚才更新。
+        let job_deadline = Instant::now() + Duration::from_secs(2);
+        let active = loop {
+            let active = backend.job.active_processes().unwrap();
+            let remaining = job_deadline.saturating_duration_since(Instant::now());
+            if active == 1 || remaining.is_zero() {
+                break active;
+            }
+            thread::sleep(Duration::from_millis(10).min(remaining));
+        };
+        assert_eq!(active, 1, "孙进程应仍在作业中");
         backend.job.terminate().unwrap();
         assert_eq!(backend.job.active_processes().unwrap(), 0);
     }
