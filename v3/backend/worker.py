@@ -3061,6 +3061,7 @@ def _step_transcribe(stage, audio_path, transcript_path, model,
         started_monotonic = time.monotonic()
         primary_engine = None
         whisper_attempt = None
+        recognized_language = None
         last_sample = None
         organizing = "正在整理文稿" if config.get("outputMode") == "txt" else "正在整理字幕"
 
@@ -3092,7 +3093,7 @@ def _step_transcribe(stage, audio_path, transcript_path, model,
                 if position:
                     message += f" · 已处理 {position}音频"
             # 每次上报都会写任务记录。只在阶段、轮次、百分比变化或又听完十段时更新。
-            sample = (primary_engine, whisper_attempt, phase, percent, completed_segments // 10)
+            sample = (primary_engine, whisper_attempt, recognized_language, phase, percent, completed_segments // 10)
             if sample == last_sample:
                 return
             last_sample = sample
@@ -3111,6 +3112,7 @@ def _step_transcribe(stage, audio_path, transcript_path, model,
                 audio_total_duration=total_duration if duration_reliable else None,
                 audio_processed_duration=processed, audio_remaining_duration=remaining,
                 transcription_status=status,
+                **({"recognized_language": recognized_language} if recognized_language else {}),
                 **({"whisper_attempt": whisper_attempt} if whisper_attempt else {}),
             )
 
@@ -3119,7 +3121,7 @@ def _step_transcribe(stage, audio_path, transcript_path, model,
         progress_lock = threading.Lock()
 
         def _trans_progress(progress):
-            nonlocal primary_engine, whisper_attempt
+            nonlocal primary_engine, whisper_attempt, recognized_language
             if progress == -1:
                 return
             with progress_lock:
@@ -3128,6 +3130,8 @@ def _step_transcribe(stage, audio_path, transcript_path, model,
                         _emit_transcription_progress(int(progress))
                     return
                 phase = progress.get("phase") or "recognizing_speech"
+                if "recognized_language" in progress:
+                    recognized_language = progress["recognized_language"]
                 engine = progress.get("primary_engine")
                 attempt = progress.get("whisper_attempt")
                 completed = progress.get("completed_segments", 0)

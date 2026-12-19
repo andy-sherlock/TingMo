@@ -124,6 +124,14 @@ impl StartupLog {
         }
     }
 
+    fn material_selected(&self, kind: &str, time_ms: u64) {
+        if matches!(kind, "file" | "drop" | "link") {
+            self.event(&format!(
+                "tm_perf material.selected kind={kind} time_ms={time_ms}"
+            ));
+        }
+    }
+
     fn capture(&self, mut stream: impl Read + Send + 'static) -> thread::JoinHandle<()> {
         let log = self.clone();
         thread::spawn(move || {
@@ -298,6 +306,11 @@ fn desktop_startup_mark(
         now,
         &format!("page_ms={page_ms} page_utc_ms={page_utc_ms} lamps={count} green={ready}"),
     );
+}
+
+#[tauri::command]
+fn desktop_material_selected(timing: tauri::State<'_, StartupTiming>, kind: &str, time_ms: u64) {
+    timing.log.material_selected(kind, time_ms);
 }
 
 #[cfg(not(windows))]
@@ -1916,6 +1929,7 @@ fn main() {
         .manage(update::Updates::default())
         .invoke_handler(tauri::generate_handler![
             desktop_startup_mark,
+            desktop_material_selected,
             desktop_backend_status,
             restart_desktop_backend,
             desktop_pick_video,
@@ -2150,9 +2164,15 @@ mod tests {
         assert_eq!(first.kind, "first_recorded");
         let from = clock.start + Duration::from_millis(100);
         first.record("webview_ready", from, from + Duration::from_millis(350), "");
+        first.log.material_selected("file", 1500);
+        first.log.material_selected("drop", 1600);
+        first.log.material_selected("/private/不应记录.mp4", 1700);
         let line = fs::read_to_string(&log.path).unwrap();
         assert!(line.contains("stage=webview_ready launch=first_recorded pid="));
         assert!(line.contains("utc_ms=1450 elapsed_ms=450 duration_ms=350"));
+        assert!(line.contains("tm_perf material.selected kind=file time_ms=1500"));
+        assert!(line.contains("tm_perf material.selected kind=drop time_ms=1600"));
+        assert!(!line.contains("不应记录"));
         let second = StartupTiming::new(StartupClock::new(), log);
         assert_eq!(second.kind, "reopen");
         assert!(second

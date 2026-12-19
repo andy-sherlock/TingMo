@@ -1058,8 +1058,17 @@ function showVideoBox(name,sub,jobId=null){
 
 // ============ Upload ============
 const dz=$('dz'),fi=$('fileInput'),df=$('dzFile'),sbtn=$('startBtn'),lpi=$('localPathInput'),uri=$('urlInput');
-function selectDesktopPath(path){
-  if(path&&!settingsLocked)selectFile({name:path.split(/[\\/]/).pop()},path);
+function recordMaterialSelection(kind){
+  const timeMs=Date.now();
+  const invoke=window.__TAURI_INTERNALS__?.invoke;
+  // 桌面壳先于后台就绪，用户在冷启动时选片也能立即留下时间点。
+  const request=invoke?invoke('desktop_material_selected',{kind,timeMs}):
+    fetch('/api/timing/material-selected',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({kind,time_ms:timeMs})});
+  void request.catch(()=>{});
+}
+function selectDesktopPath(path,selectionKind='file'){
+  if(path&&!settingsLocked)selectFile({name:path.split(/[\\/]/).pop()},path,selectionKind);
 }
 dz.addEventListener('click',async()=>{
   if(!window.__TAURI_INTERNALS__?.invoke){fi.value='';fi.click();return}
@@ -1077,13 +1086,13 @@ if(window.__TAURI__?.event){
     // Wry 的 macOS 坐标来自 AppKit（点），Windows 来自屏幕像素。
     const ratio=/Macintosh/i.test(navigator.userAgent)?1:(window.devicePixelRatio||1);
     const target=document.elementFromPoint(position.x/ratio,position.y/ratio);
-    if(target?.closest('#dz,#videoBox'))selectDesktopPath(payload.paths?.[0]);
+    if(target?.closest('#dz,#videoBox'))selectDesktopPath(payload.paths?.[0],'drop');
   }).catch(()=>{showToast('桌面拖放初始化失败，仍可点击选片')});
 }
 dz.addEventListener('dragover',e=>{e.preventDefault();dz.classList.add('active')});
 dz.addEventListener('dragleave',()=>dz.classList.remove('active'));
-dz.addEventListener('drop',e=>{e.preventDefault();dz.classList.remove('active');const f=e.dataTransfer?.files?.[0];if(f)selectFile(f)});
-fi.addEventListener('change',()=>{const f=fi.files[0];if(f)selectFile(f)});
+dz.addEventListener('drop',e=>{e.preventDefault();dz.classList.remove('active');const f=e.dataTransfer?.files?.[0];if(f&&!settingsLocked)selectFile(f,null,'drop')});
+fi.addEventListener('change',()=>{const f=fi.files[0];if(f&&!settingsLocked)selectFile(f,null,'file')});
 lpi.addEventListener('input',()=>{
   $('vbSub').videoChoice={};
   const p=lpi.value.trim();
@@ -1096,7 +1105,10 @@ lpi.addEventListener('input',()=>{
   if(p){State.autoSource=false;State.localPath=p;State.desktopSourcePath=null;State.videoFile=null;State.sourceUrl=null;uri.value='';State.doneJobConfig=null;df.style.display='none';sbtn.disabled=false;refreshStartBtn()}
   else{State.localPath=null;refreshStartBtn()}
 });
+lpi.addEventListener('change',()=>{if(State.localPath&&!settingsLocked)recordMaterialSelection('file')});
+let linkSelectionPending=false;
 uri.addEventListener('input',()=>{
+  linkSelectionPending=true;
   $('vbSub').videoChoice={};
   State.autoSource=false;
   const u=uri.value.trim();
@@ -1109,6 +1121,7 @@ uri.addEventListener('paste',()=>requestAnimationFrame(()=>{if(uri.value.trim()=
 uri.addEventListener('change',()=>{
   const u=uri.value.trim();
   if(u&&/^https?:\/\//i.test(u)){
+    if(linkSelectionPending){linkSelectionPending=false;recordMaterialSelection('link')}
     showVideoBox(u.split('/').pop().split('?')[0]||'在线视频','视频链接');
     setScene('selected');refreshStartBtn();
   }
@@ -1138,9 +1151,10 @@ function rejectInput(name,kind){
   }
 }
 // 桌面原生选片和拖放传入真实绝对路径，浏览器文件对象走上传。
-function selectFile(f, sourcePath=null){
+function selectFile(f, sourcePath=null, selectionKind=null){
   const kind=fileKind(f.name);
   if(kind!=='video'&&kind!=='audio'){rejectInput(f.name,kind);return}
+  if(selectionKind)recordMaterialSelection(selectionKind);
   State.autoSource=false;
   State.videoFile=f;State.desktopSourcePath=sourcePath;State.localPath=null;lpi.value='';State.sourceUrl=null;uri.value='';State.doneJobConfig=null;
   const size=Number.isFinite(f.size)?(f.size/1024/1024).toFixed(0)+'MB':'';
@@ -1163,7 +1177,7 @@ $('videoChangeBtn').addEventListener('click',()=>{
 });
 const _vb=$('videoBox');
 _vb.addEventListener('dragover',e=>{e.preventDefault()});
-_vb.addEventListener('drop',e=>{e.preventDefault();const f=e.dataTransfer?.files?.[0];if(f&&!settingsLocked)selectFile(f)});
+_vb.addEventListener('drop',e=>{e.preventDefault();const f=e.dataTransfer?.files?.[0];if(f&&!settingsLocked)selectFile(f,null,'drop')});
 // 浏览器模式下，拖偏到空白处时阻止默认导航。桌面拖放由上面的坐标检查处理。
 const _blockDragNav=e=>{
   const dt=e.dataTransfer;if(!dt)return false;
@@ -1213,7 +1227,6 @@ const commonLanguages=['en','zh','ja','ru','ko'];
 const languageNames={en:'英语',zh:'中文',ja:'日语',ru:'俄语',ko:'韩语',yue:'粤语',jw:'爪哇语'};
 const regionNames=new Intl.DisplayNames(['zh-CN'],{type:'language'});
 let allSourceLanguages=[], languageRequest=null, menuKind='';
-let preferenceWrites=Promise.resolve();
 function languageName(code){
   if(Object.hasOwn(languageNames,code))return languageNames[code];
   try{return regionNames.of(code)||code}catch{return code}
@@ -1251,13 +1264,9 @@ function choosePreference(key,value){
   if(key==='source_language')State.autoSource=false;
   State.settings[key]=value;
   startupSettingsEdited=true;
-  if(startupSettingsBaseline)(State.startupPreferenceEdits??={})[key]=value;
+  State.pendingPreferences={...State.pendingPreferences,[key]:value};
   refreshStartBtn();
-  // 快速连续点选时，按点击顺序落盘。普通设置和任务恢复不写这个接口。
-  preferenceWrites=preferenceWrites.then(async()=>{
-    const response=await fetch('/api/preferences',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({[key]:value})});
-    if(!response.ok)throw new Error();
-  }).catch(()=>showToast('本次选择已生效，但未能记住。请重新点选以保存。'));
+  if(startupPhase==='ready')flushPreferences().catch(()=>showToast('本次选择已生效，但未能记住。请重新点选以保存。'));
 }
 function closeHomeMenu(focus=false){
   if(!menuKind)return;
@@ -1929,10 +1938,7 @@ async function startGate(button,onChoice,config){
   if(config){
     const lang=config.source_language;
     if(config.outputMode==='txt'||['zh','yue','auto'].includes(lang)||hasTranslationKey())return {};
-    setInfoModal('填写翻译密钥','当前选择的是'+languageName(lang)+'原声。生成中文字幕需要翻译密钥。可以填写后开始，也可以返回更改原声语言或导出纯文稿。',[
-      {label:'去填写',primary:true,onClick:()=>{openSettingsDrawer('api');openKeyGuide()}},{label:'取消'}
-    ]);
-    return null;
+    return {matchOnly:true};
   }
   // 返回本次任务要额外带上的设置（{} 或 {aiTranslateOnly:true}）；null = 不开始、不锁设置。
   // 转圈的是被点的那个按钮（开始 / 卡片上的继续、重试）。P512：Key 由后台从设置文件读。
@@ -2052,6 +2058,8 @@ $('apiKeyInput').addEventListener('blur',fetchAndFillModels);
 $('apiEndpoint').addEventListener('blur',fetchAndFillModels);
 
 $('apiAddBtn').addEventListener('click',async()=>{
+  const fillingMissing=settingsLocked;
+  if(fillingMissing&&(_editingKeyIdx>=0||hasTranslationKey()))return;
   const platform=$('apiPlatform').value;
   const name=$('apiName').value.trim();
   const key=$('apiKeyInput').value.trim();
@@ -2079,9 +2087,19 @@ $('apiAddBtn').addEventListener('click',async()=>{
   cancelEdit();
   buildKeyList();
   const saved=await saveConfig();
-  if(!saved){showToast('密钥尚未保存，请稍后重新保存。');return}
+  if(!saved){
+    if(fillingMissing){
+      const index=State.settings.apiKeys.indexOf(entry);
+      if(index>=0)State.settings.apiKeys.splice(index,1);
+      buildKeyList();
+    }
+    showToast('密钥尚未保存，请稍后重新保存。');return
+  }
   if(!settingsLocked)refreshStartBtn();
-  else document.querySelectorAll('.job-key-hint').forEach(el=>el.hidden=true);
+  else{
+    lockFilledKeyForm();
+    document.querySelectorAll('.job-key-hint').forEach(el=>el.hidden=true);
+  }
   if(pendingKeyResume)await continueAfterKey();
   else if(settingsLocked)showToast('密钥已保存，本次任务翻译前会读取。');
 });
@@ -2146,6 +2164,7 @@ function _checkFormDirty(){
 }
 
 function editKey(i){
+  if(settingsLocked)return;
   const k=State.settings.apiKeys[i];
   if(!k) return;
   _editingKeyIdx=i;
@@ -2247,6 +2266,18 @@ $('styleConfirmBtn').addEventListener('click',()=>{
 // ============ Config Persistence ============
 let _configSavePromise=Promise.resolve(true);
 let startupSettingsBaseline=null, startupSettingsEdited=false, configNeedsSave=false;
+let preferenceWrites=Promise.resolve();
+function flushPreferences(){
+  const save=async()=>{
+    while(State.pendingPreferences){
+      const edits=State.pendingPreferences;
+      const response=await fetchWithTimeout('/api/preferences',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(edits)},3000);
+      if(!response.ok)throw new Error('首页偏好尚未保存');
+      if(State.pendingPreferences===edits)delete State.pendingPreferences;
+    }
+  };
+  return preferenceWrites=preferenceWrites.then(save,save);
+}
 function saveConfig(){
   const {model,apiKeys,style,outputMode,subtitles,savePath,transcriptionTier}=State.settings;
   const cfg=JSON.parse(JSON.stringify({model,apiKeys,style,outputMode,subtitles,savePath,transcriptionTier}));
@@ -2292,7 +2323,7 @@ async function loadConfig(){
   const edits={};
   const changed=(a,b)=>JSON.stringify(a)!==JSON.stringify(b);
   for(const [key,value] of Object.entries(State.settings)){
-    if(changed(value,before[key]))edits[key]=value;
+    if(!Object.hasOwn(State.pendingPreferences||{},key)&&changed(value,before[key]))edits[key]=value;
   }
   if(edits.style){
     edits.style={...config.style,...Object.fromEntries(Object.entries(edits.style).filter(([key,value])=>changed(value,before.style[key])))};
@@ -2301,8 +2332,7 @@ async function loadConfig(){
   configNeedsSave=Object.keys(edits).length>0;
   startupSettingsEdited ||= configNeedsSave;
   startupSettingsBaseline=null;
-  applyConfig({...config,...edits,...State.startupPreferenceEdits});
-  delete State.startupPreferenceEdits;
+  applyConfig({...config,...edits,...State.pendingPreferences});
   syncUI();updateSavePathDisplay();
 }
 
@@ -2860,9 +2890,20 @@ async function startJob(){
     if(!gateCfg&&box.videoChoice===choice&&choice.unlockAfterCancel)checkAllDone()
     delete choice.unlockAfterCancel;return
   }
-  const cfg={...runSettings,...gateCfg};
+  const {matchOnly,...overrides}=gateCfg;
+  const cfg={...runSettings,...overrides};
+  const submitPath=matchOnly?'/api/match-job':'/api/jobs';
   const submitted=(d,name)=>{
     const current=box.videoChoice===choice;
+    if(matchOnly&&!d.found){
+      if(current){
+        checkAllDone();refreshStartBtn();
+        setInfoModal('填写翻译密钥','当前选择的是'+languageName(cfg.source_language)+'原声。这份素材需要新翻译。可以填写密钥，也可以更改原声语言或导出纯文稿。',[
+          {label:'去填写',primary:true,onClick:()=>{openSettingsDrawer('api');openKeyGuide()}},{label:'取消'}
+        ]);
+      }
+      return;
+    }
     if(d.found){handleFoundJob(d,name,current)}
     else{
       addJobCard(d.id,name,cfg,Boolean(sourceUrl));connectCard(d.id);saveActiveJobs();
@@ -2881,10 +2922,10 @@ async function startJob(){
   // ── 本地路径模式 ──
   if(localPath){
     sbtn.disabled=true;sbtn.textContent='读取本地文件中…';
-    if(!settingsLocked){lockUI();settingsLocked=true}
+    if(!matchOnly&&!settingsLocked){lockUI();settingsLocked=true}
     try{
       // P494：地址放请求外层（后台在外层读）；最终桌面版拖进来的地址也走这里
-      const r=await fetch('/api/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({local_path:localPath,config:JSON.stringify(cfg)})});
+      const r=await fetch(submitPath,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({local_path:localPath,config:JSON.stringify(cfg)})});
       if(!r.ok){
         const err=await r.json().catch(()=>({error:'读取失败'}));
         if(r.status===403&&err.error==='license_required')showLicenseModal();
@@ -2899,10 +2940,10 @@ async function startJob(){
   // ── URL 直传模式（P174：B站/YouTube 链接直传） ──
   if(sourceUrl){
     sbtn.disabled=true;sbtn.textContent='正在提交链接…';
-    if(!settingsLocked){lockUI();settingsLocked=true}
+    if(!matchOnly&&!settingsLocked){lockUI();settingsLocked=true}
     const urlFname=sourceUrl.split('/').pop().split('?')[0]||'在线视频';
     try{
-      const r=await fetch('/api/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:sourceUrl,config:JSON.stringify(cfg)})});
+      const r=await fetch(submitPath,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:sourceUrl,config:JSON.stringify(cfg)})});
       if(!r.ok){
         const err=await r.json().catch(()=>({error:'提交链接失败'}));
         if(r.status===403&&err.error==='license_required')showLicenseModal();
@@ -2916,11 +2957,11 @@ async function startJob(){
 
   // ── 文件上传模式（XMLHttpRequest for progress） ──
   sbtn.disabled=true;sbtn.textContent='正在上传文件…';
-  if(!settingsLocked){lockUI();settingsLocked=true}
+  if(!matchOnly&&!settingsLocked){lockUI();settingsLocked=true}
   const fd=new FormData();fd.append('file',file);fd.append('config',JSON.stringify(cfg));
   const xhr=new XMLHttpRequest();
   const desktopUpload=typeof desktopInvoke!=='undefined'&&desktopInvoke;
-  xhr.open('POST',desktopUpload?backendUrl('/api/jobs'):'/api/jobs');
+  xhr.open('POST',desktopUpload?backendUrl(submitPath):submitPath);
   if(desktopUpload){
     xhr.setRequestHeader('X-TingMo-Desktop',desktopToken);
     desktopWrites++;
@@ -2947,14 +2988,21 @@ sbtn.addEventListener('click',()=>{
 });
 
 function resetAllJobs(){Object.keys(activeJobs).forEach(jid=>cancelCard(jid));settingsLocked=false;unlockUI();refreshStartBtn()}
+function lockFilledKeyForm(){
+  if(hasTranslationKey()){
+    const row=$('apiRow');row.inert=true;row.classList.add('disabled-ctl');
+  }
+}
 function lockUI(disableStart=true){
+  if(_editingKeyIdx>=0)cancelEdit();
+  lockFilledKeyForm();
   const drawer=$('settingsDrawer');
   for(const section of drawer.querySelectorAll('.acc-item:not([data-acc="smart-translate"])')){
     section.inert=true;section.classList.add('disabled-ctl');section.classList.remove('open');
   }
   if(drawer.classList.contains('open'))toggleAcc('smart-translate',true);
   document.querySelector('.app')?.classList.add('scene-locked');
-  for(const id of ['mainTierToggle','languageLine','outputBtn','edgeHoverToggle']){
+  for(const id of ['mainTierToggle','languageLine','outputBtn','edgeHoverToggle','apiKeyList']){
     const el=$(id);el.inert=true;el.classList.add('disabled-ctl');
   }
   closeHomeMenu();
@@ -4183,7 +4231,11 @@ async function pollStartup(){
       if(!cudaEnabling)setBackendReconnecting(true);
     }
   }finally{
-    if(current()&&startupPhase!=='failed'&&(desktopInvoke||startupPhase!=='ready')){
+    // 选片和开始无需等待偏好写盘。暂时写不成时，下一次健康检查再补写。
+    if(current()&&healthOK&&startupPhase==='ready'&&State.pendingPreferences){
+      await flushPreferences().catch(()=>{});
+    }
+    if(current()&&startupPhase!=='failed'&&(desktopInvoke||startupPhase!=='ready'||State.pendingPreferences)){
       clearTimeout(backendPollTimer);
       backendPollTimer=setTimeout(pollStartup,startupPhase==='ready'||Date.now()>backendDeadline?2000:500);
     }

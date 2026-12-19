@@ -5,6 +5,7 @@ import shutil, tempfile
 import http.client
 import hmac
 import stat
+from contextlib import nullcontext
 from pathlib import Path
 
 import uvicorn
@@ -440,7 +441,7 @@ def _checked_save_state(job_dir: Path, source: dict) -> dict:
             source = {**source, "file_hash": meta.get("file_hash")}
     material = verified_export(job_dir, source)
     if (not material and _actual_output_mode(source) == "srt" and not source.get("export_id")
-            and source.get("resume_action") != "save"):
+            and (source.get("resume_action") != "save" or source.get("assets") == ["translated_rows"])):
         # 旧任务的“保存中”字样不证明有完整译稿。只沿用能与快照逐句对应的缓存。
         checkpoint = _matching_checkpoint(job_dir, source)
         if checkpoint:
@@ -452,7 +453,8 @@ def _checked_save_state(job_dir: Path, source: dict) -> dict:
                     and isinstance(snapshot.get("items"), dict)
                     and all(job_state.is_valid_saved_translation(r["zh"])
                             and snapshot["items"].get(str(r["id"])) == r["zh"].strip() for r in rows)):
-                return dict(source, resume_action="save", recovery_actions=["change_save_location"],
+                return dict(source, failure_kind="product_delivery_failed", error="完整译文仍在，可以换个位置继续保存字幕。",
+                            resume_action="save", recovery_actions=["change_save_location"],
                             assets=["translated_rows"], missing_outputs=["srt"])
     mode = material["actual_output_mode"] if material else _actual_output_mode(source)
     files = verified_delivery(job_dir, source.get("run_id"), mode, material["results"] if material else source,
@@ -1340,6 +1342,15 @@ def source_languages():
     return {"common": COMMON_SOURCE_LANGUAGES, "supported": SUPPORTED_SOURCE_LANGUAGES}
 
 
+@app.post("/api/timing/material-selected")
+def log_material_selection(payload: dict):
+    kind, time_ms = payload.get("kind"), payload.get("time_ms")
+    if kind not in ("file", "drop", "link") or type(time_ms) is not int or time_ms < 0:
+        return JSONResponse({"error": "素材选择时间点无效"}, status_code=400)
+    _log.info("tm_perf material.selected kind=%s time_ms=%d", kind, time_ms)
+    return {"ok": True}
+
+
 @app.post("/api/preferences")
 def save_preferences(payload: dict):
     from .config_manager import save_manual_preferences
@@ -2123,7 +2134,7 @@ def _safe_upload_name(name) -> str:
     return f"video{suffix.lower()}" if bad else base
 
 
-async def _prepare_upload_job(request: Request):
+async def _prepare_upload_job(request: Request, staging_dir=None):
     form = await request.form()
     file = form.get("file")
     cfg = _normalize_job_config(form.get("config", "{}"), form.get("source_language"))
@@ -2132,7 +2143,7 @@ async def _prepare_upload_job(request: Request):
         return JSONResponse({"error": "请选择视频文件或输入本地路径"}, status_code=400)
 
     try:
-        jid, job_dir = _new_job_dir()
+        jid, job_dir = (None, Path(staging_dir)) if staging_dir else _new_job_dir()
     except OSError:
         return JSONResponse({"error": _TASK_DIRECTORY_ERROR}, status_code=400)
     # 将安全处理后的文件名保留在当前任务目录中。
@@ -2385,7 +2396,7 @@ def _existing_job_source(existing: dict, old_jid: str, old_job_dir: Path) -> dic
     return source
 
 
-def _handle_existing_job(existing: dict, job_dir: Path | None, video_path, cfg: dict):
+def _handle_existing_job(existing: dict, job_dir: Path | None, video_path, cfg: dict, match_only=False):
     """新提交命中同身份旧任务：只认出、返回原卡片，不启动（D-1 补修 C2）。
 
     中断 / 出错 → 原卡片，用户点「一键继续 / 继续」走 /resume 才开跑；
@@ -2422,8 +2433,10 @@ def _handle_existing_job(existing: dict, job_dir: Path | None, video_path, cfg: 
         if problem:
             # 「继续」走不通（缓存坏了 / 链接任务没下载完）：用户照提示重新提交原视频，就用这次的视频重跑，
             # Key 由后台从设置文件读（P512）。
-            _log.info("[job:%s] 无法继续（%s），按重新提交重跑", old_jid, problem)
             _discard_prepared_job(job_dir, old_job_dir)
+            if match_only:
+                return {"found": False}
+            _log.info("[job:%s] 无法继续（%s），按重新提交重跑", old_jid, problem)
             this_run = _this_run_settings(cfg)
             if isinstance(this_run, JSONResponse):
                 this_run = {}
@@ -2780,9 +2793,9 @@ def _task_api_keys(cfg):
     return _current_api_keys()
 
 
-def _submit_prepared_job(prepared: dict):
+def _submit_prepared_job(prepared: dict, match_only=False):
     cfg = prepared["cfg"]
-    cfg["apiKeys"] = _task_api_keys(cfg)
+    cfg["apiKeys"] = [] if match_only else _task_api_keys(cfg)
     jid = prepared["jid"]
     job_dir = prepared["job_dir"]
     file_hash = prepared["file_hash"]
@@ -2798,34 +2811,49 @@ def _submit_prepared_job(prepared: dict):
                 current = GLOBAL_HASH_INDEX.get(tk)
                 if current is None or current["job_id"] != old_job_id:
                     break
-                response = _handle_existing_job(current, job_dir, video_path, cfg)
+                response = _handle_existing_job(current, job_dir, video_path, cfg, match_only)
                 if response is not None:
                     return _sanitize_task_payload(response)
                 # 未经删除接口已从磁盘消失的旧目录，仍按原有规则试下一张历史卡。
                 if GLOBAL_HASH_INDEX.get(tk) is current:
                     break
 
+        if match_only:
+            _discard_prepared_job(job_dir)
+            return {"found": False}
         return _start_new_job(jid, job_dir, video_path, cfg, file_hash, tk)
 
 
 @app.post("/api/jobs")
 async def create_job(request: Request):
+    return await _create_or_match_job(request, match_only=False)
+
+
+@app.post("/api/match-job")
+async def match_job(request: Request):
+    """缺密钥时仍可找回同素材、同设置的旧卡，不在匹配请求里启动任务。"""
+    return await _create_or_match_job(request, match_only=True)
+
+
+async def _create_or_match_job(request: Request, *, match_only: bool):
     denied = _require_license()
     if denied is not None:
         return denied
     started = time.monotonic_ns()
     start_ms = time.time_ns() // 1_000_000
-    content_type = request.headers.get("content-type", "")
-    try:
-        prepared = (await _prepare_json_job(request) if "json" in content_type
-                    else await _prepare_upload_job(request))
-    except ValueError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
-    if isinstance(prepared, JSONResponse):
-        return prepared
-    result = await asyncio.to_thread(_submit_prepared_job, prepared)
-    if isinstance(result, dict):
-        jid = result.get("id") or result.get("job_id")
+    is_upload = "json" not in request.headers.get("content-type", "")
+    # 只找旧卡的上传件没有任务归属。未被旧任务接收的临时副本随请求回收。
+    staging = tempfile.TemporaryDirectory(prefix="tingmo-match-") if match_only and is_upload else nullcontext()
+    with staging as folder:
+        try:
+            prepared = (await _prepare_upload_job(request, folder) if is_upload
+                        else await _prepare_json_job(request))
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        if isinstance(prepared, JSONResponse):
+            return prepared
+        result = await asyncio.to_thread(_submit_prepared_job, prepared, match_only)
+    if isinstance(result, dict) and (jid := result.get("id") or result.get("job_id")):
         source = JOBS.get(jid) or GLOBAL_HASH_INDEX.get(JOB_ID_TO_HASH.get(jid), {})
         _log.info("tm_perf task.submit start_ms=%d duration_us=%d job_id=%s run_id=%s",
                   start_ms, (time.monotonic_ns() - started) // 1000, jid, source.get("run_id"))
@@ -2927,8 +2955,11 @@ def _repair_delivered_record(job_dir, meta):
             restored.update(record_project_source=record["source_sha256"], export_id=record["export_id"])
         _write_json_atomic(job_dir / "meta.json", restored)
     except (OSError, ProjectArchiveError) as exc:
-        _log_status_error(job_id, run_id, exc, step="补写交付记录", pending=meta)
-        return JSONResponse({"error": "成品仍在，任务记录未能写入。请检查磁盘后重试。"}, status_code=500)
+        # 新轮次还没有写成。界面和两份日志都沿用刚核实的原轮交付件。
+        recovery = save_recovery_fields(job_dir, meta, mode, None, files)
+        recovery["error"] = "成品仍在，任务记录未能写入。请检查磁盘后重试。"
+        _log_status_error(job_id, meta["run_id"], exc, step="补写交付记录", pending=meta, recovery=recovery)
+        return JSONResponse({"error": recovery["error"]}, status_code=500)
     JOBS[job_id] = {**restored, "id": job_id, "process_alive": False}
     with _JOB_INDEX_LOCK:
         _update_hash_index(job_id, restored["status"], restored)
@@ -3668,16 +3699,16 @@ def _sync_job_from_worker_message(job_id: str, message: dict):
         return job_state.build_public_task_state(j)
 
 
-def _log_status_error(job_id, run_id, exc, *, step="保存最终任务状态", pending=None):
+def _log_status_error(job_id, run_id, exc, *, step="保存最终任务状态", pending=None, recovery=None):
     source = JOBS.get(job_id)
     run_id = run_id or _authoritative_run_id(source)
     detail = save_error_detail(exc)
     signature = (run_id, step, hashlib.sha256(detail.encode()).hexdigest())
     previous = (source or {}).get("_logged_status_error")
-    if previous and previous["signature"] == signature:
-        return
-    job_dir = _job_entry(job_id)
-    recovery = _record_write_failure(job_dir, {**(source or {}), **(pending or {}), "run_id": run_id})
+    if recovery is None:
+        if previous and previous["signature"] == signature:
+            return
+        recovery = _record_write_failure(_job_entry(job_id), {**(source or {}), **(pending or {}), "run_id": run_id})
     fact = save_failure_fact(job_id, run_id, step, exc, recovery)
     debug, human = save_failure_lines(fact)
     legacy = "source_language" not in ((pending or {}).get("config") or (source or {}).get("config") or {})

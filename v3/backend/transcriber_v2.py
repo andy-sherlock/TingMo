@@ -2170,6 +2170,8 @@ def transcribe(audio_path: str, model_size: str = "large-v2",
         # 一票都没有 → 这个文件我们听不了 → 不写正式信封、不交付。
         # 分票不走这里：多数说了算（2026-08-29 方向变更）。
         raise LanguageEvidenceMissing(decision)
+    if progress_callback:
+        progress_callback({"phase": "preparing_recognition", "recognized_language": decision.language})
 
     results = []
     n_total = 0
