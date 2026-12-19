@@ -37,7 +37,7 @@ from backend.core.whisper_runner import (
     LanguageDecision,
     LanguageEvidenceMissing,
 )
-from backend.core.sentence_groups import alnum_content as _alnum_only
+from backend.core.sentence_groups import alnum_content as _alnum_only, word_separator
 from backend.core.vad_filter import compute_speech_ratio_via_vad
 from backend.core.hallucination_filter import (
     filter_hallucinations, find_impossible_instant_runs, time_overlap,
@@ -409,15 +409,11 @@ def _primary_source_text(primary_engine, qwen_chunks, whisper_segments, lang):
             if str(getattr(segment, "text", "") or "").strip()
         ]
     else:
-        return "".join(
+        parts = [
             str(word.get("text") or word.get("word") or "")
             for word in _flatten_primary_segment_words(whisper_segments)
-        ) if lang in ("ja", "zh", "ko") else " ".join(
-            str(word.get("text") or word.get("word") or "")
-            for word in _flatten_primary_segment_words(whisper_segments)
-        )
-    joiner = "" if lang in ("ja", "zh", "ko") else " "
-    return joiner.join(parts).strip()
+        ]
+    return word_separator(lang).join(parts).strip()
 
 
 def _delivery_source_text(segments, lang) -> str:
@@ -435,7 +431,7 @@ def _delivery_source_text(segments, lang) -> str:
     因此 `TranscriptionReceipt` 的守恒检查恒成立。**改动其中一个必须同时改另一个**
     ——守恒对不上是硬崩（`ValueError("主引擎收据原词不守恒")`），没有中间态。
     """
-    joiner = "" if lang in ("ja", "zh", "ko") else " "
+    joiner = word_separator(lang)
     return joiner.join(
         str(word.get("text") or word.get("word") or "")
         for word in _flatten_primary_segment_words(segments)
@@ -590,7 +586,7 @@ def merge_short_subtitle_fragments(segments, lang, max_gap=1.0,
     if not segments:
         return segments
     merged = []
-    joiner = "" if lang in ("ja", "zh", "ko") else " "
+    joiner = word_separator(lang)
     i = 0
     while i < len(segments):
         seg = segments[i]
@@ -781,7 +777,7 @@ def _pause_segment(words, start_id, lang, pause_threshold=0.5):
     if not words:
         return []
     words = sorted(words, key=lambda w: w["start"])
-    joiner = "" if lang in ("ja", "zh", "ko") else " "
+    joiner = word_separator(lang)
 
     segments = []
     buf = [words[0]]
@@ -914,7 +910,7 @@ def _find_uncovered_gaps(segments, total_start, total_end, min_gap=3.0):
 
 
 def _qwen_primary_assembly_params(lang):
-    joiner = "" if lang in ("ja", "zh", "ko") else " "
+    joiner = word_separator(lang)
     base_pause = 0.5
     max_span = 5.0 if lang == "ja" else 8.0
     max_chars = 25 if lang == "ja" else 40
@@ -992,7 +988,7 @@ def _assemble_qwen_words_on_whisper_boundaries(
     if not whisper_segments:
         return _pause_segment(qwen_words, 0, lang)
 
-    joiner = "" if lang in ("ja", "zh", "ko") else " "
+    joiner = word_separator(lang)
     seg_starts = [ws.start for ws in whisper_segments]
 
     word_to_seg = {}

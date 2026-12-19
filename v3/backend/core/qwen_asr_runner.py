@@ -24,6 +24,7 @@ from pathlib import Path
 
 from backend.core.checkpoint import UnsafeCachePath, ensure_no_symlink
 from backend.core.hardware_detector import torch_cuda_available
+from backend.core.sentence_groups import word_separator
 from backend.core.stage_timing import measure
 from backend.core.whisper_runner import empty_cuda_cache
 
@@ -224,15 +225,21 @@ _LANG_NAME = {
     "zh": "Chinese", "en": "English", "ja": "Japanese",
     "ko": "Korean", "de": "German", "fr": "French",
     "es": "Spanish", "it": "Italian", "pt": "Portuguese",
-    "ru": "Russian",
+    "ru": "Russian", "yue": "Cantonese", "ar": "Arabic",
+    "id": "Indonesian", "th": "Thai", "vi": "Vietnamese",
+    "tr": "Turkish", "hi": "Hindi", "ms": "Malay", "nl": "Dutch",
+    "sv": "Swedish", "da": "Danish", "fi": "Finnish", "pl": "Polish",
+    "cs": "Czech", "tl": "Filipino", "fa": "Persian", "el": "Greek",
+    "ro": "Romanian", "hu": "Hungarian", "mk": "Macedonian",
 }
 
 
 def _resolve_language(lang: str | None) -> str | None:
-    """Map short language code to full name for v0.0.6 transcribe()."""
-    if not lang or lang == "auto":
-        return None
-    return _LANG_NAME.get(lang, lang)
+    """千问只接受白名单中的全名；其他 Whisper 语种让千问自行判语。"""
+    value = (lang or "").strip().lower()
+    if value.capitalize() in _LANG_NAME.values():
+        return value.capitalize()
+    return _LANG_NAME.get(value)
 
 
 _DIAGNOSTIC_SENTENCE_ENDERS = frozenset(".!?…。！？")
@@ -554,8 +561,7 @@ def _chunked_diagnostic_payload(qwen_chunks: list, language: str) -> dict:
     与「程序丢字就报警」的底线冲突，并且会一并销毁幻觉证据。
 
     """
-    lang = (language or "").lower()
-    joiner = "" if lang in ("ja", "zh", "ko", "japanese", "chinese", "korean") else " "
+    joiner = word_separator(language)
     texts, words = [], []
     for chunk in qwen_chunks:
         if not isinstance(chunk, dict):
@@ -857,8 +863,7 @@ def chunk_words_checked(chunk: dict) -> tuple[list, bool]:
 
 
 def _join_segment_texts(segments: list, language: str) -> str:
-    lang = (language or "").lower()
-    joiner = "" if lang in ("ja", "zh", "ko", "japanese", "chinese", "korean") else " "
+    joiner = word_separator(language)
     return joiner.join((s.get("text") or "").strip()
                        for s in segments if (s.get("text") or "").strip())
 

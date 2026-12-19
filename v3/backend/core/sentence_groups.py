@@ -96,14 +96,19 @@ _ABBREVIATIONS = {
 _TRAILING_CLOSERS = "\"'”’」』）》)]}"
 
 
+def word_separator(language: str) -> str:
+    """拼回原话时使用的词间隔。韩语有词间空格。"""
+    primary = (language or "").lower().replace("_", "-").partition("-")[0]
+    return "" if primary in ("zh", "yue", "ja", "th", "lo", "my", "km",
+                              "chinese", "cantonese", "japanese", "thai") else " "
+
+
 def _language_uses_spaces(language: str, words: list[dict]) -> bool:
     normalized = (language or "auto").lower().replace("_", "-")
-    if normalized in _CJK_LANGUAGES:
-        return False
     if normalized != "auto":
-        return True
+        return bool(word_separator(normalized))
     joined = "".join(str(word.get("text", "")) for word in words)
-    return not bool(re.search(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]", joined))
+    return not bool(re.search(r"[\u3400-\u9fff\u3040-\u30ff]", joined))
 
 
 def alnum_content(text: str) -> str:
@@ -1227,8 +1232,8 @@ def merge_groups_split_on_refiner_removed_periods(
     if len(groups) < 2:
         return list(groups)
     normalized = (language or "auto").lower().replace("_", "-")
-    use_spaces = normalized not in _CJK_LANGUAGES
-    joiner = " " if use_spaces else ""
+    joiner = word_separator(normalized)
+    use_spaces = bool(joiner)
     if max_chars is None:
         max_chars = _DEFAULT_MAX_CHARS if use_spaces else _DEFAULT_MAX_CJK_CHARS
 

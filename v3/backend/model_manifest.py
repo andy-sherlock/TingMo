@@ -15,7 +15,6 @@ import json
 import os
 import stat
 from pathlib import Path, PureWindowsPath
-from tempfile import TemporaryDirectory
 
 from . import runtime_paths as paths
 from .core.safe_archive import write_json_archive
@@ -379,8 +378,7 @@ def download_model(target: Path, state: dict, fetch, *, only=None, stop_event=No
             for name in expected_files:
                 dst = safe_member(target, name)
                 previous[name] = paths.managed_receipt(dst) if os.path.lexists(dst) else None
-            with TemporaryDirectory(prefix=".tingmo-repair-", dir=target.parent) as temporary:
-                stage = Path(temporary)
+            with paths.private_temporary_directory(target.parent, prefix=".tingmo-repair-") as stage:
                 fetch(stage)
                 if file_issues(stage, {"files": list(expected_files.values())}):
                     raise IntegrityError("下载的文件未通过完整性核对。")

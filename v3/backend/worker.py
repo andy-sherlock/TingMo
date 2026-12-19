@@ -357,11 +357,13 @@ from backend.core.sentence_groups import (
     # 一组」用的必须是同一个数——各写各的就是 P368 那个病（同一件事两份，
     # 改了一份忘了另一份）。
     _DEFAULT_MAX_WORDS as _GROUP_MAX_WORDS,
+    alnum_content,
     build_llm_primary_boundary_prompt,
     group_qwen_raw_for_translation,
     group_qwen_raw_from_break_indices,
     group_qwen_raw_with_llm_primary_boundaries,
     parse_llm_primary_break_response,
+    word_separator,
 )
 from backend.transcriber_v2 import (
     transcribe as transcribe_v2,
@@ -2698,7 +2700,7 @@ def _source_checked_words(receipt, map_record, cache_dir):
             final_words = [w for i, w in enumerate(final_words) if i not in dropped]
         text = (receipt.source_text if not dropped else _join_segment_texts(
             final_words, getattr(receipt.language_decision, "language", "")))
-        return SimpleNamespace(words=final_words, text=text, stuck_note=stuck_note)
+        return SimpleNamespace(words=final_words, text=text, stuck_note=stuck_note, dropped=dropped)
 
     if map_record.get("map_status") != "ok" or not words:
         _log.info("源头检查跳过：人声地图不可用或没有词（map_status=%s）",
@@ -2764,25 +2766,55 @@ def _sound_reference_from_record(receipt, map_record, *, words=None):
     )
 
 
-def _original_source_segments(transcription, checked_words):
-    """保留识别段的原文和标点，只把已核准的词时间带入排版。"""
-    segments = transcription.segments
-    corrections = {
-        (old["text"], old["start"], old["end"]): (new["start"], new["end"])
-        for old, new in zip(transcription.receipt.source_words, checked_words)
-        if old["start"] != new["start"] or old["end"] != new["end"]
-    }
-    if corrections:
-        for seg in segments:
-            for index, word in enumerate(seg.words):
-                text = str(word.get("text") or word.get("word") or "").strip()
-                timing = corrections.get((text, word["start"], word["end"]))
-                if timing is not None:
-                    word["start"], word["end"] = timing
-                    if index == 0:
-                        seg.start = timing[0]
-                    if index == len(seg.words) - 1:
-                        seg.end = timing[1]
+def _original_source_segments(transcription, checked):
+    """按原词身份带回纠时和删词结果。未删词的识别段保留段上的原文和标点。"""
+    receipt = transcription.receipt
+    language = receipt.language_decision.language
+    remaining = iter(checked.words)
+    edits = {}
+    for index, old in enumerate(receipt.source_words):
+        key = (old["text"], old["start"], old["end"])
+        if index in checked.dropped:
+            edits[key] = None
+        else:
+            new = next(remaining)
+            if (new["start"], new["end"]) != key[1:]:
+                edits[key] = (new["start"], new["end"])
+    korean_qwen = language == "ko" and receipt.actual_primary == "qwen"
+    if not edits and not korean_qwen:
+        return transcription.segments
+
+    segments = []
+    for seg in transcription.segments:
+        kept = []
+        for index, word in enumerate(seg.words):
+            text = str(word.get("text") or word.get("word") or "").strip()
+            key = (text, word["start"], word["end"])
+            if key in edits:
+                timing = edits[key]
+                if timing is None:
+                    continue
+                word["start"], word["end"] = timing
+                if index == 0:
+                    seg.start = timing[0]
+                if index == len(seg.words) - 1:
+                    seg.end = timing[1]
+            kept.append(word)
+        removed = len(kept) != len(seg.words)
+        if checked.dropped and not kept:
+            continue
+        if removed:
+            seg.words = kept
+            seg.start, seg.end = kept[0]["start"], kept[-1]["end"]
+        if checked.dropped or korean_qwen:
+            tokens = [str(w.get("text") or w.get("word") or "").strip() for w in kept]
+            joined = "".join(tokens)
+            # 删词后，段文字可能夹有从另一引擎并进来的词。正文以核准的词为准。
+            # 旧版千问韩语缓存仍有词边界，只修复当时按词直拼的段。
+            if (removed or (checked.dropped and alnum_content(seg.text) != alnum_content(joined))
+                    or (korean_qwen and seg.text == joined)):
+                seg.text = word_separator(language).join(tokens)
+        segments.append(seg)
     return segments
 
 
@@ -3967,8 +3999,8 @@ def _step_subtitle(segments, api_keys, sub_splits, srt_path, ass_path,
                     if parts:
                         if round(seg.start - previous_end, 9) >= _TXT_PARAGRAPH_PAUSE:
                             parts.append("\n\n")
-                        elif source_language not in ("ja", "th", "lo", "my", "km") and text[0].isalnum():
-                            parts.append(" ")
+                        elif text[0].isalnum():
+                            parts.append(word_separator(source_language))
                     parts.append(text)
                     previous_end = seg.end
                 if not parts:
@@ -5369,6 +5401,7 @@ def main():
             "已校准人声时间"
             if map_record["map_status"] == "ok"
             else "已跳过人声检查，继续生成字幕",
+            substage="checking_speech_timing" if output_mode == "txt" else None,
         )
 
         # P390：缓存恢复和首次转录都在这里汇合。先按原始词建立句子组，
@@ -5377,7 +5410,7 @@ def main():
         # 这个选择只记在任务设置一处，每轮从设置现算。
         translate_only = not source_only and bool(config.get("aiTranslateOnly"))
         if source_only:
-            segments = _original_source_segments(transcription, checked.words)
+            segments = _original_source_segments(transcription, checked)
             boundary_fallback_reason = None
         else:
             segments, boundary_fallback_reason = _prepare_sentence_groups(
@@ -5415,6 +5448,7 @@ def main():
                  .get("punctuation", {}).get("missing_chunks", 0)),
             ) + ("，使用听墨自带的分句方式" if translate_only else "")
             + ("，中文按识别原文输出" if chinese_direct else ""),
+            substage="organizing" if output_mode == "txt" else None,
         )
 
         # G2/A2+A8：润色阶段的入口统一走这一个调用——**先读成品，读不到再看

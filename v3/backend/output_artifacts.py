@@ -11,6 +11,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from .core.checkpoint import UnsafeCachePath, ensure_no_symlink
 from .core.safe_archive import LARGE_ARCHIVE_MAX_BYTES, read_json_archive, write_json_archive
 from .runtime_paths import (LEGACY_OUTPUT, direct_path_stat, ensure_private_directory,
                             output_directory, subprocess_no_window_kwargs)
@@ -563,26 +564,36 @@ def matching_project(job_dir: Path, record: dict) -> bool:
                 and archive.get("run_id") == origin)
 
 
-def recognition_available(job_dir: Path, meta: dict) -> bool:
-    """识别稿独立于翻译、完成断点和冻结定稿。只读属于该输入和语言的识别稿。"""
-    from .core.checkpoint import is_safe_cache_path
-    from .core.sound_map import canonical_json_bytes
-    config = meta.get("config") or {}
-    identity = meta.get("file_hash")
-    url = config.get("source_url")
-    if url:
-        if not isinstance(url, str) or hashlib.sha256(url.encode()).hexdigest() != identity:
-            return False
+def _source_content_hash(meta):
+    source = meta.get("source_path")
+    if isinstance(source, str) and source:
         try:
-            identity = content_digest(Path(meta["source_path"]))
-        except (KeyError, OSError, TypeError):
-            return False
+            path = Path(source)
+            if stat.S_ISREG(path.stat().st_mode):
+                return content_digest(path)
+        except FileNotFoundError:
+            pass
+    return None
+
+
+def _input_content_hash(meta, source_hash):
+    identity = meta.get("file_hash")
+    url = (meta.get("config") or {}).get("source_url")
+    if not url:
+        return identity
+    if isinstance(url, str) and hashlib.sha256(url.encode()).hexdigest() == identity:
+        return meta.get("record_project_source") or source_hash
+    return None
+
+
+def _has_transcript(job_dir, config, identity):
+    """只读属于该输入和语言的识别稿。让调用方区分缺失和暂不可读。"""
+    from .core.sound_map import canonical_json_bytes
     if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{64}", identity):
         return False
     cache = job_dir / "cache" / identity[:12]
-    if not is_safe_cache_path(job_dir, cache.parent, cache):
-        return False
-    archive = read_json_archive(cache / "transcript.json", max_bytes=LARGE_ARCHIVE_MAX_BYTES)
+    ensure_no_symlink(job_dir, cache.parent, cache)
+    archive = read_json_archive(cache / "transcript.json", max_bytes=LARGE_ARCHIVE_MAX_BYTES, raise_oserror=True)
     if not isinstance(archive, dict) or archive.get("version") != 2:
         return False
     receipt, rows = archive.get("receipt"), archive.get("segments")
@@ -605,6 +616,41 @@ def recognition_available(job_dir: Path, meta: dict) -> bool:
         return False
 
 
+def recognition_available(job_dir: Path, meta: dict) -> bool:
+    """供已有导出入口查询识别稿；文件暂不能读取时也不可启动。"""
+    config = meta.get("config") or {}
+    try:
+        downloaded = _source_content_hash(meta) if config.get("source_url") else None
+        return _has_transcript(job_dir, config, _input_content_hash(meta, downloaded))
+    except (OSError, UnsafeCachePath):
+        return False
+
+
+def _text_recovery(job_dir, meta, assets, *, partial=False):
+    try:
+        source_hash = _source_content_hash(meta)
+        identity = _input_content_hash(meta, source_hash)
+        source_matches = source_hash is not None and source_hash == identity
+        if source_matches:
+            assets.append("source")
+        if _has_transcript(job_dir, meta.get("config") or {}, identity):
+            assets.append("transcript")
+            if source_matches:
+                return "rebuild", "原片和听写文字还在，可以继续整理文稿并生成成品。"
+        elif bound_export_record(job_dir, meta) or saved_project_text(job_dir, meta, source_hash=source_hash):
+            assets.append("export_record")
+            return "inspect_files", "逐句记录仍在。请先核对已保存的文件和任务日志。"
+    except (OSError, UnsafeCachePath):
+        return "inspect_files", "暂时无法读取任务文件。请核对文件权限、占用情况和任务日志。"
+    if not source_matches:
+        kept = "听写文字还在。" if "transcript" in assets else ""
+        reason = "原位置的文件内容已变化" if source_hash else "找不到原片"
+        return "locate_source", f"{kept}{reason}，请重新选择原片。"
+    if partial:
+        return "inspect_files", "请核对已保存的文件和任务日志。"
+    return "retranscribe", "定稿缺失或与本轮记录不一致，也没有找到可恢复的听写文字。是否重新听写由你决定。"
+
+
 def save_recovery_fields(job_dir, meta, mode, material, files, *, retry=False):
     """一次资产核对同时决定按钮、缺少的成品和给用户的解释。"""
     missing = [key for key in output_keys(mode) if key not in files]
@@ -621,13 +667,9 @@ def save_recovery_fields(job_dir, meta, mode, material, files, *, retry=False):
         action = "complete_delivery" if material else "inspect_files"
         message = ("视频已保存，配套字幕还没保存成功。" if "mux" in files
                    else "配套字幕已保存，视频还没保存成功。")
-        if not material and recognition_available(job_dir, meta):
-            assets.append("transcript")
-            if meta.get("source_path") and Path(meta["source_path"]).is_file():
-                assets.append("source")
-                action = "rebuild"
-            else:
-                action = "locate_source"
+        if not material:
+            action, advice = _text_recovery(job_dir, meta, assets, partial=True)
+            message += advice
         if action in ("complete_delivery", "rebuild"):
             message += "继续时会核对已保存的文件，只补缺少的部分。"
     elif material:
@@ -639,24 +681,7 @@ def save_recovery_fields(job_dir, meta, mode, material, files, *, retry=False):
         kind = meta.get("failure_kind")
         if kind not in ("invalid_export_material", "unconfirmed_output"):
             kind = "product_delivery_failed"
-        source = meta.get("source_path")
-        has_source = isinstance(source, str) and bool(source) and Path(source).is_file()
-        if has_source:
-            assets.append("source")
-        if recognition_available(job_dir, meta):
-            assets.append("transcript")
-            if has_source:
-                action, message = "rebuild", "原片和听写文字还在，可以继续整理文稿并生成成品。"
-            else:
-                action, message = "locate_source", "听写文字还在，请重新选择原片以继续整理。"
-        elif bound_export_record(job_dir, meta) or saved_project_text(job_dir, meta):
-            # 同轮逐句资料仍在，即使文件被改动，也不能宣称所有文字已丢失。
-            assets.append("export_record")
-            action = "inspect_files"
-            message = "定稿内容与本轮记录不一致，逐句记录仍在。请先核对保存文件和日志。"
-        else:
-            action = "retranscribe"
-            message = "定稿缺失或与本轮记录不一致，也没有找到可恢复的听写文字。是否重新听写由你决定。"
+        action, message = _text_recovery(job_dir, meta, assets)
     pure_save = material and action and (action != "repair_record" or material["can_record"])
     return dict(failure_kind=kind, delivery_status=status, actual_output_mode=mode,
                 output_ready=False, can_show_output_folder=bool(files), error=message,
@@ -664,13 +689,24 @@ def save_recovery_fields(job_dir, meta, mode, material, files, *, retry=False):
                 partial_resume_action=None, resume_action="save" if pure_save else None)
 
 
-def saved_project_text(job_dir, meta):
+def saved_project_text(job_dir, meta, *, source_hash=None):
     from .project_archive import project_path
-    project = read_json_archive(project_path(job_dir.name), max_bytes=LARGE_ARCHIVE_MAX_BYTES)
-    if not isinstance(project, dict) or project.get("project_id") != job_dir.name:
+    project = read_json_archive(project_path(job_dir.name), max_bytes=LARGE_ARCHIVE_MAX_BYTES, raise_oserror=True)
+    if (not isinstance(project, dict) or project.get("project_id") != job_dir.name
+            or not any(isinstance(row, dict) and isinstance(row.get("text"), str) and row["text"].strip()
+                       for row in project.get("sentences") or ())):
         return False
-    return (project.get("source_sha256") == meta.get("file_hash")
-            and any(isinstance(row, dict) and row.get("text") for row in project.get("sentences") or ()))
+    digest = project.get("source_sha256")
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return False
+    url = (meta.get("config") or {}).get("source_url")
+    if not url:
+        return digest == meta.get("file_hash")
+    # 链接任务的 file_hash 属于网址，逐句项目档保存的是下载内容的指纹。
+    return (isinstance(url, str) and hashlib.sha256(url.encode()).hexdigest() == meta.get("file_hash")
+            and (digest == meta.get("record_project_source")
+                 or (bool(meta.get("run_id")) and project.get("run_id") == meta["run_id"])
+                 or digest == (source_hash or _source_content_hash(meta))))
 
 
 def save_failure_fact(job_id, run_id, step, exc, fields):

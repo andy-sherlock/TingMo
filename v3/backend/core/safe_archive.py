@@ -26,8 +26,8 @@ _log = logging.getLogger("worker")
 LARGE_ARCHIVE_MAX_BYTES = 10 * 1024 * 1024
 
 
-def read_json_archive(path, *, max_bytes: int | None = None):
-    """读一份 JSON 存档；**任何读不成功都返回 None，让调用方决定重来。**
+def read_json_archive(path, *, max_bytes: int | None = None, raise_oserror: bool = False):
+    """读一份 JSON 存档。恢复操作可要求区分「不存在」和「暂时无法读取」。
 
     只判断「这份文件能不能安全地读成 JSON」这一件事：
     是不是常规文件（不跟软链接走）、有没有超过上限、能不能解析。
@@ -37,22 +37,23 @@ def read_json_archive(path, *, max_bytes: int | None = None):
     path = Path(path)
     try:
         info = os.lstat(path)
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+            _log.warning("存档不是可接受的常规文件，拒绝读取: %s", path.name)
+            return None
+        if max_bytes is not None and info.st_size > max_bytes:
+            _log.warning("存档超过大小上限（%d > %d），拒绝读取: %s",
+                         info.st_size, max_bytes, path.name)
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
     except OSError as exc:
-        _log.warning("存档无法检查，按缺失处理 (%s): %s", path.name, exc)
+        if raise_oserror:
+            raise
+        _log.warning("存档无法读取 (%s): %s", path.name, exc)
         return None
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-        _log.warning("存档不是可接受的常规文件，拒绝读取: %s", path.name)
-        return None
-    if max_bytes is not None and info.st_size > max_bytes:
-        _log.warning("存档超过大小上限（%d > %d），拒绝读取: %s",
-                     info.st_size, max_bytes, path.name)
-        return None
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        _log.warning("存档损坏或无法读取，按缺失处理 (%s): %s", path.name, exc)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        _log.warning("存档损坏，按缺失处理 (%s): %s", path.name, exc)
         return None
 
 

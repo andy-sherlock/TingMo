@@ -16,7 +16,6 @@ import shutil
 import threading
 import time
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 
 from backend import env_check, model_manager, model_manifest, model_registry, runtime_paths
@@ -233,15 +232,20 @@ def get_prepare_action(environment: dict, whisper_model_id: str | None = None) -
     activity = _prepare.get("activity") or {}
     if _prepare["running"] or _repair_state.get("repairing"):
         return None
-    if selected == _prepare.get("whisper_model_id") and activity.get("phase") in ("failed", "stopped"):
+    if activity.get("phase") in ("failed", "stopped") and (
+            selected == _prepare.get("whisper_model_id")
+            or any(issue["key"] != "whisper" for issue in activity.get("issues", ()))):
         return "repair"
     if not environment.get("ffmpeg", {}).get("installed"):
         return "repair"
     missing = []
     for key in MODEL_ORDER:
         info = environment.get("qwen_aligner" if key == "qwen_fa" else key, {})
-        ready = (selected in info["models"] if key == "whisper" and isinstance(info.get("models"), list)
-                 else bool(info.get("model_ready")))
+        ready = bool(info.get("model_ready"))
+        if key == "whisper" and isinstance(info.get("models"), list):
+            ready = selected in info["models"]
+            if ready and info.get("model_ready") is False:
+                info = {**info, "ready": bool(info.get("installed_pkg") and info.get("runtime_ready"))}
         if _runtime_problem(info, ready):
             return "repair"
         if not ready:
@@ -1125,6 +1129,24 @@ def get_prepare_status() -> dict:
     models = {}
     for key in MODEL_ORDER:
         models[key] = _model_runtime_status(key, whisper_model_id)
+    if (prepare.get("whisper_model_id") and whisper_model_id != prepare["whisper_model_id"]
+            and activity["phase"] in ("ready", "failed", "stopped", "accepted")):
+        # 上轮的 Whisper 检查只属于当时的型号。共享组件的失败仍然有效。
+        issues = [issue for issue in activity["issues"] if issue["key"] != "whisper"]
+        video_ready = activity["video_ready"]
+        if video_ready is None:
+            video_ready = bool(env_check.check_ffmpeg().get("installed"))
+        required_ready = video_ready and all(models[k]["ready"] for k in MODEL_ORDER) and not any(
+            issue["key"] != _CUDA for issue in issues)
+        using_cpu = activity["using_cpu"]
+        activity = dict(_new_activity(None), issues=issues, video_ready=video_ready,
+                        required_ready=required_ready, using_cpu=using_cpu)
+        if issues:
+            first = issues[0]
+            _transition(activity, "accepted" if using_cpu and required_ready else "failed", first["key"],
+                        reason=first["reason_code"], target_dir=first.get("target_dir"))
+        prepare["failures"] = [issue for issue in prepare.get("failures", ()) if issue["key"] != "whisper"]
+        repair = {}
     if (activity["can_accept_current_state"] and
             (whisper_model_id != prepare.get("whisper_model_id")
              or not all(models[k].get("ready") for k in MODEL_ORDER))):
@@ -1156,6 +1178,7 @@ def get_prepare_status() -> dict:
     lamps, round_percent = _lamp_status(activity, models, cuda, percent)
     return {
         **activity,
+        "whisper_model_id": whisper_model_id,
         "running": running,
         "cuda_queued": key in queue,
         "cuda_only": prepare.get("cuda_only", False),
@@ -1501,8 +1524,8 @@ def _repair_cuda_members(folder, plan, state):
         manifest["ready"] = False
         _save_cuda_manifest(folder, manifest)
         try:
-            with TemporaryDirectory(prefix=".repair-", dir=wheel.parent) as temporary:
-                src = Path(temporary) / "member"
+            with runtime_paths.private_temporary_directory(wheel.parent, prefix=".repair-") as stage:
+                src = stage / "member"
                 for index, name in enumerate(names):
                     member = members[name]
                     dst = model_manifest.safe_member(packages, name)

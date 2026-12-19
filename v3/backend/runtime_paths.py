@@ -6,10 +6,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from tempfile import TemporaryFile, mkstemp
+from tempfile import TemporaryDirectory, TemporaryFile, mkstemp
+import shutil
 import stat
 import subprocess
 import sys
+from uuid import uuid4
 
 
 def is_frozen() -> bool:
@@ -287,6 +289,22 @@ def ensure_private_directory(path: Path, *, mode=0o777, exist_ok=True, confined=
             check_installed_directory(path, create=True, exist_ok=False)
     else:
         path.mkdir(mode=mode, parents=True, exist_ok=exist_ok)
+
+
+@contextmanager
+def private_temporary_directory(parent: Path, *, prefix: str):
+    """同盘修复暂存。安装资料目录继承已核实的父目录账户权限。"""
+    root = installed_data_dir()
+    if root is None or not parent.is_relative_to(root):
+        with TemporaryDirectory(dir=parent, prefix=prefix) as folder:
+            yield Path(folder)
+        return
+    stage = parent / (prefix + uuid4().hex)
+    ensure_private_directory(stage, exist_ok=False)
+    try:
+        yield stage
+    finally:
+        shutil.rmtree(stage)
 
 
 def check_installed_directory(folder: Path, *, create=False, exist_ok=True) -> None:

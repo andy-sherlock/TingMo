@@ -1265,8 +1265,11 @@ function choosePreference(key,value){
   State.settings[key]=value;
   startupSettingsEdited=true;
   State.pendingPreferences={...State.pendingPreferences,[key]:value};
+  localStorage.setItem(PENDING_PREFERENCES_KEY,JSON.stringify(State.pendingPreferences));
   refreshStartBtn();
-  if(startupPhase==='ready')flushPreferences().catch(()=>showToast('本次选择已生效，但未能记住。请重新点选以保存。'));
+  if(startupPhase==='ready')flushPreferences().catch(()=>{
+    clearTimeout(backendPollTimer);backendPollTimer=setTimeout(pollStartup,2000);
+  });
 }
 function closeHomeMenu(focus=false){
   if(!menuKind)return;
@@ -2266,6 +2269,7 @@ $('styleConfirmBtn').addEventListener('click',()=>{
 // ============ Config Persistence ============
 let _configSavePromise=Promise.resolve(true);
 let startupSettingsBaseline=null, startupSettingsEdited=false, configNeedsSave=false;
+const PENDING_PREFERENCES_KEY='video-subber-pending-preferences';
 let preferenceWrites=Promise.resolve();
 function flushPreferences(){
   const save=async()=>{
@@ -2273,7 +2277,10 @@ function flushPreferences(){
       const edits=State.pendingPreferences;
       const response=await fetchWithTimeout('/api/preferences',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(edits)},3000);
       if(!response.ok)throw new Error('首页偏好尚未保存');
-      if(State.pendingPreferences===edits)delete State.pendingPreferences;
+      if(State.pendingPreferences===edits){
+        localStorage.removeItem(PENDING_PREFERENCES_KEY);
+        delete State.pendingPreferences;
+      }
     }
   };
   return preferenceWrites=preferenceWrites.then(save,save);
@@ -2310,6 +2317,12 @@ function applyConfig(config){
 function loadLocalConfig(){
   const raw=localStorage.getItem('video-subber-config');
   if(raw){try{const c=JSON.parse(raw);if(c.burn!==undefined&&c.outputMode===undefined){c.outputMode=c.burn?'burn':'srt'}delete c.apiKeys;delete c.speakerDetect;applyConfig(c)}catch(e){}}
+  try{
+    const pending=JSON.parse(localStorage.getItem(PENDING_PREFERENCES_KEY)),edits={};
+    if(typeof pending?.source_language==='string'&&/^[a-z]{2,3}$/.test(pending.source_language))edits.source_language=pending.source_language;
+    if(pending?.outputMode&&Object.hasOwn(OUTPUT_CHOICES,pending.outputMode))edits.outputMode=pending.outputMode;
+    if(Object.keys(edits).length){State.pendingPreferences=edits;applyConfig(edits)}
+  }catch(e){}
   syncUI();updateSavePathDisplay();
   startupSettingsBaseline=JSON.parse(JSON.stringify(State.settings));
 }
@@ -2662,6 +2675,23 @@ async function continueAfterKey(){
   if(!pending||!hasTranslationKey())return;
   if(!await _configSavePromise){showToast('请先保存翻译密钥。');return}
   if(pendingKeyResume!==pending)return;
+  if(pending.recheck){
+    try{
+      const response=await fetchWithTimeout('/api/jobs/'+pending.jid,{cache:'no-store'},3000);
+      if(!response.ok)throw new Error();
+      const {state}=await response.json();
+      if(pendingKeyResume!==pending)return;
+      if(state?.job_id!==pending.jid)throw new Error();
+      if(state.result?.failure_kind!=='no_key'){
+        pendingKeyResume=null;$('continueWithKey').hidden=true;
+        showToast(state.status==='running'?'密钥已保存，本次任务翻译前会读取。':'密钥已保存。');
+        return;
+      }
+    }catch(e){
+      if(pendingKeyResume===pending){$('continueWithKey').hidden=false;showToast('密钥已保存，请重试核对任务状态。')}
+      return;
+    }
+  }
   closeSettingsDrawer();
   await resumeInterruptedJob(pending.jid,pending.button,{action:'fill_key'});
 }
@@ -2676,7 +2706,7 @@ function renderRecoveryActions(jid,container,msg){
     change_save_location:'完整定稿还在，可以换个位置继续保存。',
     rebuild:'原片和听写文字还在，可以继续整理。',
     retranscribe:'没有找到可恢复的文字。确认后会从头听写。',
-    locate_source:'听写文字还在。请重新选择原片，或把原片放回原位置后重试。',
+    locate_source:'请重新选择原片，或把原片放回原位置后重试。',
     inspect_files:'请核对已保存的文件和任务日志，再决定下一步。',
     fill_key:'听写文字已保留。补充密钥可以继续翻译，也可以直接导出原文。'
   };
@@ -2717,7 +2747,8 @@ function renderRecoveryActions(jid,container,msg){
   }
   return true;
 }
-function openSettingsDrawer(section){
+function openSettingsDrawer(section,keyResume){
+  if(keyResume)pendingKeyResume=keyResume;
   if(settingsLocked)section='api';
   document.querySelector('.app').classList.add('drawer-open');
   $('settingsDrawer').classList.add('open');$('settingsScrim').classList.add('open');
@@ -2751,18 +2782,22 @@ function flashDropzone(){
 function envRuntimeBlocked(){
   if(!latestEnvStatus)return false;
   const wh=latestEnvStatus.whisper||{};
-  return wh.installed_pkg!==false&&wh.model_ready!==false&&wh.runtime_ready===false;
+  const ready=Array.isArray(wh.models)?wh.models.includes(State.settings.model):wh.model_ready;
+  return wh.installed_pkg!==false&&ready!==false&&wh.runtime_ready===false;
 }
 function envNeedsPrepare(){
   if(!latestEnvStatus)return false;
   const d=latestEnvStatus;
   const p=modelDownloads.prepare;
-  if(p?.running||p?.repair?.repairing||p?.required_ready===false)return true;
+  if(p?.running||p?.repair?.repairing)return true;
+  if(p?.required_ready===false&&(!p.whisper_model_id||p.whisper_model_id===State.settings.model||
+    p.issues?.some(issue=>issue.key!=='whisper'&&issue.key!=='cuda_runtime')))return true;
   if(d.ffmpeg&&d.ffmpeg.installed===false)return true;
   const wh=d.whisper||{};
-  if(wh.installed_pkg===false||wh.model_ready===false)return true;
+  const knownModels=Array.isArray(wh.models);
+  if(wh.installed_pkg===false||(knownModels?!wh.models.includes(State.settings.model):wh.model_ready===false))return true;
   if(wh.runtime_ready===false)return false;
-  if(wh.installed===false)return true;
+  if(!knownModels&&wh.installed===false)return true;
   return ['sensevoice','qwen_asr','qwen_aligner'].some(k=>{
     const item=d[k]||{};
     return item.installed_pkg===false||item.model_ready===false||item.ready===false;
@@ -3132,7 +3167,8 @@ function setJobProgress(jid,state){
       ['zh','yue'].includes(state.recognized_language)||hasTranslationKey();
     if(!key.hidden){
       key.querySelector('span').textContent='已识别为'+languageName(state.recognized_language)+'。未填密钥时会在翻译前等待。';
-      key.querySelector('button').onclick=()=>{openSettingsDrawer('api');openKeyGuide()};
+      const button=key.querySelector('button');
+      button.onclick=()=>{openSettingsDrawer('api',{jid,button,recheck:true});openKeyGuide()};
     }
   }
 }
@@ -3457,8 +3493,8 @@ async function resumeInterruptedJob(jid,button,opts={}){
       if(button)button.disabled=false;
       return false;
     }
-    if(response.status===409&&opts.exportOnly){
-      // 点击前定稿或已交付文件可能已变化。让本轮核验结果决定还能做什么。
+    if(response.status===409&&(opts.exportOnly||['rebuild','retranscribe'].includes(opts.action))){
+      // 按钮显示后原片、听写稿或成品可能已变化，按当前可用的材料刷新卡片。
       const latest=await fetch('/api/jobs/'+jid+'?require_fresh=true',{cache:'no-store'});
       if(latest.ok){
         const current=await latest.json();

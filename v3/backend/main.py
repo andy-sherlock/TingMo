@@ -2565,6 +2565,8 @@ def _start_existing_job(existing: dict, video_path, this_run: dict | None = None
             (resume_meta.get("status") == "partial" and _actual_output_mode(resume_meta) == "txt"))
         rebuild = "rebuild" in recovery
         restart = requested_action == "retranscribe" and "retranscribe" in recovery
+        if requested_action in ("rebuild", "retranscribe") and requested_action not in recovery:
+            return None
         if (not rebuild and not restart and
                 resume_meta.get("failure_kind") in ("invalid_export_material", "unconfirmed_output")):
             return None
@@ -2901,7 +2903,7 @@ def resume_job(job_id: str, payload: dict | None = None):
         if meta.get("failure_kind") == "no_key":
             allowed = ["fill_key", "export_original"]
         if requested is not None and requested not in allowed:
-            return JSONResponse({"error": "当前任务不支持此恢复操作。"}, status_code=409)
+            return JSONResponse({"error": problem or "当前任务不支持此恢复操作。"}, status_code=409)
         if allowed == ["repair_record"] and meta.get("resume_action") != "save":
             if not worker_manager.wait_for_terminal_exit(job_id, meta.get("run_id")):
                 return JSONResponse({"error": "请等本轮保存结束再补写记录。"}, status_code=409)
