@@ -51,9 +51,25 @@ jobs:
           uv pip install --python .\.venv\Scripts\python.exe pytest
       - name: 安装测试用 FFmpeg
         run: |
-          choco install ffmpeg-essentials -y --no-progress
-          $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
-          Add-Content -Path $env:GITHUB_PATH -Value "C:\ProgramData\chocolatey\bin"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $name = 'ffmpeg-master-latest-win64-gpl.zip'
+          $release = Invoke-RestMethod 'https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest'
+          $asset = @($release.assets | Where-Object name -eq $name)
+          if ($asset.Count -ne 1 -or $asset[0].digest -notmatch '^sha256:[a-f0-9]{64}$') {
+            throw "上游缺少 $name 或其 SHA-256 校验值"
+          }
+          $zip = Join-Path $env:RUNNER_TEMP $name
+          Invoke-WebRequest -Uri ($asset[0].browser_download_url) -OutFile $zip
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+          if ("sha256:$hash" -ne $asset[0].digest) { throw 'FFmpeg 下载校验失败' }
+          $unpacked = Join-Path $env:RUNNER_TEMP 'tingmo-ffmpeg'
+          Expand-Archive -LiteralPath $zip -DestinationPath $unpacked
+          $bin = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'tingmo-ffmpeg-bin') -Force
+          foreach ($exe in 'ffmpeg.exe', 'ffprobe.exe') {
+            $files = @(Get-ChildItem -LiteralPath $unpacked -Recurse -File -Filter $exe)
+            Copy-Item -LiteralPath ($files[0].FullName) -Destination $bin.FullName
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $bin.FullName
       - name: 运行 Windows 专项 Python 离线测试
         run: |
           $tests = @(
