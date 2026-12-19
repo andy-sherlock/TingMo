@@ -1097,7 +1097,7 @@ mod tests {
         let f = Install::new(false);
         let helper = f.base.join("TingMo-layout.exe");
         let scratch = helper.with_file_name("tingmo-install-timing.log");
-        let log = f.data.join("logs/installer-42-1700000000000.log");
+        let log = f.data.join("logs").join("installer-42-1700000000000.log");
         for mark in ["stage=install_start\n", "stage=first_launch_requested\n"] {
             fs::write(&scratch, mark).unwrap();
             save_install_log(&f.app, &helper, OsStr::new("42-1700000000000")).unwrap();

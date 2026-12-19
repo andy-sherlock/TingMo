@@ -6,15 +6,29 @@ name: 云端 Windows 专项测试
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: pwsh
+    working-directory: v3
+
 jobs:
-  windows-tests:
+  rust:
     runs-on: windows-latest
-    defaults:
-      run:
-        shell: pwsh
-        working-directory: v3
     env:
       RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 安装 Rust stable
+        run: rustup toolchain install stable --profile minimal
+      - name: 运行 Windows 真实 Rust 单元测试
+        working-directory: v3/src-tauri
+        run: cargo test --locked
+
+  python:
+    runs-on: windows-latest
+    env:
       PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
@@ -30,16 +44,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - name: 安装 Rust stable
-        run: rustup toolchain install stable --profile minimal
       - name: 安装锁定的 Python 依赖与 pytest
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           uv sync --frozen --python "$env:pythonLocation\python.exe"
           uv pip install --python .\.venv\Scripts\python.exe pytest
-      - name: 运行 Windows 真实 Rust 单元测试
-        working-directory: v3/src-tauri
-        run: cargo test --locked
       - name: 运行 Windows 专项 Python 离线测试
         run: |
           $tests = @(
@@ -61,5 +70,15 @@ jobs:
             "test/test_v310b_zh_direct_and_txt.py"
           )
           .\.venv\Scripts\python.exe -m pytest -q --tb=short @tests
+
+  node:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
       - name: 运行前端 Node 单元测试
         run: node --test test/test_v310d_frontend.mjs
