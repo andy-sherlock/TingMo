@@ -1,0 +1,65 @@
+name: 云端 Windows 专项测试
+
+"on":
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-tests:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: v3
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: 安装 Rust stable
+        run: rustup toolchain install stable --profile minimal
+      - name: 安装锁定的 Python 依赖与 pytest
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          uv sync --frozen --python "$env:pythonLocation\python.exe"
+          uv pip install --python .\.venv\Scripts\python.exe pytest
+      - name: 运行 Windows 真实 Rust 单元测试
+        working-directory: v3/src-tauri
+        run: cargo test --locked
+      - name: 运行 Windows 专项 Python 离线测试
+        run: |
+          $tests = @(
+            "test/test_win310_private_directory.py",
+            "test/test_win310_s3.py",
+            "test/test_win310_s5.py",
+            "test/test_win310_s8.py",
+            "test/test_win310_stage1a_install_webview2.py",
+            "test/test_win310_stage1_asr_perf.py",
+            "test/test_win310_stage2_1b_single_instance_timing.py",
+            "test/test_win310_stage2_3a_prepare_config.py",
+            "test/test_win310_stage3_3b_taskflow_save.py",
+            "test/test_win310_stage5_audit_fixes.py",
+            "test/test_win310_stage5_jobs_musk_fixes.py",
+            "test/test_v310b_uninstall_inventory.py",
+            "test/test_v310b_desktop_data.py",
+            "test/test_v310b_startup_recovery.py",
+            "test/test_v310b_app_branding.py",
+            "test/test_v310b_zh_direct_and_txt.py"
+          )
+          .\.venv\Scripts\python.exe -m pytest -q --tb=short @tests
+      - name: 运行前端 Node 单元测试
+        run: node --test test/test_v310d_frontend.mjs
